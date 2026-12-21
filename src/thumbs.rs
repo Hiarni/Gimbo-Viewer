@@ -80,9 +80,10 @@ fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
             }
         };
         // songs without an embedded cover: the folder's cover picture
-        let t = load(&path, size, false).or_else(|| {
-            (crate::media::kind_of(&path) == crate::media::Kind::Audio).then(|| folder_cover(&path).and_then(|c| load(&c, size, false))).flatten()
-        });
+        let t = load(&path, size, false)
+            .or_else(|| (crate::media::kind_of(&path) == crate::media::Kind::Audio).then(|| folder_cover(&path).and_then(|c| load(&c, size, false))).flatten())
+            // a RAW Windows has no codec for: the camera's own preview inside
+            .or_else(|| raw_thumb(&path, size));
         let r = match t {
             Some(t) => ThumbResult::Done(t),
             None => ThumbResult::Failed(path, size),
@@ -93,6 +94,30 @@ fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
         unsafe {
             let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+fn raw_thumb(path: &std::path::Path, size: u32) -> Option<Thumb> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    let bytes = crate::decode::raw_preview(path)?;
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let st = f.CreateStream().ok()?;
+        st.InitializeFromMemory(&bytes).ok()?;
+        let dec = f.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let s = size as f32 / w.max(h).max(1) as f32;
+        let (tw, th) = (((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
+        let sc = f.CreateBitmapScaler().ok()?;
+        sc.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant).ok()?;
+        let conv = f.CreateFormatConverter().ok()?;
+        conv.Initialize(&sc, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut px = vec![0u8; (tw * th * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
+        Some(Thumb { path: path.to_path_buf(), size, w: tw, h: th, pixels: px, opaque: true })
     }
 }
 

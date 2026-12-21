@@ -234,6 +234,7 @@ pub enum Hit {
     InfoAll,
     Checksum,
     OpenExternal,
+    Live,
     PdfSmaller,
     PdfLarger,
     PdfFit,
@@ -451,6 +452,10 @@ pub struct App {
     pdf_next: u64,
     /// inside an archive: (the archive, where it is unpacked)
     pub archive: Option<(PathBuf, PathBuf)>,
+    /// the video of the live photo on screen
+    pub live: Option<String>,
+    /// playing a live photo: back to the picture at the end
+    live_playing: bool,
     arc_tx: Sender<crate::archive::Done>,
     arc_rx: Receiver<crate::archive::Done>,
 }
@@ -614,6 +619,8 @@ impl App {
             pdf_rx,
             pdf_next: 0,
             archive: None,
+            live: None,
+            live_playing: false,
             arc_tx,
             arc_rx,
         }
@@ -1110,6 +1117,14 @@ impl App {
                 }
             }
         }
+        if path.is_dir() && media::disc(&path).is_some() {
+            let e = media::Entry::new(path.clone(), Kind::Video, 0, 0);
+            self.list = vec![e.clone()];
+            self.idx = 0;
+            self.list_dir = None;
+            self.show_entry(e);
+            return;
+        }
         if path.is_dir() {
             let mut list = media::list_folder(&path, self.s.sort);
             if !self.s.browse_docs && list.iter().any(|e| e.kind.is_media()) {
@@ -1247,6 +1262,8 @@ impl App {
         self.crop = None;
         self.ui.info_scroll = 0.0;
         self.close_doc();
+        self.live = None;
+        self.live_playing = false;
         let ext = util::ext_lower(&e.path);
         match e.kind {
             Kind::Image => self.show_picture(&e.path),
@@ -1254,8 +1271,9 @@ impl App {
             Kind::MpvImage => self.play_av(e.path.to_string_lossy().into_owned(), true),
             Kind::Text => self.show_text(&e.path),
             Kind::Font => self.show_font(&e.path),
-            Kind::Archive if self.s.archives => self.open_archive(&e.path),
-            Kind::Archive => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),
+            Kind::Disc if media::disc(&e.path).is_some() => self.play_av(e.path.to_string_lossy().into_owned(), false),
+            Kind::Archive | Kind::Disc if self.s.archives => self.open_archive(&e.path),
+            Kind::Archive | Kind::Disc => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),
             Kind::Doc if ext == "pdf" && self.s.pdf_own => self.show_pdf(&e.path),
             Kind::Doc if self.s.preview_handlers => self.show_preview(&e.path),
             Kind::Doc => self.fail(tx("Die Windows-Vorschau ist in den Einstellungen ausgeschaltet", "Windows previews are turned off in the settings").into()),
@@ -1297,6 +1315,9 @@ impl App {
         self.stop_player();
         self.svg = None;
         self.mode = Mode::Picture;
+        if self.s.live_photos && !self.live_playing {
+            self.live = media::live_video(path);
+        }
         let now = util::now();
         if let Some(p) = self.pics.iter_mut().find(|p| p.path == path) {
             p.used = now;
@@ -2123,7 +2144,13 @@ impl App {
         m.set_str("ab-loop-a", "no");
         m.set_str("ab-loop-b", "no");
         m.set_flag("pause", false);
-        m.command(&["loadfile", url, "replace"]);
+        // a DVD or Blu-ray (image or folder) plays through its own protocol
+        if let Some((proto, dev)) = media::disc(Path::new(url)) {
+            m.set_str(if proto == "dvd" { "dvd-device" } else { "bluray-device" }, &dev.to_string_lossy());
+            m.command(&["loadfile", &format!("{proto}://"), "replace"]);
+        } else {
+            m.command(&["loadfile", url, "replace"]);
+        }
         if start > 0.0 {
             self.osd_text(format!("{} {}", tx("Fortgesetzt bei", "Resumed at"), util::fmt_time(start)), '\u{E768}');
         }
@@ -2336,6 +2363,10 @@ impl App {
     }
 
     fn on_eof(&mut self) {
+        if self.live_playing {
+            self.end_live();
+            return;
+        }
         if self.play.still {
             return;
         }
@@ -2363,6 +2394,27 @@ impl App {
             }
         }
         self.redraw();
+    }
+
+    /// Plays the short video of a live photo; at its end the picture comes back.
+    pub fn play_live(&mut self) {
+        let Some(v) = self.live.clone() else { return };
+        self.live_playing = true;
+        self.play_av(v, false);
+    }
+
+    pub fn end_live(&mut self) {
+        self.live_playing = false;
+        if let Some(c) = self.cur.clone() {
+            let live = self.live.take();
+            self.show_picture(&c.path);
+            self.live = live;
+        }
+        self.redraw();
+    }
+
+    pub fn live_playing(&self) -> bool {
+        self.live_playing
     }
 
     pub fn toggle_pause(&mut self) {
@@ -3373,6 +3425,9 @@ impl App {
         match k {
             VK_F5 => self.toggle_slideshow(),
             VK_K if picture || self.compare.is_some() => self.toggle_compare(),
+            VK_L if self.live_playing => self.end_live(),
+            VK_L if picture && self.live.is_some() => self.play_live(),
+            VK_ESCAPE if self.live_playing => self.end_live(),
             VK_ESCAPE => {
                 if self.fullscreen {
                     win::toggle_fullscreen(self);

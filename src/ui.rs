@@ -249,6 +249,12 @@ pub fn rows() -> Vec<SRow> {
         },
         SRow {
             group: g_doc,
+            label: ("Live-Fotos abspielen", "Play live photos"),
+            desc: ("Fotos mit kurzem Video (iPhone, Pixel, Galaxy) bekommen einen Abspielknopf, Taste L", "Photos with a short video (iPhone, Pixel, Galaxy) get a play button, key L"),
+            kind: Toggle(|s| s.live_photos, |s, v| s.live_photos = v),
+        },
+        SRow {
+            group: g_doc,
             label: ("Archive und Comics öffnen", "Open archives and comics"),
             desc: ("ZIP, 7z, RAR, CBZ, CBR und EPUB wie einen Ordner durchblättern", "Browse ZIP, 7z, RAR, CBZ, CBR and EPUB like a folder"),
             kind: Toggle(|s| s.archives, |s, v| s.archives = v),
@@ -1467,6 +1473,11 @@ impl App {
             (Some('\u{E786}'), Hit::StripToggle, self.s.filmstrip),
             (Some('\u{E74D}'), Hit::Delete, false),
         ];
+        let mut items = items;
+        if self.live.is_some() || self.live_playing() {
+            items.insert(0, (Some('|'), Hit::None, false));
+            items.insert(0, (Some('\u{E768}'), Hit::Live, self.live_playing()));
+        }
         let width: f32 = items
             .iter()
             .map(|(g, h, _)| match (g, h) {
@@ -1572,6 +1583,7 @@ impl App {
                     Kind::Text | Kind::Doc => '\u{E8A5}',
                     Kind::Font => '\u{E8D2}',
                     Kind::Archive => '\u{F012}',
+                    Kind::Disc => '\u{E958}',
                     _ => '\u{E91B}',
                 };
                 g.icon(glyph, Font::IconSmall, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, T3);
@@ -2984,6 +2996,13 @@ impl App {
             Hit::ZoomLabel | Hit::Actual => self.actual_size(),
             Hit::Fit => self.reset_view(false),
             Hit::Rotate => self.rotate(true),
+            Hit::Live => {
+                if self.live_playing() {
+                    self.end_live()
+                } else {
+                    self.play_live()
+                }
+            }
             Hit::Flip => self.flip_h(),
             Hit::Delete => self.do_action(Action::Delete),
             Hit::StripToggle => self.do_action(Action::Filmstrip),

@@ -28,6 +28,8 @@ pub enum Kind {
     Doc,
     /// ZIP, 7z, RAR, comics: unpacked and browsed like a folder
     Archive,
+    /// disc image: a DVD or Blu-ray plays, anything else opens like an archive
+    Disc,
     Other,
 }
 
@@ -83,6 +85,8 @@ pub fn kind_of_ext(ext: &str) -> Kind {
         Kind::Font
     } else if crate::docs::PREVIEW.contains(&ext) {
         Kind::Doc
+    } else if ext == "iso" {
+        Kind::Disc
     } else if crate::archive::ARCHIVE.contains(&ext) {
         Kind::Archive
     } else {
@@ -189,6 +193,87 @@ pub fn entry_for(path: &Path) -> Entry {
     Entry::new(path.to_path_buf(), kind_of(path), size, mtime)
 }
 
+/// A DVD or Blu-ray: a disc image, its folder, or the VIDEO_TS / BDMV folder itself.
+/// Gives mpv's protocol and the device to set.
+pub fn disc(path: &Path) -> Option<(&'static str, PathBuf)> {
+    if path.is_dir() {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
+        let parent = || path.parent().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf());
+        return if name == "VIDEO_TS" {
+            Some(("dvd", parent()))
+        } else if name == "BDMV" {
+            Some(("bd", parent()))
+        } else if path.join("VIDEO_TS").is_dir() {
+            Some(("dvd", path.to_path_buf()))
+        } else if path.join("BDMV").is_dir() {
+            Some(("bd", path.to_path_buf()))
+        } else {
+            None
+        };
+    }
+    if util::ext_lower(path) != "iso" {
+        return None;
+    }
+    // the folder names stand in the directory records near the start (ISO 9660 and UDF alike)
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; 8 << 20];
+    let n = f.read(&mut buf).ok()?;
+    let b = &buf[..n];
+    let has = |w: &[u8]| b.windows(w.len()).any(|x| x == w);
+    if has(b"BDMV") && has(b"STREAM") {
+        Some(("bd", path.to_path_buf()))
+    } else if has(b"VIDEO_TS") {
+        Some(("dvd", path.to_path_buf()))
+    } else {
+        None
+    }
+}
+
+/// The short video of a live or motion photo: a .mov or .mp4 of the same name next to it
+/// (iPhone), or one put at the end of the JPEG (Google, Samsung). A string mpv can open.
+pub fn live_video(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let dir = path.parent()?;
+    for ext in ["mov", "MOV", "mp4", "MP4"] {
+        let v = dir.join(format!("{stem}.{ext}"));
+        if v.is_file() {
+            return Some(v.to_string_lossy().into_owned());
+        }
+    }
+    if !matches!(util::ext_lower(path).as_str(), "jpg" | "jpeg" | "heic" | "heif") {
+        return None;
+    }
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = vec![0u8; 128 * 1024];
+    let n = f.read(&mut head).ok()?;
+    let head = &head[..n];
+    let tagged = [&b"MotionPhoto"[..], b"MicroVideo", b"motionphoto"].iter().any(|w| head.windows(w.len()).any(|x| x == *w));
+    if !tagged {
+        return None;
+    }
+    let all = std::fs::read(path).ok()?;
+    let off = embedded_mp4(&all)?;
+    Some(format!("slice://{off}@{}", path.display()))
+}
+
+/// Where an MP4 starts that was appended to a picture: the last `ftyp` box with a video brand.
+fn embedded_mp4(b: &[u8]) -> Option<usize> {
+    let brands: [&[u8]; 6] = [b"isom", b"mp42", b"mp41", b"avc1", b"iso5", b"qt  "];
+    let mut i = b.len().saturating_sub(12);
+    while i > 4096 {
+        if &b[i..i + 4] == b"ftyp" && brands.contains(&&b[i + 4..i + 8]) {
+            let size = u32::from_be_bytes([b[i - 4], b[i - 3], b[i - 2], b[i - 1]]) as usize;
+            if (8..=256).contains(&size) {
+                return Some(i - 4);
+            }
+        }
+        i -= 1;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +289,18 @@ mod tests {
         assert_eq!(kind_of(Path::new("a.otf")), Kind::Font);
         assert_eq!(kind_of(Path::new("a.docx")), Kind::Doc);
         assert_eq!(kind_of(Path::new("a.xyz")), Kind::Other);
+        assert_eq!(kind_of(Path::new("a.iso")), Kind::Disc);
         assert!(is_url("https://example.com/v.mp4"));
+    }
+    #[test]
+    fn motion_photo_offset() {
+        let mut b = vec![0xFFu8, 0xD8];
+        b.resize(10_000, 7);
+        let at = b.len();
+        b.extend_from_slice(&[0, 0, 0, 24]);
+        b.extend_from_slice(b"ftypmp42");
+        b.resize(at + 4000, 1);
+        assert_eq!(embedded_mp4(&b), Some(at));
+        assert_eq!(embedded_mp4(&b[..at]), None);
     }
 }

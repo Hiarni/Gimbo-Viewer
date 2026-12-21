@@ -427,6 +427,64 @@ fn is_apng(path: &Path) -> bool {
     matches!((actl, idat), (Some(a), Some(i)) if a < i) || matches!((actl, idat), (Some(_), None))
 }
 
+/// The largest JPEG inside a camera RAW (they all carry one for the camera's own screen).
+pub fn raw_preview(path: &Path) -> Option<Vec<u8>> {
+    const RAW: &[&str] = &["arw", "cr2", "cr3", "crw", "nef", "nrw", "orf", "raf", "rw2", "dng", "pef", "srw", "3fr", "erf", "kdc", "mrw", "sr2", "srf", "x3f", "iiq", "rwl"];
+    if !RAW.contains(&util::ext_lower(path).as_str()) {
+        return None;
+    }
+    let b = std::fs::read(path).ok()?;
+    let (start, len) = largest_jpeg(&b)?;
+    Some(b[start..start + len].to_vec())
+}
+
+/// Start and length of the largest complete JPEG in `b` (markers walked, not guessed).
+fn largest_jpeg(b: &[u8]) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    let mut i = 0;
+    while i + 4 < b.len() {
+        if b[i] == 0xFF && b[i + 1] == 0xD8 && b[i + 2] == 0xFF {
+            if let Some(end) = jpeg_end(b, i) {
+                if best.is_none_or(|(_, l)| end - i > l) {
+                    best = Some((i, end - i));
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    best.filter(|(_, l)| *l > 16 * 1024)
+}
+
+fn jpeg_end(b: &[u8], start: usize) -> Option<usize> {
+    let mut p = start + 2;
+    loop {
+        if p + 4 > b.len() || b[p] != 0xFF {
+            return None;
+        }
+        let m = b[p + 1];
+        if m == 0xD9 {
+            return Some(p + 2);
+        }
+        if (0xD0..=0xD7).contains(&m) || m == 0x01 {
+            p += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([b[p + 2], b[p + 3]]) as usize;
+        p += 2 + len;
+        if m == 0xDA {
+            // picture data up to the next marker that is not stuffing or a restart
+            while p + 1 < b.len() {
+                if b[p] == 0xFF && b[p + 1] != 0 && !(0xD0..=0xD7).contains(&b[p + 1]) {
+                    break;
+                }
+                p += 1;
+            }
+        }
+    }
+}
+
 fn decode(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)) {
     if let Err(e) = decode_inner(f, job, emit) {
         emit(Outcome::Failed(job.path.clone(), e.message().to_string()));
@@ -437,7 +495,20 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
     let t = util::now();
     unsafe {
         let w = WStr::new(&job.path);
-        let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        // (the bytes stay alive as long as the decoder reads them)
+        let mut _preview: Vec<u8> = Vec::new();
+        let dec = match f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand) {
+            Ok(d) => d,
+            Err(e) => {
+                // a camera RAW without the codec: the JPEG the camera put inside
+                let Some(p) = raw_preview(&job.path) else { return Err(e) };
+                _preview = p;
+                let st = f.CreateStream()?;
+                st.InitializeFromMemory(&_preview)?;
+                util::trace("RAW ohne Codec: eingebettete Vorschau");
+                f.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?
+            }
+        };
         let container = dec.GetContainerFormat()?;
         let frames = dec.GetFrameCount().unwrap_or(1);
         if frames > 1 && (container == GUID_ContainerFormatGif || container == GUID_ContainerFormatWebp)

@@ -28,6 +28,8 @@ pub struct Settings {
     pub next_video: bool,
     /// even out loud and quiet passages (dynaudnorm)
     pub normalize: bool,
+    /// live and motion photos get a play button
+    pub live_photos: bool,
     /// archives and comics open like a folder
     pub archives: bool,
     /// PDF with Windows' PDF engine (else its preview)
@@ -105,6 +107,7 @@ impl Default for Settings {
             next_audio: true,
             next_video: false,
             normalize: false,
+            live_photos: true,
             archives: true,
             pdf_own: true,
             browse_docs: false,
@@ -193,6 +196,7 @@ impl Settings {
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
                 "normalize" => s.normalize = b(v),
+                "live_photos" => s.live_photos = b(v),
                 "archives" => s.archives = b(v),
                 "pdf_own" => s.pdf_own = b(v),
                 "browse_docs" => s.browse_docs = b(v),
@@ -272,6 +276,7 @@ impl Settings {
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
         kv("normalize", o(self.normalize).into());
+        kv("live_photos", o(self.live_photos).into());
         kv("archives", o(self.archives).into());
         kv("pdf_own", o(self.pdf_own).into());
         kv("browse_docs", o(self.browse_docs).into());

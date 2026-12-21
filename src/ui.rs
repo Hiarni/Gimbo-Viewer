@@ -32,6 +32,32 @@ pub const LIGHT: Color = hex(0xE4E8F0);
 pub const DARK_TEXT: Color = hex(0x111520);
 /// app colour (provisional): progress, switches, active marks
 pub const ACCENT: Color = hex(0x8FA2FF);
+/// the two colours of the app icon (Abendrot: amber to magenta)
+pub const LOGO_HI: Color = hex(0xFFA454);
+pub const LOGO_LO: Color = hex(0xCE2C80);
+
+/// The app icon drawn live: tile in the icon gradient, white eye, play as the pupil.
+pub fn draw_logo(g: &Gfx, r: Rect) {
+    let k = gfx::rw(&r);
+    g.fill_round_dgrad(r, k * 0.24, LOGO_HI, LOGO_LO);
+    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    // almond eye: two flat arcs, approximated by points
+    let (ew, eh) = (k * 0.36, k * 0.215);
+    let mut pts = Vec::with_capacity(62);
+    for i in 0..=30 {
+        let a = std::f32::consts::PI * i as f32 / 30.0;
+        pts.push((cx - ew * a.cos(), cy - eh * a.sin().max(0.0).powf(1.1)));
+    }
+    for i in 0..=30 {
+        let a = std::f32::consts::PI * i as f32 / 30.0;
+        pts.push((cx + ew * a.cos(), cy + eh * a.sin().max(0.0).powf(1.1)));
+    }
+    g.poly(&pts, hex(0xFFFFFF));
+    let pr = k * 0.158;
+    g.circle(cx, cy, pr, LOGO_LO);
+    let (px, t) = (cx + pr * 0.10, pr * 0.55);
+    g.poly(&[(px - t * 0.5, cy - t * 0.866), (px + t, cy), (px - t * 0.5, cy + t * 0.866)], hex(0xFFFFFF));
+}
 pub const RED: Color = hex(0xE5484D);
 pub const CLOSE_RED: Color = hex(0xC42B1C);
 pub const HOVER: Color = hexa(0xFFFFFF, 0.08);
@@ -1187,9 +1213,7 @@ impl App {
         g.stroke_round(card, 16.0, hexa(0xFFFFFF, if dragging { 0.3 } else { 0.13 }), 1.5);
         // logo tile
         let lr = rect(w / 2.0 - 27.0, y + 28.0, 54.0, 54.0);
-        g.fill_round(lr, 13.0, ACCENT);
-        g.fill_round(rect(lr.left, lr.top + 27.0, 54.0, 27.0), 13.0, hex(0x5B4FD6).with_a(0.55));
-        g.icon('\u{E890}', Font::IconBig, w / 2.0, y + 55.0, hex(0xFFFFFF));
+        draw_logo(g, lr);
         g.text(tx("Datei hierher ziehen", "Drop a file here"), Font::Title, rect(x, y + 94.0, cw, 26.0), T1, Align::Center);
         g.text(
             tx("Bilder, Videos, Musik, auch Ordner und Links", "Pictures, videos, music, also folders and links"),

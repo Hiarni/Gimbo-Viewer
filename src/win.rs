@@ -62,13 +62,16 @@ pub fn register() {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let icon = LoadIconW(Some(hinst.into()), PCWSTR(1 as *const u16)).ok();
+        // the small one from its own (pixel-sharp) frame, not scaled down from 32 px
+        let (sx, sy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        let small = LoadImageW(Some(hinst.into()), PCWSTR(1 as *const u16), IMAGE_ICON, sx, sy, LR_DEFAULTCOLOR).ok().map(|h| HICON(h.0));
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
             hIcon: icon.unwrap_or_default(),
-            hIconSm: icon.unwrap_or_default(),
+            hIconSm: small.or(icon).unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: MAIN_CLASS,
             ..Default::default()

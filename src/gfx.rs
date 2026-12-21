@@ -454,6 +454,46 @@ impl Gfx {
         unsafe { self.ctx.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, self.b(c), w, None) }
     }
 
+    pub fn ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, c: Color) {
+        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: rx, radiusY: ry };
+        unsafe { self.ctx.FillEllipse(&e, self.b(c)) }
+    }
+
+    /// Filled polygon (closed).
+    pub fn poly(&self, pts: &[(f32, f32)], c: Color) {
+        let Some((&(x0, y0), rest)) = pts.split_first() else { return };
+        unsafe {
+            let Ok(geo) = self.factory.CreatePathGeometry() else { return };
+            let Ok(sink) = geo.Open() else { return };
+            sink.BeginFigure(Vector2 { X: x0, Y: y0 }, D2D1_FIGURE_BEGIN_FILLED);
+            let v: Vec<Vector2> = rest.iter().map(|&(x, y)| Vector2 { X: x, Y: y }).collect();
+            sink.AddLines(&v);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if sink.Close().is_ok() {
+                self.ctx.FillGeometry(&geo, self.b(c), None);
+            }
+        }
+    }
+
+    /// Rounded box with a diagonal gradient (top left -> bottom right), like the app icon's tile.
+    pub fn fill_round_dgrad(&self, r: Rect, radius: f32, c0: Color, c1: Color) {
+        unsafe {
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: d2c(c0, self.alpha) },
+                D2D1_GRADIENT_STOP { position: 1.0, color: d2c(c1, self.alpha) },
+            ];
+            let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(&self.ctx, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { X: r.left, Y: r.top },
+                endPoint: Vector2 { X: r.right, Y: r.bottom },
+            };
+            if let Ok(b) = self.ctx.CreateLinearGradientBrush(&props, None, &coll) {
+                let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+                self.ctx.FillRoundedRectangle(&rr, &b);
+            }
+        }
+    }
+
     /// Soft shadow under a rounded box, from a few widening translucent layers.
     pub fn shadow(&self, r: Rect, radius: f32, strength: f32) {
         for i in 1..=6 {

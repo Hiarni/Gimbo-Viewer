@@ -4156,7 +4156,28 @@ impl App {
         }
         match crate::keys::translate(&self.s, k) {
             crate::keys::Turn::Key(t) => self.on_key(t.vk, t.ctrl, t.shift),
+            crate::keys::Turn::View(t) => {
+                self.view_key(VIRTUAL_KEY(t.vk));
+                true
+            }
             crate::keys::Turn::Nothing => true,
+        }
+    }
+
+    /// A key of the overview, cropping or a text/PDF/3D view whose action is gone or off: only
+    /// what the view itself does with it (open, move, scroll), nothing of the action.
+    fn view_key(&mut self, k: VIRTUAL_KEY) {
+        if self.ui.menu.is_some() {
+            return;
+        }
+        if self.grid.is_some() {
+            self.grid_key(k, false);
+        } else if self.crop_mode {
+            if k == VK_RETURN {
+                self.save_as_dialog();
+            }
+        } else {
+            self.doc_key(k, false);
         }
     }
 

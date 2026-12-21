@@ -158,22 +158,30 @@ pub fn owner(s: &Settings, k: Combo) -> Option<usize> {
 pub enum Turn {
     /// go on with this key (the pressed one, or the default key of its action)
     Key(Combo),
+    /// only for the view's own keys (open, move, scroll): its action is gone or off
+    View(Combo),
     /// the key belongs to nothing any more, or its action is switched off
     Nothing,
 }
 
-/// What a pressed key means: its action's default key; a default key the user gave away does nothing.
+/// Keys the overview, cropping, texts, PDFs and 3D use themselves (Enter opens, arrows move,
+/// Home goes to the top), not for one of the actions.
+const VIEW_KEYS: [u16; 10] = [ENTER, SPACE, LEFT, RIGHT, UP, DOWN, PGUP, PGDN, HOME, END];
+
+/// What a pressed key means: its action's default key; a default key the user gave away (or whose
+/// action is off) does nothing, but keeps what it does in a view with keys of its own.
 pub fn translate(s: &Settings, k: Combo) -> Turn {
     if s.keys.is_empty() && s.keys_off.is_empty() {
         return Turn::Key(k);
     }
+    let silent = if !k.ctrl && !k.shift && VIEW_KEYS.contains(&k.vk) { Turn::View(k) } else { Turn::Nothing };
     match owner(s, k) {
-        Some(i) if is_off(s, i) => Turn::Nothing,
+        Some(i) if is_off(s, i) => silent,
         Some(i) => {
             let d = CMDS[i].defaults;
             if d.contains(&k) { Turn::Key(k) } else { Turn::Key(d[0]) }
         }
-        None if CMDS.iter().any(|c| c.defaults.contains(&k)) => Turn::Nothing,
+        None if CMDS.iter().any(|c| c.defaults.contains(&k)) => silent,
         None => Turn::Key(k),
     }
 }
@@ -316,6 +324,24 @@ mod tests {
         let s = with(|s| {
             s.keys_off.insert("flip".into());
         });
+        assert!(matches!(translate(&s, k(ch(b'H'))), Turn::Nothing));
+    }
+
+    #[test]
+    fn a_freed_key_keeps_its_own_meaning_in_its_view() {
+        // Enter taken from "full screen", Space switched off, Del taken from "delete"
+        let s = with(|s| {
+            s.keys.insert("fullscreen".into(), vec![k(F11)]);
+            s.keys_off.insert("space".into());
+            s.keys.insert("delete".into(), vec![]);
+        });
+        // no action any more, but the overview still opens with them and cropping saves with Enter
+        assert!(matches!(translate(&s, k(ENTER)), Turn::View(x) if x == k(ENTER)));
+        assert!(matches!(translate(&s, k(SPACE)), Turn::View(x) if x == k(SPACE)));
+        // Del deletes everywhere: given away, it stays silent in the overview too
+        assert!(matches!(translate(&s, k(DEL)), Turn::Nothing));
+        // a switched-off letter does not come back through a view
+        let s = with(|s| _ = s.keys_off.insert("flip".into()));
         assert!(matches!(translate(&s, k(ch(b'H'))), Turn::Nothing));
     }
 

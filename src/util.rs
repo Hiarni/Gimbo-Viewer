@@ -208,17 +208,30 @@ pub fn ytdlp_installed() -> bool {
 }
 
 /// Unpacks an archive with Windows' own tar (bsdtar: ZIP, and on Windows 11 also 7z and RAR).
-pub fn untar(archive: &Path, dest: &Path) -> bool {
+fn tar() -> std::process::Command {
     use std::os::windows::process::CommandExt;
-    let tar = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"System32\tar.exe");
-    std::process::Command::new(tar)
-        .arg("-xf")
-        .arg(archive)
-        .arg("-C")
-        .arg(dest)
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .status()
-        .is_ok_and(|s| s.success())
+    let exe = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"System32\tar.exe");
+    let mut c = std::process::Command::new(exe);
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
+pub fn untar(archive: &Path, dest: &Path) -> bool {
+    tar().arg("-xf").arg(archive).arg("-C").arg(dest).status().is_ok_and(|s| s.success())
+}
+
+/// The archive's own list of entries (`tar -tv`), without unpacking anything.
+pub fn tar_list(archive: &Path) -> Option<String> {
+    let out = tar().arg("-tvf").arg(archive).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Free bytes on the drive of `dir` (for the user, quotas included).
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    let w = wide(dir);
+    let mut free = 0u64;
+    unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), None, None).ok()? };
+    Some(free)
 }
 
 /// Version from a program's VERSIONINFO.

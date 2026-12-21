@@ -30,6 +30,33 @@ pub fn cache_for(archive: &Path) -> PathBuf {
 
 pub type Done = (PathBuf, Result<PathBuf, String>);
 
+/// More than this unpacked is not a comic or a photo set to look through, and it would fill the
+/// cache; the drive keeps at least `KEEP_FREE` besides.
+const MAX_UNPACKED: u64 = 4 << 30;
+const KEEP_FREE: u64 = 2 << 30;
+
+/// Bytes an archive unpacks to, from a `tar -tv` list (the fifth column is the size).
+fn listed_size(list: &str) -> u64 {
+    list.lines().filter_map(|l| l.split_whitespace().nth(4)?.parse::<u64>().ok()).fold(0, u64::saturating_add)
+}
+
+/// Why this archive is not unpacked, when it is too large for the cache or the drive.
+fn too_large(archive: &Path) -> Option<String> {
+    let size = listed_size(&util::tar_list(archive)?);
+    let free = util::free_bytes(&util::cache_dir()).unwrap_or(u64::MAX);
+    if size <= MAX_UNPACKED && size.saturating_add(KEEP_FREE) <= free {
+        return None;
+    }
+    Some(format!(
+        "{} ({} {}, {} {})",
+        util::tx("Das Archiv ist zu groß zum Durchblättern", "The archive is too large to browse"),
+        util::fmt_bytes(size),
+        util::tx("entpackt", "unpacked"),
+        util::fmt_bytes(free),
+        util::tx("frei", "free"),
+    ))
+}
+
 /// Unpacks in the background; the window hears of it through `msg`.
 pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
     let h = hwnd.0 as isize;
@@ -40,6 +67,8 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
             let mark = dir.join(".gimbo-done");
             let r = if mark.exists() {
                 Ok(dir)
+            } else if let Some(why) = too_large(&archive) {
+                Err(why)
             } else {
                 let _ = std::fs::remove_dir_all(&dir);
                 let _ = std::fs::create_dir_all(&dir);
@@ -121,6 +150,12 @@ pub fn touch(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sizes_from_the_list() {
+        let list = "-rw-rw-r--  0 0      0           6 Dez 21 11:03 sub dir/a.txt\ndrwxr-xr-x  0 0      0           0 Dez 21 11:03 sub dir/\n-rw-rw-r--  0 0      0      123456 Dez 21 11:03 a b.bin\n";
+        assert_eq!(listed_size(list), 123_462);
+        assert_eq!(listed_size(""), 0);
+    }
     #[test]
     fn same_archive_same_place() {
         let p = std::env::temp_dir().join("gimbo-test-archive.zip");

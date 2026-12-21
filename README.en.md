@@ -8,7 +8,7 @@
 
 **Pictures, videos and music in one lean, very fast window.**
 
-Window in under 0.1 seconds · almost every picture, video and audio format · film strip and info panel · playback with mpv · German and English
+Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D models · overview and duplicate finder · playback with mpv · German and English
 
 ![Version](https://img.shields.io/github/v/release/Hiarni/Gimbo-Viewer?label=Version&color=5b6cff)
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-0078d4?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nd2hpdGUnPjxwYXRoIGQ9J00zIDNoMThhMSAxIDAgMCAxIDEgMXYxMmExIDEgMCAwIDEtMSAxaC03djJoM3YySDd2LTJoM3YtMkgzYTEgMSAwIDAgMS0xLTFWNGExIDEgMCAwIDEgMS0xem0xIDJ2MTBoMTZWNXonLz48L3N2Zz4%3D&logoColor=white)
@@ -17,7 +17,7 @@ Window in under 0.1 seconds · almost every picture, video and audio format · f
 
 [**Download**](../../releases/latest) · [**All versions**](../../releases) · [**Changes**](CHANGELOG.en.md)
 
-<sub>Windows 10/11 (64-bit) · portable ZIP · pictures through the Windows codecs, video and music through libmpv (mpv and FFmpeg) · no admin rights · German and English interface</sub>
+<sub>Windows 10/11 (64-bit) · setup or portable ZIP · pictures through the Windows codecs and zune-jpeg, video and music through libmpv (mpv and FFmpeg) · no admin rights · German and English interface</sub>
 
 </div>
 
@@ -25,26 +25,31 @@ Window in under 0.1 seconds · almost every picture, video and audio format · f
 
 ## Quick start
 
-1. Unpack the **ZIP** from [Releases](../../releases/latest) and start `GimboViewer.exe`.
-2. Drop a file or folder on the window, choose **Open …** or paste a link with **Ctrl+V**.
-3. Browse with the arrow keys, go full screen with **F11** or a double click, and **right-click** for everything else.
+1. From [Releases](../../releases/latest) run the **setup** `Gimbo-Viewer-Setup-v….exe` (for your account, no admin rights) or unzip the **ZIP** and run `GimboViewer.exe`.
+2. Drag a file or folder into the window, choose **Open …** or paste a link with **Ctrl+V**.
+3. Page with the arrow keys, see all files as tiles with **G**, go full screen with **F11** or a double click, find everything else with a **right click**.
 
-> As the default app: in Explorer right-click a file → *Open with* → *Choose another app* → `GimboViewer.exe`. On a SmartScreen warning: *More info* → *Run anyway*.
+> As the default app: the setup adds Gimbo Viewer to *Open with* and to Windows' *Default apps* and opens them at the end if you like. On a SmartScreen warning: *More info* → *Run anyway*.
 
 ## Features
 
 | Area | What it does |
 |---|---|
-| **Pictures** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, RAW from many cameras and more; zoom at the mouse pointer, 1:1, fit, rotate, mirror |
-| **Video** | Almost every format with hardware decoding; choose subtitles and audio tracks, chapters, speed, single frames, repeat |
-| **Music** | Cover on a blurred backdrop, title, artist, album, format; on request the next song in the folder plays |
-| **Film strip** | Neighbouring files at the bottom of the window, toggled with T |
-| **Info panel** | Size, file, colour profile, capture data and histogram; for video and music tracks, codecs and bit rates |
-| **Folders** | Browses all pictures, videos and songs of a folder, sorted by name, date or size |
-| **Resume** | Videos and songs continue where you stopped; the start view lists recently opened files |
-| **Clipboard and files** | Copy the picture or video frame, copy the path, show in folder, move to the recycle bin |
-| **Window** | Fits the first media, snap layouts, full screen, always on top; the controls hide after a moment |
-| **Links** | Direct video and audio links; sites like YouTube with [yt-dlp](https://github.com/yt-dlp/yt-dlp) on the PATH |
+| **Pictures** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW from many cameras (also without a codec, through the embedded preview) and more; zoom at the pointer, 1:1, fit, rotate, mirror, magnifier with pixel colour |
+| **Editing** | Save the rotation into the JPEG without loss, crop, *Save as*, set as desktop background |
+| **Photos** | Play live and motion photos from iPhone, Pixel and Galaxy (L), where it was taken on the map, compare two pictures with linked zoom (K), slide show (F5) |
+| **Video** | Almost any format with hardware decoding and HDR; preview picture above the seek bar, chapter marks, subtitles and audio tracks, speed, single frames, A–B loop, save a video frame, picture in picture, sleep timer; DVD and Blu-ray as folder or image |
+| **Music** | Cover on a blurred background, title, artist, album, format; even out loudness, play list from several files, the next song in the folder |
+| **Documents** | PDF with Windows' PDF engine, text and source code, fonts as a preview, Office and XPS through the Windows preview |
+| **Archives** | Page through ZIP, 7z, RAR, TAR, CBZ, CBR and EPUB like a folder, without unpacking them yourself |
+| **3D models** | STL, OBJ, PLY, glTF and GLB with Direct3D: rotate, move, zoom, with clean edges |
+| **Overview** | All files of the folder as tiles, by month (G); find equal files and clear them up (D) |
+| **Info panel** | Size, file, colour profile, camera, histogram; if you like every detail: each track, tags, chapters, Windows properties, checksum, copy a value with a click |
+| **Film strip** | Neighbouring files at the bottom of the window, toggle with T |
+| **Resume** | Videos and songs go on where you stopped, with the tracks you had; the start view shows the files opened last |
+| **Window** | Fits the first file, snap layouts, full screen, always on top, progress and buttons in the taskbar |
+| **Updates** | Checks for new versions with the Gimbo signature; automatic on closing, as a hint only, or off; the changes are listed in the settings |
+| **Links** | Direct video and audio links; sites like YouTube with [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the PATH |
 
 <table>
 <tr>
@@ -52,66 +57,77 @@ Window in under 0.1 seconds · almost every picture, video and audio format · f
 <td width="50%"><img src="docs/screenshots/musik.png" alt="Music with cover"></td>
 </tr>
 <tr>
+<td><img src="docs/screenshots/uebersicht.png" alt="Overview of all files as tiles"></td>
+<td><img src="docs/screenshots/modell.png" alt="3D model"></td>
+</tr>
+<tr>
 <td><img src="docs/screenshots/info.png" alt="Picture with info panel and histogram"></td>
 <td><img src="docs/screenshots/einstellungen.png" alt="Settings"></td>
 </tr>
 </table>
 
-<sub>The screenshots show the German interface; the program follows the Windows language.</sub>
-
 ## Keys
 
 | Key | Pictures | Video and music |
 |---|---|---|
-| ← → | previous / next file | 5 s back / forward (Shift 1 s, Ctrl 1 min) |
-| ↑ ↓ | previous / next file (zoomed: pan) | louder / quieter |
+| ← → | previous / next file | 5 s back / forward, faster while held (Shift 1 s, Ctrl 1 min) |
+| ↑ ↓ | previous / next file (zoomed: move) | louder / softer |
 | Space | next file | pause |
-| Mouse wheel | zoom (with Ctrl browse, can be swapped) | volume |
+| Mouse wheel | zoom (page with Ctrl, can be swapped) | volume |
 | + − | zoom | volume |
 | 0 · 1 · F | fit · 1:1 · fill | — · — · full screen |
 | R · Shift+R · H | rotate right · rotate left · mirror | rotate |
+| C · K · L · F5 | crop · compare · live photo · slide show | — |
+| Alt (hold) | magnifier with pixel colour | — |
 | M · L · A · S | — | mute · repeat · audio track · subtitles |
+| B · Z | — | A–B loop · sleep timer |
 | , . · [ ] | — | frame back / forward · slower / faster |
 | Home · End | first · last file | start · last file |
 | Del | to the recycle bin (asks first) | to the recycle bin |
-| I · T | info panel · film strip | info panel |
-| F11 or Enter · Esc | full screen on/off · leave full screen, otherwise close | |
+| I · Shift+I · T · G | info panel · all details · film strip · overview | |
+| D (in the overview) | look for equal files | |
+| F11 or Enter · Esc | full screen on/off · leave full screen, else close | |
 | Ctrl+O · Ctrl+Shift+O | open file · open folder | |
+| Ctrl+S · Ctrl+Shift+S | save rotation · save as | save video frame |
 | Ctrl+C · Ctrl+Shift+C | copy picture · copy path | copy video frame · copy path |
+| Ctrl+P | — | picture in picture |
 | Ctrl+V · Ctrl+E · Ctrl+, | paste file or link · show in folder · settings | |
+
+In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches line wrap for text. 3D models turn with dragging or the arrow keys, Shift+drag moves them, Space lets them turn slowly.
 
 ## Why it is so fast
 
-- **Native program:** Rust, Win32 and Direct2D, no runtime; the EXE is under 1 MB.
-- **Window in under 0.1 seconds:** The picture is decoded while the window is still being created. Drawing starts on the processor, and the graphics card takes over seamlessly once its driver has loaded.
-- **Only as many pixels as needed:** Large JPEGs are scaled to the window while they are decoded; zooming in brings the full resolution.
-- **The neighbours are ready:** The next and previous picture load in the background, so browsing never waits.
-- **Video without stutter:** The interface never waits for the player; mpv keeps its shaders, so the second start of a video is faster.
+- **Native program:** Rust, Win32, Direct2D and Direct3D, no runtime; the EXE is under 2 MB.
+- **Window in under 0.1 seconds:** the picture is decoded while the window is being made. Drawing starts on the processor, the graphics card takes over seamlessly as soon as its driver is loaded.
+- **JPEG twice as fast:** zune-jpeg instead of the Windows decoder, a 9-megapixel photo in about 24 instead of 52 ms; photos with a colour profile and special cases stay with Windows.
+- **Only as many pixels as needed:** large JPEGs are scaled to the window while decoding; zooming in brings the full resolution.
+- **The neighbours are ready:** the next and previous picture are loaded in the background, paging has no wait.
+- **Video without stutter:** the interface never waits for the player; libmpv loads in the background, mpv keeps its shaders, the second start of a video is faster.
 
 ## What works and what does not
 
-- **Formats:** Gimbo Viewer opens pictures with the Windows codecs. If one is missing (for example HEIC without the *HEIF Image Extensions*), FFmpeg in libmpv takes over. Animated GIF and WebP play through mpv.
-- **No file associations:** Gimbo Viewer does not register itself as the default app; that stays your choice under *Open with*.
-- **No update check yet:** New versions are on [Releases](../../releases).
-- **Settings** are in `%APPDATA%\Gimbo Viewer`, thumbnails and mpv's shader cache in `%LOCALAPPDATA%\Gimbo Viewer\cache`. To remove everything, delete the program folder and these two.
-- **Network:** Gimbo Viewer only connects to links you open yourself. No account, no telemetry.
+- **Formats:** Gimbo Viewer opens pictures through the Windows codecs. If one is missing (for example HEIC without the *HEIF Image Extensions*), FFmpeg in libmpv takes over. Animated GIF and WebP play through mpv. EPS/AI, MIDI and DICOM are not opened.
+- **Office files** show through the preview Windows has for them; without Office or a fitting preview handler the area stays empty.
+- **Updates:** Gimbo Viewer installs only packages signed with the Gimbo key. In a portable folder it replaces itself when the folder is writable.
+- **Settings** are in `%APPDATA%\Gimbo Viewer`; thumbnails, unpacked archives and mpv's shader cache in `%LOCALAPPDATA%\Gimbo Viewer\cache`. To remove it, uninstall (or delete the program folder) and delete these two folders.
+- **Network:** Gimbo Viewer connects only to GitHub for the update check (can be turned off) and to links you open yourself. No account, no telemetry.
 
 <p align="center"><img src="docs/banner.png" width="760" alt="Gimbo Viewer"></p>
 
 ## License and legal
 
-- **License:** [GPL-3.0](LICENSE) or later, without warranty. Modified versions may only be shared with their source code and under the same license.
-- **Third-party components:** The ZIP contains `libmpv-2.dll` from [mpv](https://mpv.io) with [FFmpeg](https://ffmpeg.org) and further libraries (GPL). Versions and sources are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
-- **Only with your own media or with permission:** view and share them that way.
+- **License:** [GPL-3.0](LICENSE) or later, without warranty. Changed versions may only be passed on with source code and under the same license.
+- **Third-party components:** setup and ZIP contain `libmpv-2.dll` from [mpv](https://mpv.io) with [FFmpeg](https://ffmpeg.org) and other libraries (GPL). The EXE contains windows-rs, zune-jpeg and miniz_oxide (MIT/Apache). Versions and sources are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+- **Only with your own media or with permission** view and share.
 - **Trademarks:** Windows is a trademark of Microsoft. Gimbo Viewer is not affiliated with Microsoft or the mpv project.
 
 ## Build
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Mpv <path to libmpv-2.dll>
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Mpv <path to libmpv-2.dll> -Test
 ```
 
-Needs Rust (stable, MSVC) and `libmpv-2.dll`, for example from the *mpv-dev* package of [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases). The script builds `target\release\GimboViewer.exe` and packs the ZIP into `dist\`. Without the ZIP, `cargo build --release` is enough; the DLL then has to sit next to the EXE.
+Needs Rust (stable, MSVC) and `libmpv-2.dll`, for example from the *mpv-dev* package of [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases). The script builds `target\release\GimboViewer.exe`, packs the ZIP into `dist\` and with [Inno Setup 6](https://jrsoftware.org/isinfo.php) the setup too. Without a package `cargo build --release` is enough; the DLL must then be next to the EXE. For every new version GitHub Actions builds setup and ZIP as a draft release.
 
 ---
 

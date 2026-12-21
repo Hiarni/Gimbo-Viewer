@@ -12,6 +12,21 @@
 
 </div>
 
+## 1.3.2
+
+- Lautstärke über 100 % mit sauberem Begrenzer statt Abrunden, auch Filme mit 5.1-Ton werden lauter
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-1.svg" alt="1 Fehlerbehebung – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Lautstärke über 100 % klingt sauber und wird auch bei Filmen mit 5.1-Ton lauter (etwa +5 dB bei 150 %, +8 bis +9 dB bei 200 %); in 1.3.1 klirrte es bei 200 % und Windows regelte es wieder herunter |
+
+</details>
+
 ## 1.3.1
 
 - Lautstärke über 100 % mit eigener Verstärkung und weichem Begrenzer: wirklich lauter, ohne zu übersteuern

@@ -4145,8 +4145,10 @@ impl App {
 
     pub fn delete_now(&mut self, path: &Path) {
         self.ui.confirm = None;
+        // another tile of the overview: what plays or shows now stays as it is
+        let is_cur = self.cur.as_ref().is_none_or(|c| c.path == path);
         // release the file: the player may hold it open
-        if self.mode == Mode::Player {
+        if is_cur && self.mode == Mode::Player {
             self.stop_player();
         }
         if !win::recycle(path) {
@@ -4167,7 +4169,15 @@ impl App {
             self.list.remove(i);
         }
         self.osd(tx("In den Papierkorb verschoben", "Moved to the recycle bin"), '\u{E74D}');
-        if self.list.is_empty() {
+        if let Some(gr) = &mut self.grid {
+            gr.sel = gr.sel.min(self.list.len().saturating_sub(1));
+        }
+        if !is_cur {
+            // the list moved up under the current file
+            if removed.is_some_and(|i| i < self.idx) {
+                self.idx -= 1;
+            }
+        } else if self.list.is_empty() {
             self.cur = None;
             self.mode = Mode::Start;
         } else {

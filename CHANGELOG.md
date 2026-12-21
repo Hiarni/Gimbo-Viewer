@@ -12,6 +12,26 @@
 
 </div>
 
+## 1.1.0
+
+- Einstellungen in Reitern (Allgemein, Bilder, Werkzeuge, Video & Musik, Dokumente & 3D, Update, Über), mit Suche (Strg+F) und Bildlaufleiste
+- Hinweise beim Darüberfahren: Jeder Knopf nennt, was er tut, und seine Taste
+- Eigene Startgröße des Fensters: wie zuletzt, passend zum Medium oder in einer festen Größe
+- Info-Leiste „Am Rand“: gleitet herein, sobald die Maus an den rechten Rand fährt
+- Bildlaufleisten zum Ziehen in Einstellungen, Info-Leiste und Übersicht
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-2.svg" alt="2 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Minimieren, Maximieren und Schließen lagen unter der Info-Leiste und den Einstellungen, jetzt sind sie dort sichtbar und bedienbar |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-EC4899?style=flat-square" alt="Menü"></picture> | Das Rechtsklick-Menü war im kleinen Fenster abgeschnitten, jetzt lässt es sich durchblättern und jeder Eintrag ist erreichbar |
+
+</details>
+
 ## 1.0.0
 
 - Erste Version: Bilder, Videos, Musik, Dokumente und 3D-Modelle in einem Fenster, das in unter 0,1 Sekunden da ist

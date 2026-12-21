@@ -12,6 +12,26 @@
 
 </div>
 
+## 1.1.0
+
+- Settings in tabs (General, Pictures, Tools, Video & music, Documents & 3D, Update, About), with a search (Ctrl+F) and a scroll bar
+- Hints when you point at something: every button tells what it does and its key
+- Your own start size for the window: as last time, fitting the media or at a fixed size
+- Info panel "At the edge": slides in as soon as the mouse reaches the right edge
+- Scroll bars to drag in the settings, the info panel and the overview
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-2.svg" alt="2 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Minimise, maximise and close were hidden under the info panel and the settings, now they show and work there |
+| <picture><img src="https://img.shields.io/badge/Menu-EC4899?style=flat-square" alt="Menu"></picture> | The right-click menu was cut off in a small window, now it scrolls and every entry can be reached |
+
+</details>
+
 ## 1.0.0
 
 - First version: pictures, videos, music, documents and 3D models in one window that is there in under 0.1 seconds

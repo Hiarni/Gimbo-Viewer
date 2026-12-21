@@ -37,6 +37,8 @@ pub const WM_PDF: u32 = WM_APP + 11;
 pub const WM_ARCHIVE: u32 = WM_APP + 12;
 /// a 3D model is read
 pub const WM_MODEL: u32 = WM_APP + 13;
+/// the search for equal files is done
+pub const WM_DUPES: u32 = WM_APP + 14;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
@@ -78,6 +80,23 @@ pub struct ModelView {
     pub zoom: f32,
     pub pan: (f32, f32),
     pub spun: f64,
+}
+
+/// The overview: all files of the list as tiles.
+pub struct Grid {
+    pub scroll: f32,
+    pub max: f32,
+    /// list index of the chosen tile
+    pub sel: usize,
+    /// scroll the chosen tile into view at the next frame
+    pub reveal: bool,
+    /// equal files, when searched for
+    pub dupes: Option<crate::dupes::Found>,
+    pub scanning: bool,
+    /// the order and columns of the last frame (for the arrow keys)
+    pub order: Vec<usize>,
+    pub cols: usize,
+    pub rows_visible: usize,
 }
 
 pub const MODEL_YAW: f32 = 0.6;
@@ -253,6 +272,13 @@ pub enum Hit {
     Checksum,
     OpenExternal,
     Live,
+    Grid(usize),
+    GridOpen,
+    GridSmaller,
+    GridLarger,
+    GridGroup,
+    GridDupes,
+    GridClose,
     ModelSmaller,
     ModelLarger,
     ModelReset,
@@ -319,6 +345,7 @@ pub enum Action {
     Delete,
     Info,
     Filmstrip,
+    Grid,
     OnTop,
     Fullscreen,
     Settings,
@@ -481,6 +508,9 @@ pub struct App {
     arc_tx: Sender<crate::archive::Done>,
     model_tx: Sender<crate::model::Loaded>,
     model_rx: Receiver<crate::model::Loaded>,
+    pub grid: Option<Grid>,
+    dup_tx: Sender<crate::dupes::Found>,
+    dup_rx: Receiver<crate::dupes::Found>,
     arc_rx: Receiver<crate::archive::Done>,
 }
 
@@ -530,6 +560,7 @@ impl App {
         let (pdf_tx, pdf_rx) = std::sync::mpsc::channel();
         let (arc_tx, arc_rx) = std::sync::mpsc::channel();
         let (model_tx, model_rx) = std::sync::mpsc::channel();
+        let (dup_tx, dup_rx) = std::sync::mpsc::channel();
         let (mpv_tx, mpv_rx) = channel();
         App {
             hwnd,
@@ -649,6 +680,9 @@ impl App {
             arc_tx,
             model_tx,
             model_rx,
+            grid: None,
+            dup_tx,
+            dup_rx,
             arc_rx,
         }
     }
@@ -768,7 +802,7 @@ impl App {
 
     /// Draws the model into its texture (before the 2D frame starts).
     pub fn render_model(&mut self, g: &crate::gfx::Gfx, now: f64) -> bool {
-        if self.mode != Mode::Doc {
+        if self.mode != Mode::Doc || self.grid.is_some() {
             return false;
         }
         let a = self.view_area();
@@ -803,6 +837,140 @@ impl App {
             }
         }
         spin
+    }
+
+    // ============================================================ overview
+
+    /// G: all files of the folder as tiles (and back).
+    pub fn toggle_grid(&mut self) {
+        if self.grid.take().is_some() {
+            self.redraw();
+            return;
+        }
+        if self.list.is_empty() || self.mode == Mode::Start {
+            return;
+        }
+        if self.mode == Mode::Player && !self.play.paused && !self.play.still {
+            self.toggle_pause();
+        }
+        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, scanning: false, order: Vec::new(), cols: 1, rows_visible: 1 });
+        self.redraw();
+    }
+
+    pub fn grid_open(&mut self, i: usize) {
+        self.grid = None;
+        if i < self.list.len() {
+            if i != self.idx || self.cur.as_ref().map(|c| &c.path) != Some(&self.list[i].path) {
+                self.go_to(i);
+            }
+        }
+        self.redraw();
+    }
+
+    pub fn grid_size(&mut self, d: i32) {
+        let v = (self.s.grid_size as i32 + d).clamp(0, 3) as u8;
+        if v != self.s.grid_size {
+            self.s.grid_size = v;
+            self.s.save();
+            if let Some(gr) = &mut self.grid {
+                gr.reveal = true;
+            }
+            self.redraw();
+        }
+    }
+
+    pub fn grid_dupes(&mut self) {
+        let Some(gr) = &mut self.grid else { return };
+        if gr.dupes.is_some() || gr.scanning {
+            gr.dupes = None;
+            gr.scanning = false;
+            gr.scroll = 0.0;
+            gr.reveal = true;
+            self.redraw();
+            return;
+        }
+        gr.scanning = true;
+        let files: Vec<(PathBuf, u64)> = self.list.iter().filter(|e| e.url_free()).map(|e| (e.path.clone(), e.size)).collect();
+        crate::dupes::find(files, self.dup_tx.clone(), self.hwnd, WM_DUPES);
+        self.redraw();
+    }
+
+    pub fn on_dupes(&mut self) {
+        while let Ok(found) = self.dup_rx.try_recv() {
+            let Some(gr) = &mut self.grid else { continue };
+            if !gr.scanning {
+                continue;
+            }
+            gr.scanning = false;
+            gr.scroll = 0.0;
+            let n = found.len();
+            gr.dupes = Some(found);
+            if n == 0 {
+                self.osd(tx("Keine doppelten Dateien gefunden", "No equal files found"), '\u{E73E}');
+            }
+        }
+        self.redraw();
+    }
+
+    /// Keys in the overview.
+    pub fn grid_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
+        let Some(gr) = &mut self.grid else { return false };
+        let pos = gr.order.iter().position(|&i| i == gr.sel).unwrap_or(0) as i64;
+        let n = gr.order.len() as i64;
+        let cols = gr.cols.max(1) as i64;
+        let page = cols * gr.rows_visible.max(1) as i64;
+        let to = match k {
+            VK_LEFT => pos - 1,
+            VK_RIGHT => pos + 1,
+            VK_UP => pos - cols,
+            VK_DOWN => pos + cols,
+            VK_PRIOR => pos - page,
+            VK_NEXT => pos + page,
+            VK_HOME => 0,
+            VK_END => n - 1,
+            VK_RETURN | VK_SPACE => {
+                let i = gr.sel;
+                self.grid_open(i);
+                return true;
+            }
+            VK_ESCAPE | VK_G => {
+                self.grid = None;
+                self.redraw();
+                return true;
+            }
+            VK_DELETE => {
+                if let Some(e) = self.list.get(gr.sel) {
+                    if self.s.confirm_delete {
+                        self.ui.confirm = Some(e.path.clone());
+                    } else {
+                        let p = e.path.clone();
+                        self.delete_now(&p);
+                    }
+                }
+                self.redraw();
+                return true;
+            }
+            VK_OEM_PLUS | VK_ADD => {
+                self.grid_size(1);
+                return true;
+            }
+            VK_OEM_MINUS | VK_SUBTRACT => {
+                self.grid_size(-1);
+                return true;
+            }
+            VK_D if !ctrl => {
+                self.grid_dupes();
+                return true;
+            }
+            // the rest (settings, full screen, info …) works as everywhere
+            _ => return false,
+        };
+        if n > 0 {
+            gr.sel = gr.order[to.clamp(0, n - 1) as usize];
+            gr.reveal = true;
+        }
+        self.redraw();
+        true
     }
 
     pub fn model_orbit(&mut self, dx: f32, dy: f32, shift: bool) {
@@ -984,7 +1152,7 @@ impl App {
 
     /// Keeps the preview window in place and out of the way of menus and settings.
     pub fn sync_preview(&mut self) {
-        let want = matches!(self.doc, Some(Doc::Preview(_))) && self.mode == Mode::Doc && self.ui.menu.is_none() && !self.ui.settings && self.ui.confirm.is_none();
+        let want = matches!(self.doc, Some(Doc::Preview(_))) && self.mode == Mode::Doc && self.ui.menu.is_none() && !self.ui.settings && self.ui.confirm.is_none() && self.grid.is_none();
         self.show_preview_host(want);
         if want {
             let r = self.preview_rect();
@@ -3356,6 +3524,7 @@ impl App {
                 self.s.info_panel = !self.s.info_panel;
                 self.after_layout_change();
             }
+            Action::Grid => self.toggle_grid(),
             Action::Filmstrip => {
                 self.s.filmstrip = !self.s.filmstrip;
                 self.osd(if self.s.filmstrip { tx("Filmstreifen an", "Film strip on") } else { tx("Filmstreifen aus", "Film strip off") }, '\u{E786}');
@@ -3478,6 +3647,14 @@ impl App {
             return;
         }
         self.pics.retain(|p| p.path != path);
+        if let Some(gr) = &mut self.grid {
+            if let Some(d) = &mut gr.dupes {
+                for grp in d.iter_mut() {
+                    grp.retain(|p| p != path);
+                }
+                d.retain(|grp| grp.len() > 1);
+            }
+        }
         let removed = self.list.iter().position(|e| e.path == path);
         if let Some(i) = removed {
             self.list.remove(i);
@@ -3508,6 +3685,9 @@ impl App {
                 _ => return true,
             }
             self.redraw();
+            return true;
+        }
+        if self.grid.is_some() && !self.ui.settings && self.ui.menu.is_none() && self.grid_key(k, ctrl) {
             return true;
         }
         if self.ui.menu.is_some() && k == VK_ESCAPE {
@@ -3615,6 +3795,7 @@ impl App {
             VK_I if shift => self.toggle_info_all(),
             VK_I => self.do_action(Action::Info),
             VK_T => self.do_action(Action::Filmstrip),
+            VK_G => self.toggle_grid(),
             VK_M if player => self.toggle_mute(),
             VK_L if player => self.toggle_loop(),
             VK_S if ctrl && player => self.save_frame(),

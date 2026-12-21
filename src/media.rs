@@ -185,6 +185,13 @@ pub fn sort_entries(v: &mut [Entry], sort: Sort) {
     }
 }
 
+impl Entry {
+    /// a real file (not a stream from the web)
+    pub fn url_free(&self) -> bool {
+        !is_url(&self.path.to_string_lossy())
+    }
+}
+
 /// The entry for one file, outside a folder listing.
 pub fn entry_for(path: &Path) -> Entry {
     let md = std::fs::metadata(path).ok();

@@ -1,0 +1,107 @@
+//! Finding files that are the same: by size first (free), then the first 64 KB, then the
+//! whole content (SHA-256). Only what could still be equal is read.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+/// Groups of equal files, the largest waste first.
+pub type Found = Vec<Vec<PathBuf>>;
+
+pub fn find(files: Vec<(PathBuf, u64)>, out: Sender<Found>, hwnd: HWND, msg: u32) {
+    let h = hwnd.0 as isize;
+    std::thread::Builder::new()
+        .name("dupes".into())
+        .spawn(move || {
+            let t = crate::util::now();
+            let r = groups(files);
+            crate::util::trace(&format!("Doppelte: {} Gruppen in {:.0} ms", r.len(), (crate::util::now() - t) * 1000.0));
+            let _ = out.send(r);
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(0), LPARAM(0));
+            }
+        })
+        .ok();
+}
+
+pub fn groups(files: Vec<(PathBuf, u64)>) -> Found {
+    let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    for (p, s) in files {
+        if s > 0 {
+            by_size.entry(s).or_default().push(p);
+        }
+    }
+    let mut out: Vec<(u64, Vec<PathBuf>)> = Vec::new();
+    for (size, same) in by_size.into_iter().filter(|(_, v)| v.len() > 1) {
+        let mut by_head: HashMap<Vec<u8>, Vec<PathBuf>> = HashMap::new();
+        for p in same {
+            if let Some(h) = head(&p) {
+                by_head.entry(h).or_default().push(p);
+            }
+        }
+        for (_, same) in by_head.into_iter().filter(|(_, v)| v.len() > 1) {
+            // a file no larger than the part already compared is equal as it is
+            if size <= 64 * 1024 {
+                out.push((size, same));
+                continue;
+            }
+            let mut by_sum: HashMap<String, Vec<PathBuf>> = HashMap::new();
+            for p in same {
+                if let Some(s) = crate::update::sha256_file(&p) {
+                    by_sum.entry(s).or_default().push(p);
+                }
+            }
+            out.extend(by_sum.into_values().filter(|v| v.len() > 1).map(|v| (size, v)));
+        }
+    }
+    out.sort_by_key(|(size, v)| std::cmp::Reverse(size * (v.len() as u64 - 1)));
+    out.into_iter()
+        .map(|(_, mut v)| {
+            v.sort();
+            v
+        })
+        .collect()
+}
+
+fn head(p: &std::path::Path) -> Option<Vec<u8>> {
+    let mut f = std::fs::File::open(p).ok()?;
+    let mut b = vec![0u8; 64 * 1024];
+    let mut n = 0;
+    while n < b.len() {
+        match f.read(&mut b[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return None,
+        }
+    }
+    b.truncate(n);
+    Some(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn finds_equal_files() {
+        let d = std::env::temp_dir().join("gimbo-dupes-test");
+        let _ = std::fs::create_dir_all(&d);
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let mut other = big.clone();
+        *other.last_mut().unwrap() ^= 1;
+        let files = [("a.bin", &big), ("b.bin", &big), ("c.bin", &other)];
+        let mut list = Vec::new();
+        for (n, data) in files {
+            let p = d.join(n);
+            std::fs::write(&p, data).unwrap();
+            list.push((p, data.len() as u64));
+        }
+        let g = groups(list);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].len(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

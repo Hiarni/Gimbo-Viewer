@@ -5,6 +5,7 @@ mod app;
 mod archive;
 mod decode;
 mod docs;
+mod dupes;
 mod details;
 mod edit;
 mod gfx;

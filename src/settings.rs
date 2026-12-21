@@ -28,6 +28,10 @@ pub struct Settings {
     pub next_video: bool,
     /// even out loud and quiet passages (dynaudnorm)
     pub normalize: bool,
+    /// overview: tile size 0..3
+    pub grid_size: u8,
+    /// overview grouped by month
+    pub grid_group: bool,
     /// 3D models turn slowly by themselves
     pub model_spin: bool,
     /// 3D models are shown
@@ -111,6 +115,8 @@ impl Default for Settings {
             next_audio: true,
             next_video: false,
             normalize: false,
+            grid_size: 1,
+            grid_group: true,
             model_spin: false,
             models: true,
             live_photos: true,
@@ -202,6 +208,8 @@ impl Settings {
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
                 "normalize" => s.normalize = b(v),
+                "grid_size" => s.grid_size = v.parse::<u8>().unwrap_or(1).min(3),
+                "grid_group" => s.grid_group = b(v),
                 "model_spin" => s.model_spin = b(v),
                 "models" => s.models = b(v),
                 "live_photos" => s.live_photos = b(v),
@@ -284,6 +292,8 @@ impl Settings {
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
         kv("normalize", o(self.normalize).into());
+        kv("grid_size", self.grid_size.to_string());
+        kv("grid_group", o(self.grid_group).into());
         kv("model_spin", o(self.model_spin).into());
         kv("models", o(self.models).into());
         kv("live_photos", o(self.live_photos).into());

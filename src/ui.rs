@@ -130,6 +130,18 @@ pub fn rows() -> Vec<SRow> {
         },
         SRow {
             group: g_pic,
+            label: ("Übersicht: Kachelgröße", "Overview: tile size"),
+            desc: ("Alle Dateien des Ordners als Kacheln, Taste G; auch mit Strg + Mausrad", "All files of the folder as tiles, key G; also with Ctrl + wheel"),
+            kind: Choice(&[("S", "S"), ("M", "M"), ("L", "L"), ("XL", "XL")], |s| s.grid_size as usize, |s, v| s.grid_size = v as u8),
+        },
+        SRow {
+            group: g_pic,
+            label: ("Übersicht nach Monat ordnen", "Overview by month"),
+            desc: ("Neueste zuerst, mit einer Überschrift je Monat; D sucht gleiche Dateien", "Newest first, with a heading per month; D finds equal files"),
+            kind: Toggle(|s| s.grid_group, |s, v| s.grid_group = v),
+        },
+        SRow {
+            group: g_pic,
             label: ("Info-Leiste", "Info panel"),
             desc: ("Größe, Aufnahmedaten und Histogramm rechts (I)", "Size, capture data and histogram on the right (I)"),
             kind: Toggle(|s| s.info_panel, |s, v| s.info_panel = v),
@@ -501,16 +513,23 @@ impl App {
             anim |= self.render_model(&g, now);
             g.begin(if video { hexa(0, 0.0) } else { self.bg() });
             let (w, h) = g.size();
-            anim |= self.draw_content(&mut g, &mut reg, now);
-            self.draw_compare(&mut g);
-            self.draw_crop(&mut g);
-            self.draw_loupe(&mut g);
-            // controls fade together
-            g.alpha = self.ui.fade;
-            if self.ui.fade > 0.0 {
-                self.draw_chrome(&mut g, &mut reg, w, h, now);
+            if self.grid.is_some() {
+                // the overview covers the picture or video; its controls stay
+                g.fill(rect(0.0, 0.0, w, h), self.bg());
+                anim |= self.draw_grid(&mut g, &mut reg, w, h, now);
+                self.draw_top(&mut g, &mut reg, w);
             } else {
-                self.caption_only(&mut reg, w);
+                anim |= self.draw_content(&mut g, &mut reg, now);
+                self.draw_compare(&mut g);
+                self.draw_crop(&mut g);
+                self.draw_loupe(&mut g);
+                // controls fade together
+                g.alpha = self.ui.fade;
+                if self.ui.fade > 0.0 {
+                    self.draw_chrome(&mut g, &mut reg, w, h, now);
+                } else {
+                    self.caption_only(&mut reg, w);
+                }
             }
             g.alpha = 1.0;
             if self.info_open() {
@@ -1020,6 +1039,203 @@ impl App {
         }
     }
 
+    /// The overview: tiles grouped by month (or the groups of equal files).
+    fn draw_grid(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32, now: f64) -> bool {
+        let right = if self.info_open() { self.full_view_area().right } else { w };
+        let (left, top, bottom) = (16.0, TOP_H + 4.0, h);
+        let width = right - 16.0 - left;
+        let tile0 = [104.0f32, 148.0, 204.0, 290.0][self.s.grid_size.min(3) as usize];
+        let gap = 6.0;
+        let cols = (((width + gap) / (tile0 + gap)).floor() as usize).max(1);
+        let tile = (width - gap * (cols as f32 - 1.0)) / cols as f32;
+        let px = ((tile * g.scale / 64.0).ceil() * 64.0) as u32;
+        // groups: (heading, small text, list indices)
+        let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
+        let Some(gr) = &self.grid else { return false };
+        if let Some(d) = &gr.dupes {
+            let at: std::collections::HashMap<&std::path::Path, usize> = self.list.iter().enumerate().map(|(i, e)| (e.path.as_path(), i)).collect();
+            for grp in d {
+                let idx: Vec<usize> = grp.iter().filter_map(|p| at.get(p.as_path()).copied()).collect();
+                if idx.len() > 1 {
+                    let size = self.list[idx[0]].size;
+                    groups.push((
+                        format!("{} {}", idx.len(), tx("gleiche Dateien", "equal files")),
+                        format!("{} {} · {}", util::fmt_bytes(size), tx("je Datei", "each"), format!("{} {}", util::fmt_bytes(size * (idx.len() as u64 - 1)), tx("doppelt belegt", "taken twice"))),
+                        idx,
+                    ));
+                }
+            }
+        } else if self.s.grid_group {
+            let mut idx: Vec<usize> = (0..self.list.len()).collect();
+            idx.sort_by_key(|&i| std::cmp::Reverse(self.list[i].mtime));
+            let mut last: Option<(u16, u16)> = None;
+            for i in idx {
+                let ym = year_month(self.list[i].mtime);
+                if last != Some(ym) {
+                    last = Some(ym);
+                    groups.push((month_name(ym), String::new(), Vec::new()));
+                }
+                groups.last_mut().unwrap().2.push(i);
+            }
+            for gp in &mut groups {
+                gp.1 = format!("{} {}", gp.2.len(), if gp.2.len() == 1 { tx("Datei", "file") } else { tx("Dateien", "files") });
+            }
+        } else {
+            groups.push((String::new(), String::new(), (0..self.list.len()).collect()));
+        }
+        let scanning = gr.scanning;
+        let head_h = 46.0;
+        // layout: where each tile is (in content coordinates)
+        let mut y = 8.0;
+        let mut heads: Vec<(f32, usize)> = Vec::new();
+        let mut tiles: Vec<(usize, f32, f32)> = Vec::new();
+        for (gi, (title, _, idx)) in groups.iter().enumerate() {
+            if !title.is_empty() {
+                heads.push((y, gi));
+                y += head_h;
+            }
+            for (k, &i) in idx.iter().enumerate() {
+                let (c, r) = (k % cols, k / cols);
+                tiles.push((i, left + c as f32 * (tile + gap), y + r as f32 * (tile + gap)));
+            }
+            let rows = idx.len().div_ceil(cols);
+            y += rows as f32 * (tile + gap) + 10.0;
+        }
+        let total = y + 70.0;
+        let view_h = bottom - top;
+        let order: Vec<usize> = tiles.iter().map(|t| t.0).collect();
+        let Some(gr) = &mut self.grid else { return false };
+        gr.max = (total - view_h).max(0.0);
+        gr.cols = cols;
+        gr.rows_visible = ((view_h / (tile + gap)) as usize).max(1);
+        if gr.reveal {
+            gr.reveal = false;
+            if let Some(&(_, _, ty)) = tiles.iter().find(|t| t.0 == gr.sel) {
+                if ty < gr.scroll + 8.0 {
+                    gr.scroll = (ty - 8.0 - if ty < 80.0 { head_h } else { 0.0 }).max(0.0);
+                } else if ty + tile > gr.scroll + view_h - 70.0 {
+                    gr.scroll = ty + tile - view_h + 70.0;
+                }
+            }
+        }
+        gr.scroll = gr.scroll.clamp(0.0, gr.max);
+        gr.order = order;
+        let (scroll, sel) = (gr.scroll, gr.sel);
+        let oy = top - scroll;
+        g.push_clip(rect(0.0, top, right, bottom - top));
+        for (hy, gi) in heads {
+            let yy = oy + hy;
+            if yy > bottom || yy + head_h < top {
+                continue;
+            }
+            let (t, sub, _) = &groups[gi];
+            g.text(t, Font::Title, rect(left + 2.0, yy + 10.0, width * 0.6, 26.0), T1, Align::Left);
+            g.text(sub, Font::Small, rect(left + width * 0.4, yy + 16.0, width * 0.6 - 2.0, 20.0), T3, Align::Right);
+        }
+        let hv = self.ui.hover;
+        for &(i, tx0, ty) in &tiles {
+            let yy = oy + ty;
+            // one screen ahead is asked for, so scrolling finds them ready
+            if yy > bottom + view_h || yy + tile < top - view_h {
+                continue;
+            }
+            let Some(e) = self.list.get(i).cloned() else { continue };
+            let r = rect(tx0, yy, tile, tile);
+            let thumb = self.thumb(&e.path, px);
+            if yy > bottom || yy + tile < top {
+                continue;
+            }
+            let hov = hv == Hit::Grid(i);
+            g.fill_round(r, 6.0, hexa(0x262A34, 1.0));
+            match thumb {
+                Some((b, bw, bh)) => {
+                    g.push_round(r, 6.0);
+                    g.draw_bitmap_src(&b, r, cover_src(bw, bh, &r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                    g.pop_layer();
+                }
+                None => {
+                    g.icon(kind_glyph(e.kind), Font::Icon, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0 - 8.0, T3);
+                    g.text(&util::file_name(&e.path), Font::Small, rect(r.left + 8.0, r.bottom - 30.0, tile - 16.0, 18.0), T2, Align::Center);
+                }
+            }
+            if e.kind == Kind::Video {
+                g.circle(r.left + 14.0, r.bottom - 14.0, 9.0, hexa(0, 0.6));
+                g.icon('\u{E768}', Font::IconSmall, r.left + 14.5, r.bottom - 14.0, hexa(0xFFFFFF, 0.95));
+            }
+            // the name on hover (and always in the groups of equal files: there it matters)
+            if (hov || self.grid.as_ref().is_some_and(|gr| gr.dupes.is_some())) && thumb_shown(&self.thumb_cache, &e.path, px) {
+                g.push_round(r, 6.0);
+                g.fill_vgrad(rect(r.left, r.bottom - 38.0, tile, 38.0), hexa(0, 0.0), hexa(0, 0.75));
+                g.pop_layer();
+                g.text(&util::file_name(&e.path), Font::Small, rect(r.left + 8.0, r.bottom - 24.0, tile - 16.0, 18.0), T1, Align::Left);
+            }
+            if hov {
+                g.fill_round(r, 6.0, hexa(0xFFFFFF, 0.06));
+            }
+            if i == sel {
+                g.stroke_round(gfx::inset(&r, -2.0), 8.0, hex(0xFFFFFF), 2.0);
+            }
+            if r.top >= top - tile {
+                reg.push((rect(r.left, r.top.max(top), tile, r.bottom.min(bottom) - r.top.max(top)), Hit::Grid(i)));
+            }
+        }
+        g.pop_clip();
+        if scanning {
+            let (cx, cy) = ((left + right) / 2.0, (top + bottom) / 2.0);
+            g.fill_round(rect(cx - 150.0, cy - 40.0, 300.0, 80.0), 12.0, GLASS2);
+            spinner(g, cx, cy - 10.0, 11.0, now);
+            g.text(tx("Suche gleiche Dateien …", "Looking for equal files …"), Font::Ui, rect(cx - 150.0, cy + 10.0, 300.0, 22.0), T2, Align::Center);
+        } else if self.grid.as_ref().is_some_and(|gr| gr.dupes.as_ref().is_some_and(|d| d.is_empty())) {
+            let cy = (top + bottom) / 2.0;
+            g.text(tx("Keine doppelten Dateien in dieser Liste", "No equal files in this list"), Font::Ui, rect(left, cy - 11.0, width, 22.0), T2, Align::Center);
+        }
+        if gr_max(&self.grid) > 0.0 {
+            let max = gr_max(&self.grid);
+            let bh = (view_h * view_h / (max + view_h)).max(30.0);
+            let by = top + (view_h - bh) * (scroll / max);
+            g.fill_round(rect(right - 7.0, by, 4.0, bh), 2.0, hexa(0xFFFFFF, 0.2));
+        }
+        // the bar
+        let dup_on = self.grid.as_ref().is_some_and(|gr| gr.dupes.is_some() || gr.scanning);
+        let items: Vec<(char, Hit, bool)> = vec![
+            ('\u{E71F}', Hit::GridSmaller, false),
+            ('\u{E8A3}', Hit::GridLarger, false),
+            ('|', Hit::None, false),
+            ('\u{E787}', Hit::GridGroup, self.s.grid_group && !dup_on),
+            ('\u{E8C8}', Hit::GridDupes, dup_on),
+            ('|', Hit::None, false),
+            ('\u{E8A7}', Hit::GridOpen, false),
+            ('\u{E711}', Hit::GridClose, false),
+        ];
+        let bw: f32 = items.iter().map(|(c, _, _)| if *c == '|' { 9.0 } else { 32.0 }).sum::<f32>() + 12.0;
+        let x0 = left + (width - bw) / 2.0;
+        let y0 = bottom - 16.0 - 42.0;
+        let br = rect(x0, y0, bw, 42.0);
+        g.shadow(br, 12.0, 0.8);
+        g.fill_round(br, 12.0, GLASS);
+        g.stroke_round(br, 12.0, STROKE, 1.0);
+        reg.push((br, Hit::Swallow));
+        let mut x = x0 + 6.0;
+        for (glyph, hit, on) in items {
+            if glyph == '|' {
+                g.fill(rect(x + 4.0, y0 + 12.0, 1.0, 18.0), STROKE);
+                x += 9.0;
+                continue;
+            }
+            let b = rect(x, y0 + 5.0, 32.0, 32.0);
+            if hv == hit {
+                g.fill_round(b, 7.0, HOVER);
+            }
+            if on {
+                g.fill_round(b, 7.0, hexa(0xFFFFFF, 0.13));
+            }
+            g.icon(glyph, Font::IconSmall, x + 16.0, y0 + 21.0, T1);
+            reg.push((b, hit));
+            x += 32.0;
+        }
+        scanning
+    }
+
     fn draw_doc_bar(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect, bottom: f32) {
         let hv = self.ui.hover;
         let text = matches!(self.doc, Some(Doc::Text(_)));
@@ -1238,6 +1454,9 @@ impl App {
         let mut tools: Vec<(char, Hit, bool)> = vec![('\u{E713}', Hit::Settings, self.ui.settings)];
         if self.mode != Mode::Start {
             tools.push(('\u{E946}', Hit::Info, self.s.info_panel));
+            if self.list.len() > 1 {
+                tools.push(('\u{E80A}', Hit::GridClose, self.grid.is_some()));
+            }
         }
         if self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Preview(_))) {
             tools.push(('\u{E8A7}', Hit::OpenExternal, false));
@@ -1609,16 +1828,7 @@ impl App {
                 g.draw_bitmap_src(&b, r, cover_src(bw, bh, &r), alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
                 g.pop_layer();
             } else {
-                let glyph = match e.kind {
-                    Kind::Video => '\u{E714}',
-                    Kind::Audio => '\u{E8D6}',
-                    Kind::Text | Kind::Doc => '\u{E8A5}',
-                    Kind::Font => '\u{E8D2}',
-                    Kind::Archive => '\u{F012}',
-                    Kind::Disc => '\u{E958}',
-                    Kind::Model => '\u{F158}',
-                    _ => '\u{E91B}',
-                };
+                let glyph = kind_glyph(e.kind);
                 g.icon(glyph, Font::IconSmall, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, T3);
             }
             if e.kind == Kind::Video {
@@ -2791,6 +3001,15 @@ impl App {
                 let f = ((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64;
                 self.set_volume(f * 100.0);
             }
+            Drag::Pan { y: py, moved: m, .. } if self.grid.is_some() => {
+                if m || (y - py).abs() > 4.0 {
+                    if let Some(gr) = &mut self.grid {
+                        gr.scroll = (gr.scroll - (y - py)).clamp(0.0, gr.max);
+                    }
+                    self.ui.drag = Drag::Pan { x, y, moved: true };
+                    self.redraw();
+                }
+            }
             Drag::Pan { x: px, y: py, .. } if self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Model(_))) => {
                 let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
                 self.model_orbit(x - px, y - py, shift);
@@ -2967,6 +3186,15 @@ impl App {
         if self.ui.menu.is_some() || self.ui.confirm.is_some() {
             return;
         }
+        if self.grid.is_some() {
+            if ctrl {
+                self.grid_size(if notches > 0.0 { 1 } else { -1 });
+            } else if let Some(gr) = &mut self.grid {
+                gr.scroll = (gr.scroll - notches * 140.0).clamp(0.0, gr.max);
+                self.redraw();
+            }
+            return;
+        }
         // over the info panel the wheel scrolls it
         if self.info_open() && x >= self.full_view_area().right {
             self.ui.info_scroll = (self.ui.info_scroll - notches * 60.0).clamp(0.0, self.ui.info_max_scroll);
@@ -3052,6 +3280,31 @@ impl App {
             Hit::Flip => self.flip_h(),
             Hit::Delete => self.do_action(Action::Delete),
             Hit::StripToggle => self.do_action(Action::Filmstrip),
+            Hit::Grid(i) => {
+                if let Some(gr) = &mut self.grid {
+                    gr.sel = i;
+                }
+                self.grid_open(i);
+            }
+            Hit::GridOpen => {
+                if let Some(i) = self.grid.as_ref().map(|gr| gr.sel) {
+                    self.grid_open(i);
+                }
+            }
+            Hit::GridSmaller => self.grid_size(-1),
+            Hit::GridLarger => self.grid_size(1),
+            Hit::GridGroup => {
+                if let Some(gr) = &mut self.grid {
+                    gr.dupes = None;
+                    gr.scanning = false;
+                    gr.reveal = true;
+                }
+                self.s.grid_group = !self.s.grid_group;
+                self.s.save();
+                self.redraw();
+            }
+            Hit::GridDupes => self.grid_dupes(),
+            Hit::GridClose => self.toggle_grid(),
             Hit::Strip(i) => {
                 if i != self.idx {
                     self.go_to(i)
@@ -3293,6 +3546,7 @@ impl App {
         if self.mode != Mode::Start {
             add(&mut items, '\u{E946}', "Info-Leiste", "Info panel", "I", Action::Info, true, Some(self.s.info_panel));
             add(&mut items, '\u{E786}', "Filmstreifen", "Film strip", "T", Action::Filmstrip, true, Some(self.s.filmstrip));
+            add(&mut items, '\u{E80A}', "Übersicht", "Overview", "G", Action::Grid, self.list.len() > 1, Some(self.grid.is_some()));
         }
         add(&mut items, '\u{E718}', "Immer im Vordergrund", "Always on top", "", Action::OnTop, true, Some(self.s.on_top));
         add(&mut items, '\u{E740}', "Vollbild", "Full screen", "F11", Action::Fullscreen, true, Some(self.fullscreen));
@@ -3403,4 +3657,49 @@ fn num3(v: f32) -> String {
     let a = v.abs();
     let d = if a >= 100.0 { 0 } else if a >= 10.0 { 1 } else { 2 };
     format!("{v:.d$}").replace('.', if crate::util::german() { "," } else { "." })
+}
+
+fn kind_glyph(k: Kind) -> char {
+    match k {
+        Kind::Video => '\u{E714}',
+        Kind::Audio => '\u{E8D6}',
+        Kind::Text | Kind::Doc => '\u{E8A5}',
+        Kind::Font => '\u{E8D2}',
+        Kind::Archive => '\u{F012}',
+        Kind::Disc => '\u{E958}',
+        Kind::Model => '\u{F158}',
+        _ => '\u{E91B}',
+    }
+}
+
+fn gr_max(g: &Option<crate::app::Grid>) -> f32 {
+    g.as_ref().map(|g| g.max).unwrap_or(0.0)
+}
+
+fn thumb_shown(cache: &std::collections::HashMap<(std::path::PathBuf, u32), Option<(windows::Win32::Graphics::Direct2D::ID2D1Bitmap1, u32, u32)>>, path: &std::path::Path, px: u32) -> bool {
+    cache.get(&(path.to_path_buf(), px)).is_some_and(|t| t.is_some())
+}
+
+/// Year and month (local time) of a file time.
+fn year_month(ft: u64) -> (u16, u16) {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let f = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
+    let (mut u, mut l) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        if FileTimeToSystemTime(&f, &mut u).is_err() || SystemTimeToTzSpecificLocalTime(None, &u, &mut l).is_err() {
+            return (0, 0);
+        }
+    }
+    (l.wYear, l.wMonth)
+}
+
+fn month_name((y, m): (u16, u16)) -> String {
+    if y == 0 {
+        return tx("Ohne Datum", "No date").into();
+    }
+    const DE: [&str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+    const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let names = if util::german() { DE } else { EN };
+    format!("{} {y}", names[(m.clamp(1, 12) - 1) as usize])
 }

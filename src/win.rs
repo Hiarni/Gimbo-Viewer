@@ -658,6 +658,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return LRESULT(0);
             }
+            app::WM_DUPES => {
+                if let Some(a) = app() {
+                    a.on_dupes();
+                }
+                return LRESULT(0);
+            }
             app::WM_MODEL => {
                 if let Some(a) = app() {
                     a.on_model();

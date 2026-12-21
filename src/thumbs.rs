@@ -48,21 +48,24 @@ impl Thumbs {
         Thumbs { q }
     }
 
-    pub fn request(&self, path: PathBuf, size: u32) {
-        let mut j = self.q.jobs.lock().unwrap();
-        j.retain(|(p, s)| !(p == &path && *s == size));
-        j.push((path, size));
-        // nobody scrolls through more than this before the strip settles
-        if j.len() > 96 {
-            j.remove(0);
-        }
-        drop(j);
+    /// Queues a thumbnail (the newest is made first). Returns the job the full queue gave up,
+    /// so the window can ask for it again when it still shows it.
+    pub fn request(&self, path: PathBuf, size: u32) -> Option<(PathBuf, u32)> {
+        let dropped = push_job(&mut self.q.jobs.lock().unwrap(), path, size);
         self.q.cv.notify_one();
+        dropped
     }
 
     pub fn clear(&self) {
         self.q.jobs.lock().unwrap().clear();
     }
+}
+
+fn push_job(j: &mut Vec<(PathBuf, u32)>, path: PathBuf, size: u32) -> Option<(PathBuf, u32)> {
+    j.retain(|(p, s)| !(p == &path && *s == size));
+    j.push((path, size));
+    // nobody scrolls through more than this before the strip settles
+    (j.len() > 96).then(|| j.remove(0))
 }
 
 fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
@@ -171,4 +174,21 @@ unsafe fn from_hbitmap(h: HBITMAP, path: &std::path::Path, size: u32) -> Option<
         }
     }
     Some(Thumb { path: path.to_path_buf(), size, w, h: hgt, pixels: px, opaque })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_full_queue_tells_what_it_gave_up() {
+        let mut j = Vec::new();
+        for n in 0..96 {
+            assert_eq!(push_job(&mut j, PathBuf::from(format!("{n}.jpg")), 256), None);
+        }
+        // the same picture again only moves to the front
+        assert_eq!(push_job(&mut j, PathBuf::from("5.jpg"), 256), None);
+        assert_eq!(push_job(&mut j, PathBuf::from("new.jpg"), 256), Some((PathBuf::from("0.jpg"), 256)));
+        assert_eq!(j.len(), 96);
+        assert_eq!(j.last().unwrap().0, PathBuf::from("new.jpg"));
+    }
 }

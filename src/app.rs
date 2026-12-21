@@ -3473,7 +3473,10 @@ impl App {
             return t.clone();
         }
         if self.thumb_wanted.borrow_mut().insert(key.clone()) {
-            self.thumbs.request(key.0, size);
+            // a job the full queue gave up is forgotten, so the next frame asks for it again
+            if let Some(gone) = self.thumbs.request(key.0, size) {
+                self.thumb_wanted.borrow_mut().remove(&gone);
+            }
         }
         None
     }

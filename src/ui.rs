@@ -1195,18 +1195,26 @@ impl App {
             g.text(sub, Font::Small, rect(left + width * 0.4, yy + 16.0, width * 0.6 - 2.0, 20.0), T3, Align::Right);
         }
         let hv = self.ui.hover;
+        // one screen ahead is asked for, so scrolling finds them ready; first, as the newest
+        // job is made first and the visible ones are asked for below
+        for &(i, _, ty) in &tiles {
+            let yy = oy + ty;
+            let near = !(yy > bottom + view_h || yy + tile < top - view_h);
+            let shown = !(yy > bottom || yy + tile < top);
+            if near && !shown {
+                if let Some(e) = self.list.get(i) {
+                    let _ = self.thumb(&e.path, px);
+                }
+            }
+        }
         for &(i, tx0, ty) in &tiles {
             let yy = oy + ty;
-            // one screen ahead is asked for, so scrolling finds them ready
-            if yy > bottom + view_h || yy + tile < top - view_h {
+            if yy > bottom || yy + tile < top {
                 continue;
             }
             let Some(e) = self.list.get(i).cloned() else { continue };
             let r = rect(tx0, yy, tile, tile);
             let thumb = self.thumb(&e.path, px);
-            if yy > bottom || yy + tile < top {
-                continue;
-            }
             let hov = hv == Hit::Grid(i);
             g.fill_round(r, 6.0, hexa(0x262A34, 1.0));
             match thumb {

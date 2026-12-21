@@ -56,16 +56,73 @@ pub fn boost_db(v: f64) -> f64 {
     if v > 100.0 { 60.0 * (v / 100.0).log10() } else { 0.0 }
 }
 
+/// Speaker layouts FFmpeg knows by the same name as mpv.
+const LAYOUTS: &[&str] = &[
+    "mono", "stereo", "2.1", "3.0", "3.0(back)", "4.0", "quad", "quad(side)", "3.1", "5.0", "5.0(side)", "4.1", "5.1",
+    "5.1(side)", "6.0", "6.0(front)", "hexagonal", "6.1", "6.1(back)", "6.1(front)", "7.0", "7.0(front)", "7.1",
+    "7.1(wide)", "7.1(wide-side)",
+];
+
+/// The speakers of the default sound device, as FFmpeg names them. mpv cannot tell: in shared mode
+/// Windows takes any layout (5.1 into a stereo device) and mixes it down itself. Asks Windows for
+/// the mix format on a short thread of its own, so the window thread's COM stays as it is.
+pub fn speaker_layout() -> Option<&'static str> {
+    use windows::Win32::Media::Audio::{IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEXTENSIBLE, eConsole, eRender};
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    let (channels, mask) = std::thread::spawn(|| unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let r = (|| -> windows::core::Result<(u16, u32)> {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let client: IAudioClient = en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+            let f = client.GetMixFormat()?;
+            let ch = (*f).nChannels;
+            // WAVE_FORMAT_EXTENSIBLE carries the speaker positions
+            let mask = if (*f).wFormatTag == 0xFFFE && (*f).cbSize >= 22 { (*(f as *const WAVEFORMATEXTENSIBLE)).dwChannelMask } else { 0 };
+            CoTaskMemFree(Some(f as *const _));
+            Ok((ch, mask))
+        })();
+        if init {
+            CoUninitialize();
+        }
+        r.ok()
+    })
+    .join()
+    .ok()
+    .flatten()?;
+    Some(match (mask, channels) {
+        (0x4, _) | (_, 1) => "mono",
+        (0x3, _) => "stereo",
+        (0x33, _) => "quad",
+        (0x3F, _) => "5.1",
+        (0x60F, _) => "5.1(side)",
+        (0x63F, _) => "7.1",
+        (0xFF, _) => "7.1(wide)",
+        (_, 2) => "stereo",
+        (_, 4) => "quad",
+        (_, 6) => "5.1",
+        (_, 8) => "7.1",
+        _ => return None,
+    })
+}
+
+/// What the sound card gets (from mpv's audio-out-params): layout and sample rate, if FFmpeg knows the layout.
+pub fn out_format(channels: &str, rate: i64) -> Option<(String, i64)> {
+    (rate > 0 && LAYOUTS.contains(&channels)).then(|| (channels.to_string(), rate))
+}
+
 /// The audio filters. Above 100 % we amplify ourselves instead of mpv: mpv hands samples over
-/// full scale to Windows, whose limiter pulls them back down, so it hardly got louder. A soft
-/// clipper (quintic: almost linear up to half scale) keeps every peak at 0.98 and stays loud.
-pub fn af_chain(normalize: bool, volume: f64) -> String {
+/// full scale to Windows, whose limiter pulls them back down, so it hardly got louder.
+/// mpv runs its own filters before it mixes down to the speakers, so the boost mixes down first
+/// (5.1 summed into stereo after the limit went over full scale again). Then a look-ahead
+/// limiter keeps every peak at 0.95: clean (a soft clipper distorted a loud tone by 30 %).
+pub fn af_chain(normalize: bool, volume: f64, out: Option<&(String, i64)>) -> String {
     let mut parts: Vec<String> = Vec::new();
     if normalize {
         parts.push(NORMALIZE.into());
     }
     if volume > 100.0 {
-        parts.push(format!("@boost:lavfi=[volume={:.2}dB,asoftclip=type=quintic:output=0.98]", boost_db(volume)));
+        let fmt = out.map(|(l, r)| format!("aformat=sample_rates={r}:channel_layouts={l},")).unwrap_or_default();
+        parts.push(format!("@boost:lavfi=[{fmt}volume={:.2}dB,alimiter=limit=0.95:attack=2:release=40:level=0:asc=1]", boost_db(volume)));
     }
     parts.join(",")
 }
@@ -516,6 +573,8 @@ pub struct App {
     pub mpv_state: MpvState,
     /// the volume the boost filter is set to (0: no boost filter in the chain)
     pub boost: f64,
+    /// what the sound card gets: speaker layout and sample rate (the boost mixes down to it)
+    pub aout: Option<(String, i64)>,
     mpv_rx: Receiver<Result<Mpv, String>>,
     mpv_tx: Sender<Result<Mpv, String>>,
     pending_av: Option<(String, bool, f64)>,
@@ -638,11 +697,13 @@ const PROP_GAMMA: u64 = 21;
 const PROP_FORMAT: u64 = 22;
 const PROP_VBITRATE: u64 = 23;
 const PROP_ABITRATE: u64 = 24;
+const PROP_AOUT: u64 = 25;
 
 pub const INFO_W: f32 = 300.0;
 
 impl App {
     pub fn new(hwnd: HWND, video_hwnd: HWND, s: Settings) -> App {
+        let aout = s.audio_out.split_once('@').and_then(|(l, r)| out_format(l, r.parse().unwrap_or(0)));
         let (dec_tx, dec_rx) = channel();
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 4);
         let pool = Pool::new(threads, hwnd, dec_tx.clone(), WM_DECODED);
@@ -688,6 +749,7 @@ impl App {
             mpv: None,
             mpv_state: MpvState::Off,
             boost: 0.0,
+            aout,
             mpv_rx,
             mpv_tx,
             pending_av: None,
@@ -2576,6 +2638,10 @@ impl App {
 
     /// the volume the player starts with
     fn start_volume(&self) -> f64 {
+        // test runs measure the boost from the first sample on (GIMBO_VIEWER_TEST_VOLUME)
+        if let Some(v) = std::env::var("GIMBO_VIEWER_TEST_VOLUME").ok().filter(|_| crate::settings::test_run()).and_then(|v| v.parse::<f64>().ok()) {
+            return v.clamp(0.0, self.s.vol_max as f64);
+        }
         if self.s.volume > 0.0 { self.s.volume.min(self.s.vol_max as f64) } else { 100.0 }
     }
 
@@ -2627,7 +2693,7 @@ impl App {
             ("hr-seek", "yes".into()),
             // HDR videos in full brightness on an HDR screen, tone-mapped on all others
             ("target-colorspace-hint", "auto".into()),
-            ("af", af_chain(self.s.normalize, vol)),
+            ("af", af_chain(self.s.normalize, vol, self.aout.as_ref())),
             ("demuxer-max-back-bytes", "64MiB".into()),
             ("alang", if util::german() { "de,deu,ger,en,eng".into() } else { "en,eng".into() }),
             ("slang", if util::german() { "de,deu,ger".into() } else { "en,eng".into() }),
@@ -2636,6 +2702,15 @@ impl App {
             ("gpu-shader-cache-dir", cache.to_string_lossy().into_owned()),
             ("icc-cache-dir", cache.to_string_lossy().into_owned()),
         ];
+        // test runs: the sound goes into a file, as a stereo device at 48 kHz would get it
+        if let Some(f) = std::env::var_os("GIMBO_VIEWER_TEST_PCM").filter(|_| crate::settings::test_run()) {
+            v.push(("ao", "pcm".into()));
+            v.push(("ao-pcm-file", f.to_string_lossy().into_owned()));
+            v.push(("ao-pcm-waveheader", "yes".into()));
+            v.push(("audio-format", "float".into()));
+            v.push(("audio-channels", "stereo".into()));
+            v.push(("audio-samplerate", "48000".into()));
+        }
         if std::env::var_os("GIMBO_VIEWER_MPVLOG").is_some() {
             v.push(("log-file", std::env::temp_dir().join("GimboViewer-mpv.log").to_string_lossy().into_owned()));
         }
@@ -2690,6 +2765,7 @@ impl App {
                     (PROP_CACHE, "demuxer-cache-time", D),
                     (PROP_EOF, "eof-reached", F),
                     (PROP_TRACKS, "track-list", ND),
+                    (PROP_AOUT, "audio-out-params", ND),
                     (PROP_CHAPTERS, "chapter-list", ND),
                     (PROP_DW, "dwidth", I),
                     (PROP_DH, "dheight", I),
@@ -2828,6 +2904,25 @@ impl App {
                     if p.eof && !was {
                         self.on_eof();
                         return;
+                    }
+                }
+                PROP_AOUT => {
+                    if let Val::Node(n) = v {
+                        // the speakers as Windows has them, else what mpv opened
+                        let layout = speaker_layout().map(str::to_string).unwrap_or_else(|| n.get("channels").str());
+                        let out = out_format(&layout, n.get("samplerate").i64());
+                        if out.is_some() && out != self.aout {
+                            self.aout = out;
+                            if let Some((l, r)) = &self.aout {
+                                self.s.audio_out = format!("{l}@{r}");
+                            }
+                            util::trace(&format!("Ausgabe: {:?}", self.aout));
+                            if self.boost > 100.0 {
+                                if let Some(m) = &self.mpv {
+                                    m.set_str("af", &af_chain(self.s.normalize, self.boost, self.aout.as_ref()));
+                                }
+                            }
+                        }
                     }
                 }
                 PROP_TRACKS => {
@@ -3099,12 +3194,12 @@ impl App {
         self.boost = if v > 100.0 { v } else { 0.0 };
         if v > 100.0 && was > 100.0 {
             // only the gain changes: the filter stays, no gap in the sound (mpv keeps the order)
-            m.command(&["af-command", "boost", "volume", &format!("{:.2}dB", boost_db(v))]);
+            m.command(&["af-command", "boost", "volume", &format!("{:.2}dB", boost_db(v)), "volume"]);
         } else if (v > 100.0) != (was > 100.0) {
-            m.set_str("af", &af_chain(self.s.normalize, v));
+            m.set_str("af", &af_chain(self.s.normalize, v, self.aout.as_ref()));
         }
         m.set_f64("volume", v.min(100.0));
-        util::trace(&format!("Lautstärke {v:.0} %: mpv {:.0} %, Verstärkung {:+.2} dB, Filter {}", v.min(100.0), boost_db(v), af_chain(self.s.normalize, v)));
+        util::trace(&format!("Lautstärke {v:.0} %: mpv {:.0} %, Verstärkung {:+.2} dB, Filter {}", v.min(100.0), boost_db(v), af_chain(self.s.normalize, v, self.aout.as_ref())));
         if self.play.muted {
             m.set_flag("mute", false);
         }
@@ -4448,14 +4543,19 @@ mod boost_tests {
 
     #[test]
     fn boost_only_above_100() {
-        assert_eq!(af_chain(false, 100.0), "");
-        assert_eq!(af_chain(true, 80.0), NORMALIZE);
+        assert_eq!(af_chain(false, 100.0, None), "");
+        assert_eq!(af_chain(true, 80.0, None), NORMALIZE);
         assert_eq!(boost_db(100.0), 0.0);
         // 200 % is as loud as mpv's cubic curve: 2^3 = +18 dB
         assert!((boost_db(200.0) - 18.06).abs() < 0.01);
-        let chain = af_chain(true, 150.0);
+        let chain = af_chain(true, 150.0, None);
         assert!(chain.starts_with(NORMALIZE));
-        assert!(chain.ends_with("@boost:lavfi=[volume=10.57dB,asoftclip=type=quintic:output=0.98]"));
+        assert!(chain.ends_with("@boost:lavfi=[volume=10.57dB,alimiter=limit=0.95:attack=2:release=40:level=0:asc=1]"));
+        // mixed down to the speakers before the limit, so 5.1 summed into stereo cannot go over again
+        let out = out_format("stereo", 48000);
+        assert_eq!(af_chain(false, 200.0, out.as_ref()), "@boost:lavfi=[aformat=sample_rates=48000:channel_layouts=stereo,volume=18.06dB,alimiter=limit=0.95:attack=2:release=40:level=0:asc=1]");
+        assert_eq!(out_format("fl-fr-weird", 48000), None);
+        assert_eq!(out_format("5.1(side)", 0), None);
         // louder for every step
         let mut last = 0.0;
         for v in (101..=200).step_by(5) {

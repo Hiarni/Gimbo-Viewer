@@ -222,7 +222,7 @@ pub fn rows() -> Vec<SRow> {
         // ---- video and music
         row(3, play, ("Hardware-Dekodierung", "Hardware decoding"), ("Die Grafikkarte entlastet den Prozessor (empfohlen)", "The graphics card relieves the processor (recommended)"), NOKEY,
             Toggle(|s| s.hwdec, |s, v| s.hwdec = v)),
-        row(3, play, ("Höchste Lautstärke", "Highest volume"), ("Über 100 % verstärkt der Player den Ton wie VLC; Spitzen werden weich abgerundet statt hart abgeschnitten", "Above 100 % the player amplifies the sound like VLC; peaks are rounded off softly instead of cut hard"), NOKEY,
+        row(3, play, ("Höchste Lautstärke", "Highest volume"), ("Über 100 % verstärkt der Player den Ton wie VLC; ein Begrenzer hält die Spitzen sauber, damit nichts klirrt", "Above 100 % the player amplifies the sound like VLC; a limiter keeps the peaks clean so nothing distorts"), NOKEY,
             Choice(&[("100 %", "100 %"), ("125 %", "125 %"), ("150 %", "150 %"), ("200 %", "200 %")], |s| [100, 125, 150, 200].iter().position(|m| *m == s.vol_max).unwrap_or(2), |s, v| s.vol_max = [100, 125, 150, 200][v.min(3)])),
         row(3, play, ("Dort weitermachen, wo ich war", "Resume where I left off"), ("Videos ab einer Minute merken sich die Stelle", "Videos of a minute or more remember the spot"), NOKEY,
             Toggle(|s| s.resume, |s, v| s.resume = v)),
@@ -4209,7 +4209,7 @@ impl App {
         }
         if s.normalize != before.normalize {
             if let Some(m) = &self.mpv {
-                m.set_str("af", &crate::app::af_chain(s.normalize, self.boost));
+                m.set_str("af", &crate::app::af_chain(s.normalize, self.boost, self.aout.as_ref()));
             }
         }
         if s.hwdec != before.hwdec {

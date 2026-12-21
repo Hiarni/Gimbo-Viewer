@@ -110,6 +110,8 @@ pub struct Settings {
     pub volume: f64,
     /// how loud the player may get, in percent (over 100 amplifies, like VLC)
     pub vol_max: u16,
+    /// what the sound card got last time ("stereo@48000"): the boost mixes down to it from the start
+    pub audio_out: String,
     pub muted: bool,
     pub single_instance: bool,
     /// window size at start: 0 as last time, 1 fitted to the media, 2 own size
@@ -187,6 +189,7 @@ impl Default for Settings {
             sleep_quit: false,
             volume: 100.0,
             vol_max: 200,
+            audio_out: String::new(),
             muted: false,
             single_instance: true,
             start_size: 1,
@@ -296,6 +299,7 @@ impl Settings {
                 "sleep_quit" => s.sleep_quit = b(v),
                 "volume" => s.volume = v.parse().unwrap_or(100.0f64).clamp(0.0, 200.0),
                 // 1.3.0 wrote "vol_max" with the old default 150: that one is left behind
+                "audio_out" => s.audio_out = v.trim().to_string(),
                 "volume_max" => s.vol_max = [100, 125, 150, 200].into_iter().find(|m| v.trim() == m.to_string()).unwrap_or(200),
                 "muted" => s.muted = b(v),
                 "single_instance" => s.single_instance = b(v),
@@ -415,6 +419,7 @@ impl Settings {
         kv("sleep_quit", o(self.sleep_quit).into());
         kv("volume", format!("{:.0}", self.volume));
         kv("volume_max", self.vol_max.to_string());
+        kv("audio_out", self.audio_out.clone());
         kv("muted", o(self.muted).into());
         kv("single_instance", o(self.single_instance).into());
         kv("start_size", self.start_size.to_string());

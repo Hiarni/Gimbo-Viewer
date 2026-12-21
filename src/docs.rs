@@ -110,9 +110,10 @@ pub fn pretty_json(s: &str) -> Option<String> {
     let mut depth = 0usize;
     let mut in_str = false;
     let mut esc = false;
+    // indents stop growing at 32 levels: 100,000 nested brackets would otherwise make gigabytes
     let nl = |out: &mut String, d: usize| {
         out.push('\n');
-        for _ in 0..d {
+        for _ in 0..d.min(32) {
             out.push_str("  ");
         }
     };
@@ -392,6 +393,12 @@ pub fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deep_json_stays_small() {
+        let deep = "[".repeat(100_000);
+        let out = pretty_json(&deep).unwrap();
+        assert!(out.len() < deep.len() * 70, "{} bytes", out.len());
+    }
     #[test]
     fn encodings() {
         assert_eq!(decode_text(b"\xEF\xBB\xBFhi").1, "UTF-8");

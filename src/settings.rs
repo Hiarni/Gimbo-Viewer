@@ -1,0 +1,266 @@
+//! Settings and the list of recently opened files, as plain `key=value` text in %APPDATA%\Gimbo Viewer.
+
+use std::path::{Path, PathBuf};
+
+use crate::media::Sort;
+use crate::util;
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// 0 system, 1 German, 2 English
+    pub lang: u8,
+    /// 0 dark, 1 black, 2 grey
+    pub background: u8,
+    pub filmstrip: bool,
+    pub info_panel: bool,
+    pub upscale_small: bool,
+    pub checkerboard: bool,
+    pub color_manage: bool,
+    pub smooth: bool,
+    /// mouse wheel on images: false zoom, true previous/next
+    pub wheel_navigates: bool,
+    pub wrap_around: bool,
+    pub confirm_delete: bool,
+    pub sort: Sort,
+    pub hwdec: bool,
+    pub resume: bool,
+    pub next_audio: bool,
+    pub next_video: bool,
+    pub volume: f64,
+    pub muted: bool,
+    pub single_instance: bool,
+    pub fit_window: bool,
+    pub on_top: bool,
+    /// seconds without mouse movement before the controls hide
+    pub hide_after: f32,
+    pub win: Option<(i32, i32, i32, i32)>,
+    pub maximized: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            lang: 0,
+            background: 0,
+            filmstrip: true,
+            info_panel: false,
+            upscale_small: false,
+            checkerboard: true,
+            color_manage: true,
+            smooth: true,
+            wheel_navigates: false,
+            wrap_around: true,
+            confirm_delete: true,
+            sort: Sort::Name,
+            hwdec: true,
+            resume: true,
+            next_audio: true,
+            next_video: false,
+            volume: 100.0,
+            muted: false,
+            single_instance: true,
+            fit_window: true,
+            on_top: false,
+            hide_after: 1.5,
+            win: None,
+            maximized: false,
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    util::config_dir().join("settings.ini")
+}
+
+fn b(v: &str) -> bool {
+    matches!(v, "1" | "true" | "yes")
+}
+
+/// Test runs (`--shot`) start from the defaults and write nothing.
+static TEST_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_test_run() {
+    TEST_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn test_run() -> bool {
+    TEST_RUN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        let mut s = Settings::default();
+        if test_run() {
+            return s;
+        }
+        let Ok(text) = std::fs::read_to_string(path()) else { return s };
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            match k {
+                "lang" => s.lang = v.parse().unwrap_or(0).min(2),
+                "background" => s.background = v.parse().unwrap_or(0).min(2),
+                "filmstrip" => s.filmstrip = b(v),
+                "info_panel" => s.info_panel = b(v),
+                "upscale_small" => s.upscale_small = b(v),
+                "checkerboard" => s.checkerboard = b(v),
+                "color_manage" => s.color_manage = b(v),
+                "smooth" => s.smooth = b(v),
+                "wheel_navigates" => s.wheel_navigates = b(v),
+                "wrap_around" => s.wrap_around = b(v),
+                "confirm_delete" => s.confirm_delete = b(v),
+                "sort" => {
+                    s.sort = match v {
+                        "date" => Sort::Date,
+                        "size" => Sort::Size,
+                        _ => Sort::Name,
+                    }
+                }
+                "hwdec" => s.hwdec = b(v),
+                "resume" => s.resume = b(v),
+                "next_audio" => s.next_audio = b(v),
+                "next_video" => s.next_video = b(v),
+                "volume" => s.volume = v.parse().unwrap_or(100.0f64).clamp(0.0, 150.0),
+                "muted" => s.muted = b(v),
+                "single_instance" => s.single_instance = b(v),
+                "fit_window" => s.fit_window = b(v),
+                "on_top" => s.on_top = b(v),
+                "hide_after" => s.hide_after = v.parse().unwrap_or(1.5f32).clamp(0.5, 10.0),
+                "maximized" => s.maximized = b(v),
+                "window" => {
+                    let n: Vec<i32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if n.len() == 4 && n[2] > 200 && n[3] > 150 {
+                        s.win = Some((n[0], n[1], n[2], n[3]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn save(&self) {
+        if test_run() {
+            return;
+        }
+        let o = |v: bool| if v { "1" } else { "0" };
+        let mut t = String::from("# Gimbo Viewer\n");
+        let mut kv = |k: &str, v: String| {
+            t.push_str(k);
+            t.push('=');
+            t.push_str(&v);
+            t.push('\n');
+        };
+        kv("lang", self.lang.to_string());
+        kv("background", self.background.to_string());
+        kv("filmstrip", o(self.filmstrip).into());
+        kv("info_panel", o(self.info_panel).into());
+        kv("upscale_small", o(self.upscale_small).into());
+        kv("checkerboard", o(self.checkerboard).into());
+        kv("color_manage", o(self.color_manage).into());
+        kv("smooth", o(self.smooth).into());
+        kv("wheel_navigates", o(self.wheel_navigates).into());
+        kv("wrap_around", o(self.wrap_around).into());
+        kv("confirm_delete", o(self.confirm_delete).into());
+        kv(
+            "sort",
+            match self.sort {
+                Sort::Name => "name",
+                Sort::Date => "date",
+                Sort::Size => "size",
+            }
+            .into(),
+        );
+        kv("hwdec", o(self.hwdec).into());
+        kv("resume", o(self.resume).into());
+        kv("next_audio", o(self.next_audio).into());
+        kv("next_video", o(self.next_video).into());
+        kv("volume", format!("{:.0}", self.volume));
+        kv("muted", o(self.muted).into());
+        kv("single_instance", o(self.single_instance).into());
+        kv("fit_window", o(self.fit_window).into());
+        kv("on_top", o(self.on_top).into());
+        kv("hide_after", format!("{:.1}", self.hide_after));
+        kv("maximized", o(self.maximized).into());
+        if let Some((x, y, w, h)) = self.win {
+            kv("window", format!("{x},{y},{w},{h}"));
+        }
+        write_atomic(&path(), t.as_bytes());
+    }
+}
+
+/// Writes next to the target and renames, so a crash never leaves half a file.
+pub fn write_atomic(p: &Path, data: &[u8]) {
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = p.with_extension("tmp");
+    if std::fs::write(&tmp, data).is_ok() {
+        let _ = std::fs::rename(&tmp, p);
+    }
+}
+
+// ---------------------------------------------------------------- recent files
+
+#[derive(Clone, Debug)]
+pub struct Recent {
+    pub path: String,
+    /// playback position in seconds (0 for images)
+    pub pos: f64,
+    pub duration: f64,
+    /// unix seconds
+    pub when: u64,
+}
+
+const RECENT_MAX: usize = 30;
+
+fn recent_path() -> PathBuf {
+    util::config_dir().join("recent.txt")
+}
+
+pub fn load_recent() -> Vec<Recent> {
+    if test_run() {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(recent_path()) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| {
+            let mut it = l.splitn(4, '\t');
+            let when = it.next()?.parse().ok()?;
+            let pos = it.next()?.parse().ok()?;
+            let duration = it.next()?.parse().ok()?;
+            let path = it.next()?.to_string();
+            Some(Recent { path, pos, duration, when })
+        })
+        .take(RECENT_MAX)
+        .collect()
+}
+
+pub fn save_recent(list: &[Recent]) {
+    if test_run() {
+        return;
+    }
+    let mut t = String::new();
+    for r in list.iter().take(RECENT_MAX) {
+        t.push_str(&format!("{}\t{:.1}\t{:.1}\t{}\n", r.when, r.pos, r.duration, r.path));
+    }
+    write_atomic(&recent_path(), t.as_bytes());
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Moves `path` to the front, with its position.
+pub fn touch_recent(list: &mut Vec<Recent>, path: &str, pos: f64, duration: f64) {
+    list.retain(|r| !r.path.eq_ignore_ascii_case(path));
+    list.insert(0, Recent { path: path.to_string(), pos, duration, when: unix_now() });
+    list.truncate(RECENT_MAX);
+}
+
+pub fn resume_pos(list: &[Recent], path: &str) -> Option<f64> {
+    let r = list.iter().find(|r| r.path.eq_ignore_ascii_case(path))?;
+    // not at the very start, not in the last 3 % / 10 s (then it was finished)
+    let end_gap = (r.duration * 0.03).max(10.0);
+    (r.pos > 5.0 && (r.duration <= 0.0 || r.pos < r.duration - end_gap)).then_some(r.pos)
+}

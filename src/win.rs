@@ -1,0 +1,945 @@
+//! The window: own frame (no caption, but resizing, snapping and the Windows 11 snap layouts on
+//! the maximise button), the video child window, full screen, dialogs, clipboard and recycle bin.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, PCWSTR, w};
+
+use crate::app::{self, App, Hit};
+use crate::gfx::{self, Gfx};
+use crate::media;
+use crate::util::{self, WStr, tx};
+
+pub const MAIN_CLASS: PCWSTR = w!("GimboViewerMain");
+const VIDEO_CLASS: PCWSTR = w!("GimboViewerVideo");
+const COPYDATA_OPEN: usize = 0x4756;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+thread_local! {
+    static APP: Cell<*mut App> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+pub fn set_app(a: *mut App) {
+    APP.with(|c| c.set(a));
+}
+
+fn app<'a>() -> Option<&'a mut App> {
+    let p = APP.with(|c| c.get());
+    if p.is_null() { None } else { Some(unsafe { &mut *p }) }
+}
+
+pub fn dpi_scale(hwnd: HWND) -> f32 {
+    let d = unsafe { GetDpiForWindow(hwnd) };
+    if d == 0 { 1.0 } else { d as f32 / 96.0 }
+}
+
+fn lo(l: LPARAM) -> i32 {
+    (l.0 & 0xFFFF) as i16 as i32
+}
+fn hi(l: LPARAM) -> i32 {
+    ((l.0 >> 16) & 0xFFFF) as i16 as i32
+}
+
+// ---------------------------------------------------------------- creation
+
+pub fn register() {
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let icon = LoadIconW(Some(hinst.into()), PCWSTR(1 as *const u16)).ok();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            hIcon: icon.unwrap_or_default(),
+            hIconSm: icon.unwrap_or_default(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: MAIN_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        let vc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(video_proc),
+            hInstance: hinst.into(),
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: VIDEO_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&vc);
+    }
+}
+
+/// Creates the (cloaked, not yet visible) main window and the video child.
+pub fn create(x: i32, y: i32, w: i32, h: i32, on_top: bool) -> (HWND, HWND) {
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_ACCEPTFILES;
+        if on_top {
+            ex |= WS_EX_TOPMOST;
+        }
+        let hwnd = CreateWindowExW(
+            ex,
+            MAIN_CLASS,
+            w!("Gimbo Viewer"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("window");
+        let on = BOOL(1);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &on as *const _ as *const _, 4);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as *const _, 4);
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const _, 4);
+        let border: u32 = 0x0030_2B2A;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const _, 4);
+        let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
+
+        let video = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            VIDEO_CLASS,
+            w!(""),
+            // disabled: mouse input passes to the main window
+            WS_CHILD | WS_CLIPSIBLINGS | WS_DISABLED,
+            0,
+            0,
+            w,
+            h,
+            Some(hwnd),
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("video window");
+        // the frame change makes WM_NCCALCSIZE apply right away
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        (hwnd, video)
+    }
+}
+
+pub fn uncloak(hwnd: HWND) {
+    let off = BOOL(0);
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off as *const _ as *const _, 4);
+    }
+}
+
+// ---------------------------------------------------------------- geometry
+
+fn monitor_info(hwnd: HWND) -> MONITORINFO {
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let m = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(m, &mut mi);
+    }
+    mi
+}
+
+pub fn monitor_px(hwnd: HWND) -> (u32, u32) {
+    let r = monitor_info(hwnd).rcMonitor;
+    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+}
+
+/// Window to the media size (pixels, 100 %), at most 90 % of the work area, centred there.
+pub fn fit_window(hwnd: HWND, w: u32, h: u32) {
+    let wa = monitor_info(hwnd).rcWork;
+    let (aw, ah) = ((wa.right - wa.left) as f32, (wa.bottom - wa.top) as f32);
+    let s = dpi_scale(hwnd);
+    let (mut cw, mut ch) = (w as f32, h as f32);
+    let k = (aw * 0.9 / cw).min(ah * 0.9 / ch).min(1.0);
+    cw *= k;
+    ch *= k;
+    let (minw, minh) = (720.0 * s, 460.0 * s);
+    cw = cw.max(minw.min(aw));
+    ch = ch.max(minh.min(ah));
+    let x = wa.left + ((aw - cw) / 2.0) as i32;
+    let y = wa.top + ((ah - ch) / 2.0) as i32;
+    util::trace(&format!("Fenster an Medium {w}×{h}: {cw:.0}×{ch:.0} (Arbeitsfläche {aw}×{ah}, Skala {s})"));
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, x, y, cw as i32, ch as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// Default size, centred on the monitor the window is on.
+pub fn reset_window(a: &mut App) {
+    if a.fullscreen {
+        toggle_fullscreen(a);
+    }
+    let hwnd = a.hwnd;
+    unsafe {
+        if IsZoomed(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+    }
+    let wa = monitor_info(hwnd).rcWork;
+    let s = dpi_scale(hwnd);
+    let (aw, ah) = (wa.right - wa.left, wa.bottom - wa.top);
+    let w = ((1280.0 * s) as i32).min(aw);
+    let h = ((760.0 * s) as i32).min(ah);
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, wa.left + (aw - w) / 2, wa.top + (ah - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// Initial placement in screen pixels: saved, else 1280 × 760 DIPs centred on the primary screen.
+pub fn initial_rect(saved: Option<(i32, i32, i32, i32)>) -> (i32, i32, i32, i32) {
+    unsafe {
+        if let Some((x, y, w, h)) = saved {
+            let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            if !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() {
+                return (x, y, w, h);
+            }
+        }
+        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(m, &mut mi);
+        let wa = mi.rcWork;
+        let mut dpi = 96u32;
+        let mut dy = 96u32;
+        let _ = windows::Win32::UI::HiDpi::GetDpiForMonitor(m, windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
+        let s = dpi as f32 / 96.0;
+        let (aw, ah) = (wa.right - wa.left, wa.bottom - wa.top);
+        let w = ((1280.0 * s) as i32).min(aw);
+        let h = ((760.0 * s) as i32).min(ah);
+        (wa.left + (aw - w) / 2, wa.top + (ah - h) / 2, w, h)
+    }
+}
+
+/// Work area (pixels) of the monitor the window will open on: the decode size of a picture
+/// that is opened before the window exists.
+pub fn work_area_px(saved: Option<(i32, i32, i32, i32)>) -> (u32, u32) {
+    unsafe {
+        let m = match saved {
+            Some((x, y, w, h)) => MonitorFromRect(&RECT { left: x, top: y, right: x + w, bottom: y + h }, MONITOR_DEFAULTTOPRIMARY),
+            None => MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+        };
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(m, &mut mi);
+        let r = mi.rcWork;
+        ((r.right - r.left).max(800) as u32, (r.bottom - r.top).max(600) as u32)
+    }
+}
+
+/// Normal (restored) rectangle and the maximised flag, for saving.
+pub fn placement(hwnd: HWND, fullscreen: bool, saved: Option<&WINDOWPLACEMENT>) -> Option<(i32, i32, i32, i32, bool)> {
+    let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    if fullscreen {
+        wp = *saved?;
+    } else if unsafe { GetWindowPlacement(hwnd, &mut wp) }.is_err() {
+        return None;
+    }
+    let r = wp.rcNormalPosition;
+    // workspace → screen coordinates (they differ when the taskbar is at the top or left)
+    let wa = monitor_info(hwnd);
+    let (ox, oy) = (wa.rcWork.left - wa.rcMonitor.left, wa.rcWork.top - wa.rcMonitor.top);
+    Some((r.left + ox, r.top + oy, r.right - r.left, r.bottom - r.top, wp.showCmd == SW_SHOWMAXIMIZED.0 as u32))
+}
+
+pub fn layout_children(a: &mut App) {
+    let area = a.view_area();
+    let s = a.dpi_scale();
+    unsafe {
+        let _ = MoveWindow(a.video_hwnd, 0, 0, (gfx::rw(&area) * s).round() as i32, (gfx::rh(&area) * s).round() as i32, true);
+    }
+}
+
+pub fn toggle_maximize(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+    }
+}
+
+pub fn toggle_fullscreen(a: &mut App) {
+    let hwnd = a.hwnd;
+    unsafe {
+        if !a.fullscreen {
+            let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            let _ = GetWindowPlacement(hwnd, &mut wp);
+            a.saved_place = Some(wp);
+            a.saved_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            a.fullscreen = true;
+            let style = (a.saved_style as u32 & !WS_OVERLAPPEDWINDOW.0) | WS_POPUP.0;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+            let r = monitor_info(hwnd).rcMonitor;
+            let _ = SetWindowPos(hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        } else {
+            a.fullscreen = false;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, a.saved_style);
+            if let Some(wp) = a.saved_place.take() {
+                let _ = SetWindowPlacement(hwnd, &wp);
+            }
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+        }
+    }
+    a.ui.last_move = util::now();
+    a.redraw();
+}
+
+pub fn set_on_top(hwnd: HWND, on: bool) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+pub fn start_window_drag(hwnd: HWND) {
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(Some(hwnd), WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+    }
+}
+
+// ---------------------------------------------------------------- window procedure
+
+unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+fn client_dip(hwnd: HWND, lp: LPARAM) -> (f32, f32) {
+    let s = dpi_scale(hwnd);
+    (lo(lp) as f32 / s, hi(lp) as f32 / s)
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_NCCALCSIZE if wp.0 != 0 => {
+                // no caption and no visible frame; maximised windows keep inside the screen
+                if IsZoomed(hwnd).as_bool() && app().is_none_or(|a| !a.fullscreen) {
+                    let p = &mut *(lp.0 as *mut NCCALCSIZE_PARAMS);
+                    let dpi = GetDpiForWindow(hwnd);
+                    let f = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                    let fy = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                    p.rgrc[0].left += f;
+                    p.rgrc[0].right -= f;
+                    p.rgrc[0].top += fy;
+                    p.rgrc[0].bottom -= fy;
+                }
+                return LRESULT(0);
+            }
+            WM_NCHITTEST => return LRESULT(nc_hit(hwnd, lp) as isize),
+            WM_NCMOUSEMOVE => {
+                if let Some(a) = app() {
+                    let h = if wp.0 as u32 == HTMAXBUTTON { Hit::Max } else { Hit::None };
+                    if a.ui.hover != h {
+                        a.ui.hover = h;
+                        a.redraw();
+                    }
+                    a.ui.last_move = util::now();
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut t);
+                }
+            }
+            WM_NCMOUSELEAVE => {
+                if let Some(a) = app() {
+                    if a.ui.hover == Hit::Max {
+                        a.ui.hover = Hit::None;
+                        a.redraw();
+                    }
+                }
+            }
+            WM_NCLBUTTONDOWN if wp.0 as u32 == HTMAXBUTTON => {
+                if let Some(a) = app() {
+                    a.ui.pressed = Hit::Max;
+                }
+                return LRESULT(0);
+            }
+            WM_NCLBUTTONUP if wp.0 as u32 == HTMAXBUTTON => {
+                if let Some(a) = app() {
+                    if a.ui.pressed == Hit::Max {
+                        a.ui.pressed = Hit::None;
+                        toggle_maximize(hwnd);
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_NCLBUTTONDBLCLK if wp.0 as u32 == HTMAXBUTTON => return LRESULT(0),
+            WM_NCRBUTTONUP if wp.0 as u32 == HTCAPTION => {
+                if let Some(a) = app() {
+                    let mut pt = POINT { x: lo(lp), y: hi(lp) };
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                    let s = dpi_scale(hwnd);
+                    a.on_rbutton_up(pt.x as f32 / s, pt.y as f32 / s);
+                }
+                return LRESULT(0);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(hwnd, &mut ps);
+                let _ = EndPaint(hwnd, &ps);
+                if let Some(a) = app() {
+                    a.paint();
+                }
+                return LRESULT(0);
+            }
+            WM_SIZE => {
+                if let Some(a) = app() {
+                    let (pw, ph) = Gfx::client_px(hwnd);
+                    let s = dpi_scale(hwnd);
+                    if let Some(g) = a.gfx.as_mut() {
+                        g.resize(pw, ph, s);
+                    }
+                    a.sync_size();
+                    layout_children(a);
+                    if a.content_size().is_some() {
+                        if a.fit {
+                            a.reset_view(true);
+                        } else {
+                            a.after_layout_change();
+                        }
+                    }
+                    // draw right away: resizing stays smooth
+                    if a.shown && wp.0 as u32 != SIZE_MINIMIZED {
+                        a.paint();
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_GETMINMAXINFO => {
+                let mmi = &mut *(lp.0 as *mut MINMAXINFO);
+                let s = dpi_scale(hwnd);
+                mmi.ptMinTrackSize = POINT { x: (480.0 * s) as i32, y: (300.0 * s) as i32 };
+                return LRESULT(0);
+            }
+            WM_DPICHANGED => {
+                let r = &*(lp.0 as *const RECT);
+                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                return LRESULT(0);
+            }
+            WM_EXITSIZEMOVE => {
+                if let Some(a) = app() {
+                    a.user_sized = true;
+                    a.first_media = false;
+                }
+            }
+            WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+                if let Some(a) = app() {
+                    a.update_cursor();
+                    return LRESULT(1);
+                }
+            }
+            WM_MOUSEMOVE => {
+                if let Some(a) = app() {
+                    let (x, y) = client_dip(hwnd, lp);
+                    a.on_mouse_move(x, y);
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSELEAVE => {
+                if let Some(a) = app() {
+                    a.on_mouse_leave();
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                if let Some(a) = app() {
+                    let (x, y) = client_dip(hwnd, lp);
+                    a.on_lbutton_down(x, y);
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                if let Some(a) = app() {
+                    let (x, y) = client_dip(hwnd, lp);
+                    a.on_lbutton_up(x, y);
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONDBLCLK => {
+                if let Some(a) = app() {
+                    let (x, y) = client_dip(hwnd, lp);
+                    a.on_lbutton_dbl(x, y);
+                }
+                return LRESULT(0);
+            }
+            WM_RBUTTONUP => {
+                if let Some(a) = app() {
+                    let (x, y) = client_dip(hwnd, lp);
+                    a.on_rbutton_up(x, y);
+                }
+                return LRESULT(0);
+            }
+            WM_MBUTTONUP => {
+                if let Some(a) = app() {
+                    toggle_fullscreen(a);
+                }
+                return LRESULT(0);
+            }
+            WM_XBUTTONUP => {
+                if let Some(a) = app() {
+                    a.on_xbutton(((wp.0 >> 16) & 0xFFFF) as u16 == XBUTTON1);
+                }
+                return LRESULT(1);
+            }
+            WM_MOUSEWHEEL => {
+                if let Some(a) = app() {
+                    let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let mut pt = POINT { x: lo(lp), y: hi(lp) };
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                    let s = dpi_scale(hwnd);
+                    let ctrl = (wp.0 & 0x0008) != 0;
+                    a.on_wheel(delta, pt.x as f32 / s, pt.y as f32 / s, ctrl);
+                }
+                return LRESULT(0);
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                if let Some(a) = app() {
+                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                    let alt = msg == WM_SYSKEYDOWN;
+                    if alt && wp.0 as u16 == VK_RETURN.0 {
+                        toggle_fullscreen(a);
+                        return LRESULT(0);
+                    }
+                    if alt && wp.0 as u16 == VK_F4.0 {
+                        return DefWindowProcW(hwnd, msg, wp, lp);
+                    }
+                    if !alt && a.on_key(wp.0 as u16, ctrl, shift) {
+                        return LRESULT(0);
+                    }
+                }
+            }
+            WM_TIMER => {
+                if let Some(a) = app() {
+                    match wp.0 {
+                        app::TIMER_TICK => a.on_timer(),
+                        app::TIMER_CLICK => a.on_click_timer(),
+                        _ => {}
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_DROPFILES => {
+                let hdrop = HDROP(wp.0 as *mut _);
+                let files = drop_files(hdrop);
+                DragFinish(hdrop);
+                if let Some(a) = app() {
+                    if let Some(f) = files.into_iter().next() {
+                        let _ = SetForegroundWindow(hwnd);
+                        a.open_path(f);
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_COPYDATA => {
+                let cds = &*(lp.0 as *const COPYDATASTRUCT);
+                if cds.dwData == COPYDATA_OPEN && !cds.lpData.is_null() {
+                    let data = std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2);
+                    let s = String::from_utf16_lossy(data).trim_end_matches('\0').to_string();
+                    if let Some(a) = app() {
+                        if IsIconic(hwnd).as_bool() {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                        }
+                        a.open_arg(&s);
+                    }
+                }
+                return LRESULT(1);
+            }
+            app::WM_FRAME => {
+                if let Some(a) = app() {
+                    a.paint();
+                }
+                return LRESULT(0);
+            }
+            app::WM_GPU => {
+                let p = Box::from_raw(lp.0 as *mut gfx::Prepared);
+                if let Some(a) = app() {
+                    a.on_gpu(*p);
+                }
+                return LRESULT(0);
+            }
+            app::WM_DECODED => {
+                if let Some(a) = app() {
+                    a.on_decoded();
+                }
+                return LRESULT(0);
+            }
+            app::WM_MPV => {
+                if let Some(a) = app() {
+                    a.on_mpv();
+                }
+                return LRESULT(0);
+            }
+            app::WM_MPV_READY => {
+                if let Some(a) = app() {
+                    a.on_mpv_ready();
+                }
+                return LRESULT(0);
+            }
+            app::WM_THUMB => {
+                if let Some(a) = app() {
+                    a.on_thumb();
+                }
+                return LRESULT(0);
+            }
+            app::WM_LISTED => {
+                if let Some(a) = app() {
+                    a.on_listed();
+                }
+                return LRESULT(0);
+            }
+            WM_CLOSE => {
+                // gone from the screen at once, the cleanup happens unseen
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                if let Some(a) = app() {
+                    a.save_all();
+                    if let Some(m) = a.mpv.take() {
+                        m.command(&["stop"]);
+                    }
+                }
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+
+fn nc_hit(hwnd: HWND, lp: LPARAM) -> u32 {
+    let mut pt = POINT { x: lo(lp), y: hi(lp) };
+    unsafe {
+        let _ = ScreenToClient(hwnd, &mut pt);
+    }
+    let (pw, ph) = Gfx::client_px(hwnd);
+    let s = dpi_scale(hwnd);
+    let Some(a) = app() else { return HTCLIENT };
+    let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+    if !zoomed && !a.fullscreen {
+        let b = (6.0 * s) as i32;
+        let (x, y, w, h) = (pt.x, pt.y, pw as i32, ph as i32);
+        let (l, r, t, bo) = (x < b, x >= w - b, y < b, y >= h - b);
+        match (l, r, t, bo) {
+            (true, _, true, _) => return HTTOPLEFT,
+            (_, true, true, _) => return HTTOPRIGHT,
+            (true, _, _, true) => return HTBOTTOMLEFT,
+            (_, true, _, true) => return HTBOTTOMRIGHT,
+            (true, ..) => return HTLEFT,
+            (_, true, ..) => return HTRIGHT,
+            (_, _, true, _) => return HTTOP,
+            (.., true) => return HTBOTTOM,
+            _ => {}
+        }
+    }
+    let (x, y) = (pt.x as f32 / s, pt.y as f32 / s);
+    // modal layers own the whole window
+    if a.ui.menu.is_some() || a.ui.settings || a.ui.confirm.is_some() {
+        return HTCLIENT;
+    }
+    match a.hit_at(x, y) {
+        Hit::Caption if !a.fullscreen => HTCAPTION,
+        Hit::Max if a.ui.fade > 0.3 => HTMAXBUTTON,
+        _ => HTCLIENT,
+    }
+}
+
+fn drop_files(h: HDROP) -> Vec<PathBuf> {
+    unsafe {
+        let n = DragQueryFileW(h, 0xFFFF_FFFF, None);
+        (0..n)
+            .filter_map(|i| {
+                let len = DragQueryFileW(h, i, None) as usize;
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(h, i, Some(&mut buf));
+                (len > 0).then(|| util::path_from_wide(&buf))
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------- single instance
+
+pub fn find_running() -> Option<HWND> {
+    unsafe { FindWindowW(MAIN_CLASS, None).ok().filter(|h| !h.is_invalid()) }
+}
+
+pub fn send_open(hwnd: HWND, arg: &str) -> bool {
+    let data: Vec<u16> = arg.encode_utf16().chain(std::iter::once(0)).collect();
+    let cds = COPYDATASTRUCT { dwData: COPYDATA_OPEN, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
+    unsafe {
+        let mut res = 0usize;
+        let ok = SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut res));
+        if ok.0 == 0 {
+            return false;
+        }
+        let _ = SetForegroundWindow(hwnd);
+        true
+    }
+}
+
+// ---------------------------------------------------------------- dialogs and shell
+
+fn patterns(kinds: &[media::Kind]) -> String {
+    let mut v: Vec<String> = Vec::new();
+    for e in all_exts() {
+        if kinds.contains(&media::kind_of_ext(e)) {
+            v.push(format!("*.{e}"));
+        }
+    }
+    v.join(";")
+}
+
+fn all_exts() -> Vec<&'static str> {
+    // every extension the program knows, collected from the kind table
+    const ALL: &[&str] = &[
+        "jpg", "jpeg", "jpe", "jfif", "png", "bmp", "dib", "gif", "tif", "tiff", "ico", "cur", "dds", "webp", "heic", "heif", "hif", "avif", "jxl",
+        "jxr", "wdp", "hdp", "arw", "cr2", "cr3", "crw", "nef", "nrw", "orf", "raf", "rw2", "dng", "pef", "srw", "3fr", "erf", "kdc", "mrw", "sr2",
+        "srf", "x3f", "svg", "tga", "psd", "exr", "hdr", "qoi", "pcx", "pbm", "pgm", "ppm", "pnm", "pam", "sgi", "jp2", "j2k", "apng", "mkv", "mp4",
+        "m4v", "mov", "avi", "wmv", "webm", "flv", "ts", "m2ts", "mts", "mpg", "mpeg", "vob", "ogv", "3gp", "3g2", "asf", "rm", "rmvb", "divx",
+        "f4v", "mxf", "y4m", "hevc", "h264", "av1", "ivf", "m3u", "m3u8", "pls", "cue", "mp3", "flac", "m4a", "m4b", "aac", "ogg", "oga", "opus",
+        "wav", "wma", "ape", "wv", "alac", "aiff", "aif", "dsf", "dff", "mka", "ac3", "eac3", "dts", "tta", "mpc", "mp2", "caf", "amr", "au", "spx",
+        "w64", "tak", "mod", "xm", "it", "s3m",
+    ];
+    ALL.to_vec()
+}
+
+/// File (or folder) picker.
+pub fn open_dialog(hwnd: HWND, folder: bool) -> Option<PathBuf> {
+    use media::Kind::*;
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        if folder {
+            let o = d.GetOptions().ok()?;
+            d.SetOptions(o | FOS_PICKFOLDERS).ok()?;
+        } else {
+            let names = [
+                util::wide(tx("Alle Medien", "All media")),
+                util::wide(tx("Bilder", "Pictures")),
+                util::wide(tx("Videos", "Videos")),
+                util::wide(tx("Musik", "Music")),
+                util::wide(tx("Alle Dateien", "All files")),
+            ];
+            let specs = [
+                util::wide(patterns(&[Image, Svg, MpvImage, Video, Audio])),
+                util::wide(patterns(&[Image, Svg, MpvImage])),
+                util::wide(patterns(&[Video])),
+                util::wide(patterns(&[Audio])),
+                util::wide("*.*"),
+            ];
+            let f: Vec<COMDLG_FILTERSPEC> =
+                names.iter().zip(specs.iter()).map(|(n, s)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(s.as_ptr()) }).collect();
+            d.SetFileTypes(&f).ok()?;
+        }
+        d.Show(Some(hwnd)).ok()?;
+        let item = d.GetResult().ok()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = util::from_wide_ptr(p.0);
+        CoTaskMemFree(Some(p.0 as *const _));
+        Some(PathBuf::from(s))
+    }
+}
+
+pub fn show_in_folder(path: &Path) {
+    unsafe {
+        let w = WStr::new(path);
+        let pidl = ILCreateFromPathW(w.p());
+        if !pidl.is_null() {
+            let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
+            ILFree(Some(pidl));
+        }
+    }
+}
+
+/// Into the recycle bin (undo possible), no dialogs.
+pub fn recycle(path: &Path) -> bool {
+    let mut from = util::wide(path);
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
+        ..Default::default()
+    };
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
+
+// ---------------------------------------------------------------- clipboard
+
+fn with_clipboard<T>(hwnd: HWND, f: impl FnOnce() -> T) -> Option<T> {
+    unsafe {
+        for _ in 0..5 {
+            if OpenClipboard(Some(hwnd)).is_ok() {
+                let r = f();
+                let _ = CloseClipboard();
+                return Some(r);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+    None
+}
+
+fn global_from(bytes: &[u8]) -> Option<HGLOBAL> {
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+        let p = GlobalLock(h);
+        if p.is_null() {
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p as *mut u8, bytes.len());
+        let _ = GlobalUnlock(h);
+        Some(h)
+    }
+}
+
+pub fn set_clipboard_text(hwnd: HWND, s: &str) {
+    let w: Vec<u8> = s.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
+    with_clipboard(hwnd, || unsafe {
+        let _ = EmptyClipboard();
+        if let Some(h) = global_from(&w) {
+            let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(h.0)));
+        }
+    });
+}
+
+pub fn clipboard_text(hwnd: HWND) -> Option<String> {
+    with_clipboard(hwnd, || unsafe {
+        let h = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+        let g = HGLOBAL(h.0);
+        let p = GlobalLock(g) as *const u16;
+        if p.is_null() {
+            return None;
+        }
+        let s = util::from_wide_ptr(p);
+        let _ = GlobalUnlock(g);
+        Some(s)
+    })
+    .flatten()
+}
+
+pub fn clipboard_files(hwnd: HWND) -> Option<Vec<PathBuf>> {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_err() {
+            return None;
+        }
+    }
+    with_clipboard(hwnd, || unsafe {
+        let h = GetClipboardData(CF_HDROP.0 as u32).ok()?;
+        Some(drop_files(HDROP(h.0)))
+    })
+    .flatten()
+    .filter(|v| !v.is_empty())
+}
+
+/// The picture at full resolution as a device-independent bitmap.
+pub fn copy_image_file(hwnd: HWND, path: &Path, _color: bool) -> bool {
+    let Some((w, h, px)) = decode_bgra(path) else { return false };
+    let header = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w as i32,
+        biHeight: h as i32,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        biSizeImage: w * h * 4,
+        ..Default::default()
+    };
+    let mut bytes = Vec::with_capacity(std::mem::size_of::<BITMAPINFOHEADER>() + px.len());
+    bytes.extend_from_slice(unsafe {
+        std::slice::from_raw_parts(&header as *const _ as *const u8, std::mem::size_of::<BITMAPINFOHEADER>())
+    });
+    // bottom-up rows
+    let stride = (w * 4) as usize;
+    for y in (0..h as usize).rev() {
+        bytes.extend_from_slice(&px[y * stride..(y + 1) * stride]);
+    }
+    with_clipboard(hwnd, || unsafe {
+        let _ = EmptyClipboard();
+        if let Some(g) = global_from(&bytes) {
+            let _ = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(g.0)));
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
+fn decode_bgra(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let w = WStr::new(path);
+        let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        let conv = f.CreateFormatConverter().ok()?;
+        conv.Initialize(&frame, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+        let (mut cw, mut ch) = (0, 0);
+        conv.GetSize(&mut cw, &mut ch).ok()?;
+        let mut buf = vec![0u8; (cw * ch * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), cw * 4, &mut buf).ok()?;
+        Some((cw, ch, buf))
+    }
+}
+
+// ---------------------------------------------------------------- screenshot of the window
+
+/// The window as it looks (video included) as PNG.
+pub fn save_window_shot(hwnd: HWND, path: &Path) {
+    unsafe {
+        // PrintWindow with full content asks DWM for the composed window, covered or not
+        let mut r = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut r);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp.into());
+        let _ = windows::Win32::Storage::Xps::PrintWindow(hwnd, mem, windows::Win32::Storage::Xps::PRINT_WINDOW_FLAGS(2));
+        SelectObject(mem, old);
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        let ok = (|| -> windows::core::Result<()> {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let src = f.CreateBitmapFromHBITMAP(bmp, HPALETTE::default(), WICBitmapIgnoreAlpha)?;
+            let stream = f.CreateStream()?;
+            let wp = WStr::new(path);
+            stream.InitializeFromFilename(wp.p(), GENERIC_WRITE.0)?;
+            let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+            enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+            let mut frame = None;
+            enc.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+            let frame = frame.unwrap();
+            frame.Initialize(None)?;
+            frame.WriteSource(&src, std::ptr::null())?;
+            frame.Commit()?;
+            enc.Commit()?;
+            Ok(())
+        })();
+        let _ = DeleteObject(bmp.into());
+        if let Err(e) = ok {
+            util::trace(&format!("Bildschirmfoto fehlgeschlagen: {e}"));
+        }
+    }
+}
+

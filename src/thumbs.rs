@@ -1,0 +1,135 @@
+//! Small pictures for the film strip, the recent list and album covers, from the Explorer
+//! thumbnail cache (IShellItemImageFactory): already there for most files, works for videos and
+//! songs with embedded covers too.
+
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
+
+use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW, HBITMAP, HGDIOBJ};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+use crate::util::WStr;
+
+pub struct Thumb {
+    pub path: PathBuf,
+    pub size: u32,
+    pub w: u32,
+    pub h: u32,
+    /// premultiplied BGRA, top-down
+    pub pixels: Vec<u8>,
+    pub opaque: bool,
+}
+
+pub enum ThumbResult {
+    Done(Thumb),
+    Failed(PathBuf, u32),
+}
+
+struct Q {
+    /// newest request first: what is on screen now matters most
+    jobs: Mutex<Vec<(PathBuf, u32)>>,
+    cv: Condvar,
+}
+
+pub struct Thumbs {
+    q: Arc<Q>,
+}
+
+impl Thumbs {
+    pub fn new(hwnd: HWND, tx: Sender<ThumbResult>, msg: u32) -> Thumbs {
+        let q = Arc::new(Q { jobs: Mutex::new(Vec::new()), cv: Condvar::new() });
+        let qq = q.clone();
+        let h = hwnd.0 as isize;
+        std::thread::Builder::new().name("thumbs".into()).spawn(move || worker(qq, tx, h, msg)).ok();
+        Thumbs { q }
+    }
+
+    pub fn request(&self, path: PathBuf, size: u32) {
+        let mut j = self.q.jobs.lock().unwrap();
+        j.retain(|(p, s)| !(p == &path && *s == size));
+        j.push((path, size));
+        // nobody scrolls through more than this before the strip settles
+        if j.len() > 96 {
+            j.remove(0);
+        }
+        drop(j);
+        self.q.cv.notify_one();
+    }
+
+    pub fn clear(&self) {
+        self.q.jobs.lock().unwrap().clear();
+    }
+}
+
+fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    loop {
+        let (path, size) = {
+            let mut j = q.jobs.lock().unwrap();
+            loop {
+                if let Some(x) = j.pop() {
+                    break x;
+                }
+                j = q.cv.wait(j).unwrap();
+            }
+        };
+        let r = match load(&path, size, false) {
+            Some(t) => ThumbResult::Done(t),
+            None => ThumbResult::Failed(path, size),
+        };
+        if tx.send(r).is_err() {
+            return;
+        }
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Thumbnail (or, with `icon_ok`, the file icon) at about `size` pixels.
+pub fn load(path: &std::path::Path, size: u32, icon_ok: bool) -> Option<Thumb> {
+    unsafe {
+        let w = WStr::new(path);
+        let f: IShellItemImageFactory = SHCreateItemFromParsingName(w.p(), None).ok()?;
+        let flags = if icon_ok { SIIGBF_BIGGERSIZEOK } else { SIIGBF(SIIGBF_BIGGERSIZEOK.0 | SIIGBF_THUMBNAILONLY.0) };
+        let hbmp = f.GetImage(SIZE { cx: size as i32, cy: size as i32 }, flags).ok()?;
+        let t = from_hbitmap(hbmp, path, size);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        t
+    }
+}
+
+unsafe fn from_hbitmap(h: HBITMAP, path: &std::path::Path, size: u32) -> Option<Thumb> {
+    let mut bm = BITMAP::default();
+    if unsafe { GetObjectW(HGDIOBJ(h.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) } == 0 {
+        return None;
+    }
+    if bm.bmBitsPixel != 32 || bm.bmBits.is_null() {
+        return None;
+    }
+    let (w, hgt) = (bm.bmWidth as u32, bm.bmHeight.unsigned_abs());
+    let stride = bm.bmWidthBytes as usize;
+    let src = unsafe { std::slice::from_raw_parts(bm.bmBits as *const u8, stride * hgt as usize) };
+    let mut px = vec![0u8; (w * hgt * 4) as usize];
+    for y in 0..hgt as usize {
+        // DIB sections from the shell are bottom-up when the height is positive
+        let sy = if bm.bmHeight > 0 { hgt as usize - 1 - y } else { y };
+        let row = &src[sy * stride..sy * stride + w as usize * 4];
+        px[y * w as usize * 4..(y + 1) * w as usize * 4].copy_from_slice(row);
+    }
+    // photo thumbnails often carry alpha 0 everywhere: that means "no alpha"
+    let all_zero = px.chunks_exact(4).all(|p| p[3] == 0);
+    let opaque = all_zero || px.chunks_exact(4).all(|p| p[3] == 255);
+    if all_zero {
+        for p in px.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+    }
+    Some(Thumb { path: path.to_path_buf(), size, w, h: hgt, pixels: px, opaque })
+}

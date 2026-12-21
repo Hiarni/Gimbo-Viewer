@@ -1,0 +1,211 @@
+//! Small helpers: wide strings, timing, language, formatting, config folder.
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::core::PCWSTR;
+
+/// Null-terminated UTF-16 of a string or path.
+pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+pub fn wstr(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+/// Keeps the buffer alive for the duration of the call.
+pub struct WStr(pub Vec<u16>);
+impl WStr {
+    pub fn new(s: impl AsRef<OsStr>) -> Self {
+        WStr(wide(s))
+    }
+    pub fn p(&self) -> PCWSTR {
+        PCWSTR(self.0.as_ptr())
+    }
+}
+
+pub fn from_wide_ptr(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let mut n = 0;
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+    }
+}
+
+pub fn path_from_wide(w: &[u16]) -> PathBuf {
+    let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
+    PathBuf::from(std::ffi::OsString::from_wide(&w[..end]))
+}
+
+// ---------------------------------------------------------------- time
+
+fn freq() -> f64 {
+    static F: OnceLock<f64> = OnceLock::new();
+    *F.get_or_init(|| {
+        let mut f = 0i64;
+        unsafe {
+            let _ = QueryPerformanceFrequency(&mut f);
+        }
+        f.max(1) as f64
+    })
+}
+
+/// Seconds on a monotonic clock.
+pub fn now() -> f64 {
+    let mut c = 0i64;
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut c);
+    }
+    c as f64 / freq()
+}
+
+static START: OnceLock<f64> = OnceLock::new();
+pub fn mark_start() {
+    let _ = START.set(now());
+}
+/// Milliseconds since the process entered main.
+pub fn since_start_ms() -> f64 {
+    (now() - START.get().copied().unwrap_or_else(now)) * 1000.0
+}
+
+static TRACE: AtomicBool = AtomicBool::new(false);
+pub fn set_trace(on: bool) {
+    TRACE.store(on, Ordering::Relaxed);
+}
+pub fn tracing() -> bool {
+    TRACE.load(Ordering::Relaxed)
+}
+/// With GIMBO_VIEWER_TRACE set: timings go to %TEMP%\GimboViewer-trace.log.
+pub fn trace(msg: &str) {
+    if !tracing() {
+        return;
+    }
+    use std::io::Write;
+    let p = std::env::temp_dir().join("GimboViewer-trace.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{:8.1} ms  {msg}", since_start_ms());
+    }
+}
+
+// ---------------------------------------------------------------- language
+
+static GERMAN: AtomicBool = AtomicBool::new(true);
+pub fn set_german(on: bool) {
+    GERMAN.store(on, Ordering::Relaxed);
+}
+pub fn german() -> bool {
+    GERMAN.load(Ordering::Relaxed)
+}
+/// Picks the German or English text.
+#[inline]
+pub fn tx(de: &'static str, en: &'static str) -> &'static str {
+    if german() { de } else { en }
+}
+pub fn system_is_german() -> bool {
+    let lang = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    (lang & 0x3ff) == 0x07
+}
+
+// ---------------------------------------------------------------- formatting
+
+/// 1:02:03 or 2:03
+pub fn fmt_time(t: f64) -> String {
+    let t = if t.is_finite() && t > 0.0 { t as u64 } else { 0 };
+    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// Decimal comma in German.
+pub fn dec(v: f64, places: usize) -> String {
+    let s = format!("{v:.places$}");
+    if german() { s.replace('.', ",") } else { s }
+}
+
+pub fn fmt_bytes(b: u64) -> String {
+    let b = b as f64;
+    if b >= 1e9 {
+        format!("{} GB", dec(b / 1e9, 2))
+    } else if b >= 1e6 {
+        format!("{} MB", dec(b / 1e6, 1))
+    } else if b >= 1e3 {
+        format!("{} KB", dec(b / 1e3, 0))
+    } else {
+        format!("{} B", b as u64)
+    }
+}
+
+/// Thousands separated: 12.345 / 12,345
+pub fn thousands(v: u64) -> String {
+    let s = v.to_string();
+    let sep = if german() { '.' } else { ',' };
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(sep);
+        }
+        out.push(c);
+    }
+    out
+}
+
+// ---------------------------------------------------------------- paths
+
+/// %APPDATA%\Gimbo Viewer
+pub fn config_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("Gimbo Viewer")
+}
+
+/// %LOCALAPPDATA%\Gimbo Viewer\cache (made on first use by whoever writes there).
+pub fn cache_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let p = base.join("Gimbo Viewer").join("cache");
+    let _ = std::fs::create_dir_all(&p);
+    p
+}
+
+/// yt-dlp (or youtube-dl) on the PATH or next to the program.
+pub fn ytdlp_installed() -> bool {
+    let names = ["yt-dlp.exe", "youtube-dl.exe"];
+    let mut dirs: Vec<PathBuf> = vec![exe_dir()];
+    if let Some(p) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&p));
+    }
+    dirs.iter().any(|d| names.iter().any(|n| d.join(n).is_file()))
+}
+
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
+}
+
+pub fn file_name(p: &Path) -> String {
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned())
+}
+
+pub fn ext_lower(p: &Path) -> String {
+    p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// Explorer order (natural: 2 before 10).
+pub fn cmp_logical(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
+    let r = unsafe { windows::Win32::UI::Shell::StrCmpLogicalW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr())) };
+    r.cmp(&0)
+}
+
+pub fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}

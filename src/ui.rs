@@ -1,0 +1,2015 @@
+//! Everything drawn on top: title row, the floating control island, the picture bar and film
+//! strip, the info panel, the song view, the start page, menus, settings and the delete prompt.
+//! Drawing records the clickable rectangles; the mouse handlers look them up.
+
+use std::path::PathBuf;
+
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_INTERPOLATION_MODE, D2D1_INTERPOLATION_MODE_CUBIC, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::app::*;
+use crate::gfx::{self, Align, Color, Font, Gfx, Rect, hex, hexa, rect};
+use crate::media::Kind;
+use crate::mpv;
+use crate::settings::Settings;
+use crate::util::{self, tx};
+use crate::win;
+
+// ---------------------------------------------------------------- palette (dezent, wie Gimbo Bench)
+
+pub const BG: [Color; 3] = [hex(0x0B0C10), hex(0x000000), hex(0x1C1E24)];
+pub const GLASS: Color = hexa(0x14161C, 0.84);
+pub const GLASS2: Color = hexa(0x1C1F28, 0.92);
+pub const STROKE: Color = hexa(0xFFFFFF, 0.09);
+pub const T1: Color = hex(0xECEEF3);
+pub const T2: Color = hex(0xA3ABBB);
+pub const T3: Color = hex(0x6E7686);
+pub const LIGHT: Color = hex(0xE4E8F0);
+pub const DARK_TEXT: Color = hex(0x111520);
+/// app colour (provisional): progress, switches, active marks
+pub const ACCENT: Color = hex(0x8FA2FF);
+pub const RED: Color = hex(0xE5484D);
+pub const CLOSE_RED: Color = hex(0xC42B1C);
+pub const HOVER: Color = hexa(0xFFFFFF, 0.08);
+pub const PRESS: Color = hexa(0xFFFFFF, 0.14);
+pub const CARD: Color = hex(0x1A1D24);
+
+const TOP_H: f32 = 40.0;
+const ISLAND_H: f32 = 74.0;
+const STRIP_H: f32 = 76.0;
+
+type Reg = Vec<(Rect, Hit)>;
+
+// ---------------------------------------------------------------- settings table
+
+pub enum SKind {
+    Toggle(fn(&Settings) -> bool, fn(&mut Settings, bool)),
+    Choice(&'static [(&'static str, &'static str)], fn(&Settings) -> usize, fn(&mut Settings, usize)),
+    Button(&'static str, &'static str),
+}
+
+pub struct SRow {
+    pub group: (&'static str, &'static str),
+    pub label: (&'static str, &'static str),
+    pub desc: (&'static str, &'static str),
+    pub kind: SKind,
+    /// greyed out while the row above is off
+    pub sub: bool,
+}
+
+pub fn rows() -> Vec<SRow> {
+    use SKind::*;
+    let g_gen = ("Allgemein", "General");
+    let g_pic = ("Bilder", "Pictures");
+    let g_av = ("Video und Musik", "Video and music");
+    let g_win = ("Fenster", "Window");
+    vec![
+        SRow {
+            group: g_gen,
+            label: ("Sprache", "Language"),
+            desc: ("Sprache der Oberfläche", "Language of the interface"),
+            kind: Choice(&[("System", "System"), ("Deutsch", "Deutsch"), ("English", "English")], |s| s.lang as usize, |s, v| s.lang = v as u8),
+            sub: false,
+        },
+        SRow {
+            group: g_gen,
+            label: ("Hintergrund", "Background"),
+            desc: ("Fläche hinter Bildern und Videos", "Surface behind pictures and videos"),
+            kind: Choice(&[("Dunkel", "Dark"), ("Schwarz", "Black"), ("Grau", "Grey")], |s| s.background as usize, |s, v| s.background = v as u8),
+            sub: false,
+        },
+        SRow {
+            group: g_gen,
+            label: ("Steuerung ausblenden nach", "Hide controls after"),
+            desc: ("Ohne Mausbewegung verschwinden Leisten und Mauszeiger", "Without mouse movement, bars and pointer disappear"),
+            kind: Choice(
+                &[("1 s", "1 s"), ("1,5 s", "1.5 s"), ("3 s", "3 s"), ("5 s", "5 s")],
+                |s| [1.0, 1.5, 3.0, 5.0].iter().position(|v| (*v - s.hide_after).abs() < 0.01).unwrap_or(1),
+                |s, v| s.hide_after = [1.0, 1.5, 3.0, 5.0][v],
+            ),
+            sub: false,
+        },
+        SRow {
+            group: g_gen,
+            label: ("Dateien im selben Fenster öffnen", "Open files in the same window"),
+            desc: ("Ein Doppelklick im Explorer nutzt das offene Fenster, das ist schneller", "A double click in Explorer reuses the open window, which is faster"),
+            kind: Toggle(|s| s.single_instance, |s, v| s.single_instance = v),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Filmstreifen", "Film strip"),
+            desc: ("Nachbarbilder unten im Fenster (T)", "Neighbouring pictures at the bottom (T)"),
+            kind: Toggle(|s| s.filmstrip, |s, v| s.filmstrip = v),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Info-Leiste", "Info panel"),
+            desc: ("Größe, Aufnahmedaten und Histogramm rechts (I)", "Size, capture data and histogram on the right (I)"),
+            kind: Toggle(|s| s.info_panel, |s, v| s.info_panel = v),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Kleine Bilder vergrößern", "Enlarge small pictures"),
+            desc: ("Sonst erscheinen sie in Originalgröße", "Otherwise they show at their original size"),
+            kind: Toggle(|s| s.upscale_small, |s, v| s.upscale_small = v),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Mausrad", "Mouse wheel"),
+            desc: ("Mit Strg jeweils das andere", "With Ctrl, the other one"),
+            kind: Choice(&[("Zoomen", "Zoom"), ("Blättern", "Browse")], |s| s.wheel_navigates as usize, |s, v| s.wheel_navigates = v == 1),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Reihenfolge", "Order"),
+            desc: ("Wie die Dateien eines Ordners aufeinander folgen", "How the files of a folder follow each other"),
+            kind: Choice(
+                &[("Name", "Name"), ("Datum", "Date"), ("Größe", "Size")],
+                |s| s.sort as usize,
+                |s, v| s.sort = [crate::media::Sort::Name, crate::media::Sort::Date, crate::media::Sort::Size][v],
+            ),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Am Ende von vorn beginnen", "Start over at the end"),
+            desc: ("Nach der letzten Datei kommt die erste", "After the last file comes the first"),
+            kind: Toggle(|s| s.wrap_around, |s, v| s.wrap_around = v),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Schachbrett hinter Transparenz", "Checkerboard behind transparency"),
+            desc: ("Zeigt durchsichtige Stellen von PNG, WebP und Co.", "Shows see-through parts of PNG, WebP and the like"),
+            kind: Toggle(|s| s.checkerboard, |s, v| s.checkerboard = v),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Farbmanagement", "Colour management"),
+            desc: ("Fotos mit eigenem Farbprofil (Display P3, Adobe RGB) richtig zeigen", "Show photos with their own profile (Display P3, Adobe RGB) correctly"),
+            kind: Toggle(|s| s.color_manage, |s, v| s.color_manage = v),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Weicher Zoom", "Smooth zoom"),
+            desc: ("Zoomen und Einpassen gleiten statt zu springen", "Zooming and fitting glide instead of jumping"),
+            kind: Toggle(|s| s.smooth, |s, v| s.smooth = v),
+            sub: false,
+        },
+        SRow {
+            group: g_pic,
+            label: ("Vor dem Löschen fragen", "Ask before deleting"),
+            desc: ("Entf verschiebt in den Papierkorb", "Del moves to the recycle bin"),
+            kind: Toggle(|s| s.confirm_delete, |s, v| s.confirm_delete = v),
+            sub: false,
+        },
+        SRow {
+            group: g_av,
+            label: ("Hardware-Dekodierung", "Hardware decoding"),
+            desc: ("Die Grafikkarte entlastet den Prozessor (empfohlen)", "The graphics card relieves the processor (recommended)"),
+            kind: Toggle(|s| s.hwdec, |s, v| s.hwdec = v),
+            sub: false,
+        },
+        SRow {
+            group: g_av,
+            label: ("Dort weitermachen, wo ich war", "Resume where I left off"),
+            desc: ("Videos ab einer Minute merken sich die Stelle", "Videos of a minute or more remember the spot"),
+            kind: Toggle(|s| s.resume, |s, v| s.resume = v),
+            sub: false,
+        },
+        SRow {
+            group: g_av,
+            label: ("Nächsten Titel abspielen", "Play the next song"),
+            desc: ("Musik läuft im Ordner weiter", "Music continues through the folder"),
+            kind: Toggle(|s| s.next_audio, |s, v| s.next_audio = v),
+            sub: false,
+        },
+        SRow {
+            group: g_av,
+            label: ("Nächstes Video abspielen", "Play the next video"),
+            desc: ("Nach dem Ende startet das folgende Video im Ordner", "After the end, the following video of the folder starts"),
+            kind: Toggle(|s| s.next_video, |s, v| s.next_video = v),
+            sub: false,
+        },
+        SRow {
+            group: g_win,
+            label: ("Fenster an das Medium anpassen", "Fit the window to the media"),
+            desc: ("Beim Start so groß wie Bild oder Video, höchstens 90 % des Bildschirms", "At start as large as the picture or video, at most 90 % of the screen"),
+            kind: Toggle(|s| s.fit_window, |s, v| s.fit_window = v),
+            sub: false,
+        },
+        SRow {
+            group: g_win,
+            label: ("Immer im Vordergrund", "Always on top"),
+            desc: ("Das Fenster bleibt über allen anderen", "The window stays above all others"),
+            kind: Toggle(|s| s.on_top, |s, v| s.on_top = v),
+            sub: false,
+        },
+        SRow {
+            group: g_win,
+            label: ("Fenstergröße", "Window size"),
+            desc: ("Ursprüngliche Größe, mittig auf diesem Bildschirm", "Original size, centred on this screen"),
+            kind: Button("Zurücksetzen", "Reset"),
+            sub: false,
+        },
+    ]
+}
+
+fn pick(p: (&'static str, &'static str)) -> &'static str {
+    tx(p.0, p.1)
+}
+
+// ---------------------------------------------------------------- drawing helpers
+
+fn icon_button(g: &Gfx, reg: &mut Reg, r: Rect, glyph: char, hit: Hit, hover: Hit, on: bool, enabled: bool) {
+    if enabled {
+        if hover == hit {
+            g.fill_round(r, 7.0, HOVER);
+        }
+        if on {
+            g.fill_round(r, 7.0, hexa(0xFFFFFF, 0.13));
+        }
+        reg.push((r, hit));
+    }
+    let c = if !enabled { T3 } else if on { T1 } else { T1.with_a(0.9) };
+    g.icon(glyph, Font::Icon, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, c);
+}
+
+fn spinner(g: &Gfx, cx: f32, cy: f32, r: f32, t: f64) {
+    let n = 10;
+    let head = (t * 12.0) as i64;
+    for i in 0..n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let age = (head - i as i64).rem_euclid(n as i64) as f32;
+        let alpha = (1.0 - age / n as f32).powf(1.6) * 0.95 + 0.08;
+        g.circle(cx + a.cos() * r, cy + a.sin() * r, 2.3, T1.with_a(alpha));
+    }
+}
+
+fn toggle(g: &Gfx, x: f32, cy: f32, on: bool, enabled: bool) {
+    let r = rect(x, cy - 10.0, 40.0, 20.0);
+    let a = if enabled { 1.0 } else { 0.4 };
+    if on {
+        g.fill_round(r, 10.0, ACCENT.with_a(a));
+        g.circle(r.right - 10.0, cy, 6.0, DARK_TEXT.with_a(a));
+    } else {
+        g.stroke_round(r, 10.0, T2.with_a(0.8 * a), 1.2);
+        g.circle(r.left + 10.0, cy, 5.0, T2.with_a(a));
+    }
+}
+
+fn interp(mag: f32) -> D2D1_INTERPOLATION_MODE {
+    if mag >= 4.0 {
+        D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+    } else if mag > 1.02 {
+        D2D1_INTERPOLATION_MODE_CUBIC
+    } else if mag > 0.98 {
+        D2D1_INTERPOLATION_MODE_LINEAR
+    } else {
+        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+    }
+}
+
+/// Source rectangle that crops a w×h bitmap to the aspect of `dest` (cover).
+fn cover_src(w: u32, h: u32, dest: &Rect) -> Rect {
+    let (w, h) = (w as f32, h as f32);
+    let da = gfx::rw(dest) / gfx::rh(dest);
+    if w / h > da {
+        let nw = h * da;
+        rect((w - nw) / 2.0, 0.0, nw, h)
+    } else {
+        let nh = w / da;
+        rect(0.0, (h - nh) / 2.0, w, nh)
+    }
+}
+
+impl App {
+    pub fn bg(&self) -> Color {
+        BG[self.s.background.min(2) as usize]
+    }
+
+    fn strip_visible(&self) -> bool {
+        self.s.filmstrip
+            && self.list.len() > 1
+            && (matches!(self.mode, Mode::Picture | Mode::Svg) || (self.mode == Mode::Player && self.play.still) || self.mode == Mode::Failed)
+    }
+
+    // ============================================================ frame
+
+    pub fn paint(&mut self) {
+        self.frame_done();
+        let now = util::now();
+        let more = self.tick(now);
+        let Some(mut g) = self.gfx.take() else { return };
+        let video = self.mode == Mode::Player && self.video_shown;
+        let busy = self.mode == Mode::Player && (!self.play.loaded || self.play.buffering);
+        let needed = !video
+            || self.ui.fade > 0.0
+            || self.ui.osd_fade > 0.0
+            || self.ui.menu.is_some()
+            || self.ui.settings
+            || self.ui.confirm.is_some()
+            || self.info_open()
+            || busy;
+        g.show_overlay(needed);
+        let mut reg: Reg = Vec::new();
+        let mut anim = more;
+        if needed {
+            g.begin(if video { hexa(0, 0.0) } else { self.bg() });
+            let (w, h) = g.size();
+            anim |= self.draw_content(&mut g, &mut reg, now);
+            // controls fade together
+            g.alpha = self.ui.fade;
+            if self.ui.fade > 0.0 {
+                self.draw_chrome(&mut g, &mut reg, w, h, now);
+            } else {
+                self.caption_only(&mut reg, w);
+            }
+            g.alpha = 1.0;
+            if self.info_open() {
+                self.draw_info(&mut g, &mut reg, w, h);
+                // window buttons stay reachable above the panel
+                if self.ui.fade == 0.0 {
+                    g.alpha = 1.0;
+                }
+            }
+            if self.ui.osd_fade > 0.0 {
+                self.draw_osd(&mut g);
+            }
+            if self.ui.menu.is_some() {
+                self.draw_menu(&mut g, &mut reg, w, h);
+            }
+            if self.ui.settings {
+                self.draw_settings(&mut g, &mut reg, w, h);
+            }
+            if self.ui.confirm.is_some() {
+                self.draw_confirm(&mut g, &mut reg, w, h);
+            }
+            g.end();
+            if !self.first_paint_logged {
+                self.first_paint_logged = true;
+                util::trace("erstes Bild gezeichnet");
+            }
+        } else {
+            let (w, _) = g.size();
+            self.caption_only(&mut reg, w);
+        }
+        let lost = g.lost;
+        self.gfx = Some(g);
+        self.ui.regions = reg;
+        if !self.shown && !lost && self.ready_to_show() {
+            // the first thing seen is the finished picture, never an empty frame
+            self.shown = true;
+            self.shown_at = util::now();
+            win::uncloak(self.hwnd);
+            util::trace("sichtbar");
+        }
+        if lost {
+            self.rebuild_gfx();
+        }
+        if anim {
+            self.redraw();
+        }
+    }
+
+    /// Picture decoded (or something else to show), at the latest after 400 ms.
+    fn ready_to_show(&self) -> bool {
+        if util::since_start_ms() > 400.0 {
+            return true;
+        }
+        match self.mode {
+            Mode::Picture => self.cur_pic().is_some_and(|p| p.bmp.is_some()),
+            // (a video or song: the window comes at once and shows that it loads)
+            Mode::Player => true,
+            _ => true,
+        }
+    }
+
+    fn rebuild_gfx(&mut self) {
+        util::trace("Grafikgerät verloren, neu aufbauen");
+        let (pw, ph) = Gfx::client_px(self.hwnd);
+        let scale = win::dpi_scale(self.hwnd);
+        self.gfx = None;
+        self.gfx = Gfx::new(self.hwnd, pw, ph, scale).ok();
+        self.sync_size();
+        self.device_lost();
+        self.redraw();
+    }
+
+    /// Caption drag stays possible while the controls are hidden.
+    fn caption_only(&self, reg: &mut Reg, w: f32) {
+        reg.push((rect(0.0, 0.0, w, TOP_H), Hit::Caption));
+    }
+
+    // ============================================================ content
+
+    /// Returns true while an animation (spinner) runs.
+    fn draw_content(&mut self, g: &mut Gfx, reg: &mut Reg, now: f64) -> bool {
+        let area = self.view_area();
+        match self.mode {
+            Mode::Start => {
+                self.draw_start(g, reg);
+                false
+            }
+            Mode::Picture => {
+                let px = g.scale;
+                let m = self.view_matrix();
+                let cur = self.cur.as_ref().map(|c| (c.path.clone(), c.opened));
+                let pic = cur.as_ref().and_then(|(p, _)| self.pics.iter().find(|x| &x.path == p));
+                match pic.and_then(|p| p.bmp.as_ref().map(|b| (p, b))) {
+                    Some((p, bmp)) => {
+                        let dest = rect(0.0, 0.0, p.full_w as f32, p.full_h as f32);
+                        let (dw, dh) = if self.rot % 2 == 1 { (p.full_h, p.full_w) } else { (p.full_w, p.full_h) };
+                        if !p.opaque && self.s.checkerboard {
+                            // checker in screen space under the picture
+                            let (vcx, vcy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+                            let _ = (dw, dh, vcx, vcy);
+                            g.set_transform(&m);
+                            g.push_clip(dest);
+                            g.reset_transform();
+                            g.checkerboard(area);
+                            g.pop_clip();
+                        }
+                        g.set_transform(&m);
+                        let mag = self.scale * px * p.full_w as f32 / p.w.max(1) as f32;
+                        // (on the processor, until the GPU is there, the cheap filter: those frames are few)
+                        let mode = if g.warp && mag < 0.98 { D2D1_INTERPOLATION_MODE_LINEAR } else { interp(mag) };
+                        g.draw_bitmap(bmp, dest, 1.0, mode);
+                        g.reset_transform();
+                        false
+                    }
+                    None => {
+                        let waited = cur.map(|(_, t)| now - t).unwrap_or(0.0);
+                        if waited > 0.15 {
+                            let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+                            spinner(g, cx, cy, 13.0, now);
+                        }
+                        true
+                    }
+                }
+            }
+            Mode::Svg => {
+                if let Some(s) = &self.svg {
+                    let m = self.view_matrix();
+                    if self.s.checkerboard {
+                        g.set_transform(&m);
+                        g.push_clip(rect(0.0, 0.0, s.w, s.h));
+                        g.reset_transform();
+                        g.checkerboard(area);
+                        g.pop_clip();
+                    }
+                    g.set_transform(&m);
+                    g.push_clip(rect(0.0, 0.0, s.w, s.h));
+                    g.draw_svg(&s.doc);
+                    g.pop_clip();
+                    g.reset_transform();
+                }
+                false
+            }
+            Mode::Player => {
+                let mut anim = false;
+                if !self.play.has_video && !self.play.still {
+                    self.draw_song(g, area);
+                }
+                if (!self.play.loaded && self.mpv_state != MpvState::Off) || self.play.buffering {
+                    let opened = self.cur.as_ref().map(|c| c.opened).unwrap_or(now);
+                    if now - opened > 0.2 || self.play.buffering {
+                        let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+                        g.circle(cx, cy, 26.0, hexa(0, 0.45));
+                        spinner(g, cx, cy, 13.0, now);
+                    }
+                    anim = true;
+                }
+                anim
+            }
+            Mode::Failed => {
+                self.draw_failed(g, area);
+                false
+            }
+        }
+    }
+
+    fn draw_song(&self, g: &mut Gfx, area: Rect) {
+        let cover = self.cover.as_ref();
+        // backdrop: the cover blown up from a tiny copy is a free, smooth blur
+        if let Some(c) = cover {
+            if let Some(b) = &c.blur {
+                g.draw_bitmap(b, gfx::inset(&area, -60.0), 0.75, D2D1_INTERPOLATION_MODE_LINEAR);
+                g.fill(area, hexa(0x000000, 0.42));
+            }
+        } else {
+            g.fill(area, self.bg());
+        }
+        let (aw, ah) = (gfx::rw(&area), gfx::rh(&area));
+        let side = (ah * 0.36).clamp(120.0, 300.0).min(aw * 0.34);
+        let text_w = (aw * 0.42).min(460.0);
+        let total = side + 28.0 + text_w;
+        let x0 = area.left + (aw - total) / 2.0;
+        let y0 = area.top + (ah - side) / 2.0 - ISLAND_H * 0.45;
+        let cr = rect(x0, y0, side, side);
+        g.shadow(cr, 12.0, 1.6);
+        match cover.and_then(|c| c.bmp.as_ref().map(|b| (b, c.w, c.h))) {
+            Some((b, w, h)) => {
+                g.push_round(cr, 12.0);
+                g.draw_bitmap_src(b, cr, cover_src(w, h, &cr), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                g.pop_layer();
+            }
+            None => {
+                g.fill_round(cr, 12.0, hex(0x262A36));
+                g.icon('\u{E8D6}', Font::IconBig, (cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0, T2);
+            }
+        }
+        let tx0 = cr.right + 28.0;
+        let p = &self.play;
+        let title = if !p.title.is_empty() { p.title.clone() } else { self.cur.as_ref().map(|c| c.name.clone()).unwrap_or_default() };
+        let mid = (cr.top + cr.bottom) / 2.0;
+        g.text(&title, Font::Big, rect(tx0, mid - 46.0, text_w, 32.0), T1, Align::Left);
+        let mut line = p.artist.clone();
+        if !p.album.is_empty() {
+            if !line.is_empty() {
+                line.push_str(" · ");
+            }
+            line.push_str(&p.album);
+        }
+        if !p.year.is_empty() {
+            line.push_str(&format!(" ({})", p.year));
+        }
+        g.text(&line, Font::Ui, rect(tx0, mid - 14.0, text_w, 22.0), T2, Align::Left);
+        // pills: format, quality, position in the folder
+        let mut pills: Vec<String> = Vec::new();
+        if let Some(t) = p.tracks.iter().find(|t| t.kind == "audio" && t.selected) {
+            let codec = t.codec.split(' ').next().unwrap_or("").to_ascii_uppercase();
+            if !codec.is_empty() {
+                pills.push(codec);
+            }
+            if t.samplerate > 0 {
+                pills.push(format!("{} kHz", util::dec(t.samplerate as f64 / 1000.0, if t.samplerate % 1000 == 0 { 0 } else { 1 })));
+            }
+            if t.channels > 0 {
+                pills.push(channels(t.channels));
+            }
+        }
+        let songs: Vec<usize> = (0..self.list.len()).filter(|&i| self.list[i].kind == Kind::Audio).collect();
+        if songs.len() > 1 {
+            if let Some(pos) = songs.iter().position(|&i| i == self.idx) {
+                pills.push(format!("{} {} / {}", tx("Titel", "Track"), pos + 1, songs.len()));
+            }
+        }
+        let mut x = tx0;
+        for s in pills {
+            let w = g.measure(&s, Font::SmallSemi) + 14.0;
+            let r = rect(x, mid + 16.0, w, 22.0);
+            g.fill_round(r, 6.0, hexa(0xFFFFFF, 0.10));
+            g.text(&s, Font::SmallSemi, r, T1, Align::Center);
+            x += w + 6.0;
+        }
+    }
+
+    fn draw_failed(&mut self, g: &mut Gfx, area: Rect) {
+        let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+        let r = rect(cx - 220.0, cy - 92.0, 440.0, 168.0);
+        g.fill_round(r, 12.0, CARD);
+        g.stroke_round(r, 12.0, STROKE, 1.0);
+        g.circle(r.left + 44.0, r.top + 46.0, 22.0, RED.with_a(0.2));
+        g.icon('\u{E783}', Font::IconBig, r.left + 44.0, r.top + 46.0, hex(0xFF8A8E));
+        g.text(tx("Kann nicht angezeigt werden", "Cannot be shown"), Font::Title, rect(r.left + 80.0, r.top + 24.0, 340.0, 24.0), T1, Align::Left);
+        let name = self.cur.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+        g.text(&name, Font::Small, rect(r.left + 80.0, r.top + 50.0, 340.0, 18.0), T2, Align::Left);
+        g.text_wrap(&self.fail_msg, Font::Ui, rect(r.left + 24.0, r.top + 84.0, 392.0, 60.0), T2);
+    }
+
+    // ============================================================ chrome (fades)
+
+    fn draw_chrome(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32, now: f64) {
+        let area = self.view_area();
+        let content = !matches!(self.mode, Mode::Start);
+        if content {
+            g.fill_vgrad(rect(0.0, 0.0, w, 72.0), hexa(0, 0.62), hexa(0, 0.0));
+        }
+        self.draw_top(g, reg, w);
+        match self.mode {
+            Mode::Player if !self.play.still => self.draw_island(g, reg, area, h),
+            Mode::Picture | Mode::Svg | Mode::Player | Mode::Failed => {
+                let strip = self.strip_visible();
+                if strip {
+                    self.draw_strip(g, reg, area, h);
+                }
+                if self.mode != Mode::Failed {
+                    self.draw_picture_bar(g, reg, area, h - if strip { STRIP_H } else { 0.0 });
+                }
+                if self.list.len() > 1 {
+                    let y = (area.top + area.bottom) / 2.0 - 32.0;
+                    for (x, glyph, hit) in [(area.left + 14.0, '\u{E76B}', Hit::Prev), (area.right - 56.0, '\u{E76C}', Hit::Next)] {
+                        let r = rect(x, y, 42.0, 64.0);
+                        let hov = self.ui.hover == hit;
+                        g.fill_round(r, 10.0, hexa(0, if hov { 0.6 } else { 0.38 }));
+                        g.stroke_round(r, 10.0, STROKE, 1.0);
+                        g.icon(glyph, Font::Icon, x + 21.0, y + 32.0, T1);
+                        reg.push((r, hit));
+                    }
+                }
+            }
+            Mode::Start => {}
+        }
+        let _ = now;
+    }
+
+    fn draw_top(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32) {
+        reg.push((rect(0.0, 0.0, w, TOP_H), Hit::Caption));
+        // window buttons
+        let hv = self.ui.hover;
+        let mut x = w;
+        let buttons: Vec<(char, Hit)> = if self.fullscreen {
+            vec![('\u{E8BB}', Hit::Close), ('\u{E73F}', Hit::Fullscreen)]
+        } else {
+            let max = if unsafe { IsZoomed(self.hwnd).as_bool() } { '\u{E923}' } else { '\u{E922}' };
+            vec![('\u{E8BB}', Hit::Close), (max, Hit::Max), ('\u{E921}', Hit::Min)]
+        };
+        for (glyph, hit) in buttons {
+            x -= 46.0;
+            let r = rect(x, 0.0, 46.0, TOP_H);
+            if hv == hit {
+                g.fill(r, if hit == Hit::Close { CLOSE_RED } else { HOVER });
+            }
+            g.icon(glyph, Font::IconSmall, x + 23.0, TOP_H / 2.0, T1);
+            reg.push((r, hit));
+        }
+        x -= 8.0;
+        let mut tools: Vec<(char, Hit, bool)> = vec![('\u{E713}', Hit::Settings, self.ui.settings)];
+        if self.mode != Mode::Start {
+            tools.push(('\u{E946}', Hit::Info, self.s.info_panel));
+        }
+        tools.push(('\u{E8E5}', Hit::Open, false));
+        for (glyph, hit, on) in tools {
+            x -= 34.0;
+            icon_button(g, reg, rect(x, 5.0, 30.0, 30.0), glyph, hit, hv, on, true);
+        }
+        // name and facts
+        let left = 14.0;
+        let avail = x - left - 12.0;
+        let (name, meta) = self.title_texts();
+        let nw = g.measure(&name, Font::UiSemi).min(avail * 0.62);
+        g.text(&name, Font::UiSemi, rect(left, 0.0, nw + 2.0, TOP_H), T1, Align::Left);
+        if !meta.is_empty() && avail - nw > 60.0 {
+            g.text(&format!("  ·  {meta}"), Font::Small, rect(left + nw, 0.0, avail - nw, TOP_H), T2, Align::Left);
+        }
+    }
+
+    fn title_texts(&self) -> (String, String) {
+        let Some(c) = &self.cur else { return ("Gimbo Viewer".into(), String::new()) };
+        let mut parts: Vec<String> = Vec::new();
+        if self.list.len() > 1 {
+            parts.push(format!("{} / {}", self.idx + 1, self.list.len()));
+        }
+        match self.mode {
+            Mode::Picture => {
+                if let Some(p) = self.cur_pic() {
+                    if p.full_w > 0 {
+                        parts.push(format!("{} × {}", p.full_w, p.full_h));
+                    }
+                }
+            }
+            Mode::Svg => {
+                if let Some(s) = &self.svg {
+                    parts.push(format!("SVG {:.0} × {:.0}", s.w, s.h));
+                }
+            }
+            Mode::Player => {
+                if self.play.dw > 0 && self.play.has_video {
+                    parts.push(format!("{} × {}", self.play.dw, self.play.dh));
+                }
+                if let Some(t) = self.play.tracks.iter().find(|t| t.kind == "video" && t.selected && !t.albumart) {
+                    let mut codec = t.codec.split(&[' ', '/', '('][..]).next().unwrap_or("").to_string();
+                    if codec.eq_ignore_ascii_case("hevc") {
+                        codec = "HEVC".into();
+                    }
+                    if !codec.is_empty() && !self.play.still {
+                        let hdr = matches!(self.play.gamma.as_str(), "pq" | "hlg");
+                        parts.push(if hdr { format!("{} HDR", codec.to_ascii_uppercase()) } else { codec.to_ascii_uppercase() });
+                    }
+                }
+            }
+            _ => {}
+        }
+        if c.size > 0 {
+            parts.push(util::fmt_bytes(c.size));
+        }
+        let name = if c.url.is_some() && !self.play.title.is_empty() { self.play.title.clone() } else { c.name.clone() };
+        (name, parts.join("  ·  "))
+    }
+
+    fn draw_island(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect, h: f32) {
+        let aw = gfx::rw(&area);
+        let iw = (aw * 0.86).min(760.0).max(300.0).min(aw - 16.0);
+        let x = area.left + (aw - iw) / 2.0;
+        let y = h - 18.0 - ISLAND_H;
+        let r = rect(x, y, iw, ISLAND_H);
+        g.shadow(r, 14.0, 1.0);
+        g.fill_round(r, 14.0, GLASS);
+        g.stroke_round(r, 14.0, STROKE, 1.0);
+        reg.push((r, Hit::Swallow));
+        let p = &self.play;
+        let hv = self.ui.hover;
+
+        // seek bar
+        let seek = rect(x + 14.0, y + 8.0, iw - 28.0, 18.0);
+        self.ui.seek_rect = seek;
+        let live = p.duration <= 0.0;
+        let cy = (seek.top + seek.bottom) / 2.0;
+        let active = hv == Hit::Seek || self.ui.drag == Drag::Seek;
+        let th = if active { 5.0 } else { 4.0 };
+        let rail = rect(seek.left, cy - th / 2.0, gfx::rw(&seek), th);
+        g.fill_round(rail, th / 2.0, hexa(0xFFFFFF, 0.16));
+        if !live {
+            let frac = |t: f64| ((t / p.duration).clamp(0.0, 1.0)) as f32;
+            let buf = frac(p.cache_time.max(p.time));
+            let done = frac(p.time);
+            if buf > done {
+                g.fill_round(rect(seek.left, rail.top, gfx::rw(&seek) * buf, th), th / 2.0, hexa(0xFFFFFF, 0.26));
+            }
+            g.fill_round(rect(seek.left, rail.top, (gfx::rw(&seek) * done).max(th), th), th / 2.0, ACCENT);
+            for (t, _) in &p.chapters {
+                if *t > 0.5 {
+                    let cxp = seek.left + gfx::rw(&seek) * frac(*t);
+                    g.fill(rect(cxp - 1.0, rail.top, 2.0, th), hexa(0, 0.55));
+                }
+            }
+            let kx = seek.left + gfx::rw(&seek) * done;
+            g.circle(kx, cy, if active { 7.5 } else { 6.5 }, hex(0xFFFFFF));
+            reg.push((rect(seek.left - 6.0, seek.top - 4.0, gfx::rw(&seek) + 12.0, gfx::rh(&seek) + 6.0), Hit::Seek));
+            self.ui.painted_time = (p.time as u64, (gfx::rw(&seek) * done * 2.0) as i32);
+        }
+
+        // buttons row
+        let by = y + 30.0;
+        let mut bx = x + 10.0;
+        let has_list = self.list.iter().filter(|e| e.kind.is_av()).count() > 1;
+        icon_button(g, reg, rect(bx, by + 3.0, 32.0, 32.0), '\u{E892}', Hit::Prev, hv, false, has_list);
+        bx += 36.0;
+        let pr = rect(bx, by + 1.0, 36.0, 36.0);
+        g.circle(bx + 18.0, by + 19.0, 18.0, if hv == Hit::PlayPause { hex(0xFFFFFF) } else { LIGHT });
+        let glyph = if p.eof { '\u{E72C}' } else if p.paused { '\u{E768}' } else { '\u{E769}' };
+        g.icon(glyph, Font::Icon, bx + 18.0 + if p.paused && !p.eof { 1.0 } else { 0.0 }, by + 19.0, DARK_TEXT);
+        reg.push((pr, Hit::PlayPause));
+        bx += 40.0;
+        icon_button(g, reg, rect(bx, by + 3.0, 32.0, 32.0), '\u{E893}', Hit::Next, hv, false, has_list);
+        bx += 40.0;
+        let now_s = if live { tx("LIVE", "LIVE").to_string() } else { util::fmt_time(p.time) };
+        let tw = g.measure(&now_s, Font::UiSemi);
+        g.text(&now_s, Font::UiSemi, rect(bx, by, tw + 2.0, 38.0), T1, Align::Left);
+        if !live {
+            g.text(&format!(" / {}", util::fmt_time(p.duration)), Font::Ui, rect(bx + tw, by, 120.0, 38.0), T2, Align::Left);
+        }
+
+        // right side, from the right edge
+        let mut rx = x + iw - 10.0;
+        rx -= 32.0;
+        icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), if self.fullscreen { '\u{E73F}' } else { '\u{E740}' }, Hit::Fullscreen, hv, false, true);
+        // volume
+        rx -= 76.0;
+        let vr = rect(rx + 6.0, by + 12.0, 64.0, 14.0);
+        self.ui.vol_rect = vr;
+        let vcy = (vr.top + vr.bottom) / 2.0;
+        g.fill_round(rect(vr.left, vcy - 2.0, 64.0, 4.0), 2.0, hexa(0xFFFFFF, 0.18));
+        let vf = ((if p.muted { 0.0 } else { p.volume }) / 100.0).clamp(0.0, 1.5) as f32 / 1.5 * 1.5;
+        let vfw = (64.0 * vf.min(1.0)).max(0.0);
+        g.fill_round(rect(vr.left, vcy - 2.0, vfw.max(4.0), 4.0), 2.0, if p.volume > 100.0 { hex(0xFFC56E) } else { T1 });
+        if hv == Hit::Volume || self.ui.drag == Drag::Volume {
+            g.circle(vr.left + vfw, vcy, 5.5, hex(0xFFFFFF));
+        }
+        reg.push((rect(vr.left - 4.0, by + 4.0, 72.0, 30.0), Hit::Volume));
+        rx -= 32.0;
+        icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), vol_icon(p.volume, p.muted), Hit::Mute, hv, false, true);
+        let audio_tracks = p.tracks.iter().filter(|t| t.kind == "audio").count();
+        let subs = p.tracks.iter().filter(|t| t.kind == "sub").count();
+        if audio_tracks > 1 {
+            rx -= 36.0;
+            icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), '\u{E8D6}', Hit::AudioTrack, hv, false, true);
+        }
+        if subs > 0 {
+            rx -= 36.0;
+            let on = p.tracks.iter().any(|t| t.kind == "sub" && t.selected);
+            icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), '\u{E7F0}', Hit::Subs, hv, on, true);
+        }
+        if p.loop_file {
+            rx -= 36.0;
+            icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), '\u{E8ED}', Hit::Loop, hv, true, true);
+        }
+        // speed pill: always there, shows the value when it is not 1×
+        let sp = if (p.speed - 1.0).abs() < 1e-3 { "1×".to_string() } else { format!("{}×", trim_num(p.speed)) };
+        let sw = g.measure(&sp, Font::SmallSemi) + 14.0;
+        rx -= sw + 6.0;
+        let sr = rect(rx, by + 8.0, sw, 22.0);
+        let changed = (p.speed - 1.0).abs() > 1e-3;
+        g.fill_round(sr, 6.0, if hv == Hit::Speed { hexa(0xFFFFFF, 0.16) } else { hexa(0xFFFFFF, if changed { 0.12 } else { 0.06 }) });
+        g.text(&sp, Font::SmallSemi, sr, if changed { T1 } else { T2 }, Align::Center);
+        reg.push((sr, Hit::Speed));
+
+        // hover bubble over the seek bar: time and chapter
+        if !live && (hv == Hit::Seek || self.ui.drag == Drag::Seek) {
+            let frac = ((self.ui.mx - seek.left) / gfx::rw(&seek)).clamp(0.0, 1.0);
+            let t = frac as f64 * p.duration;
+            let ts = util::fmt_time(t);
+            let ch = self.chapter_at(t).map(str::to_string);
+            let w1 = g.measure(&ts, Font::UiSemi);
+            let w2 = ch.as_ref().map(|c| g.measure(c, Font::Small)).unwrap_or(0.0);
+            let bw = w1.max(w2) + 20.0;
+            let bh = if ch.is_some() { 44.0 } else { 28.0 };
+            let bx = util::clamp(self.ui.mx - bw / 2.0, area.left + 8.0, area.right - bw - 8.0);
+            let br = rect(bx, y - bh - 10.0, bw, bh);
+            g.fill_round(br, 8.0, GLASS2);
+            g.stroke_round(br, 8.0, STROKE, 1.0);
+            g.text(&ts, Font::UiSemi, rect(bx, br.top + 4.0, bw, 20.0), T1, Align::Center);
+            if let Some(c) = ch {
+                g.text(&c, Font::Small, rect(bx + 6.0, br.top + 22.0, bw - 12.0, 18.0), T2, Align::Center);
+            }
+        }
+    }
+
+    fn draw_picture_bar(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect, bottom: f32) {
+        let hv = self.ui.hover;
+        let zoom = if self.mode == Mode::Player { String::from("—") } else { format!("{:.0} %", self.zoom_percent()) };
+        let items: Vec<(Option<char>, Hit, bool)> = vec![
+            (Some('\u{E71F}'), Hit::ZoomOut, false),
+            (None, Hit::ZoomLabel, false),
+            (Some('\u{E8A3}'), Hit::ZoomIn, false),
+            (Some('|'), Hit::None, false),
+            (Some('\u{E9A6}'), Hit::Fit, self.fit),
+            (Some('1'), Hit::Actual, (self.t_scale * self.dpi_scale() - 1.0).abs() < 1e-3 && !self.fit),
+            (Some('|'), Hit::None, false),
+            (Some('\u{E7AD}'), Hit::Rotate, false),
+            (Some('\u{E8AB}'), Hit::Flip, self.flip),
+            (Some('|'), Hit::None, false),
+            (Some('\u{E786}'), Hit::StripToggle, self.s.filmstrip),
+            (Some('\u{E74D}'), Hit::Delete, false),
+        ];
+        let width: f32 = items
+            .iter()
+            .map(|(g, h, _)| match (g, h) {
+                (Some('|'), _) => 9.0,
+                (None, _) => 58.0,
+                _ => 32.0,
+            })
+            .sum::<f32>()
+            + 12.0;
+        let x0 = area.left + (gfx::rw(&area) - width) / 2.0;
+        let y0 = bottom - 16.0 - 42.0;
+        let r = rect(x0, y0, width, 42.0);
+        g.shadow(r, 12.0, 0.8);
+        g.fill_round(r, 12.0, GLASS);
+        g.stroke_round(r, 12.0, STROKE, 1.0);
+        reg.push((r, Hit::Swallow));
+        let mut x = x0 + 6.0;
+        let still_mpv = self.mode == Mode::Player;
+        for (glyph, hit, on) in items {
+            match glyph {
+                Some('|') => {
+                    g.fill(rect(x + 4.0, y0 + 12.0, 1.0, 18.0), STROKE);
+                    x += 9.0;
+                }
+                None => {
+                    let lr = rect(x, y0 + 5.0, 58.0, 32.0);
+                    if hv == hit {
+                        g.fill_round(lr, 7.0, HOVER);
+                    }
+                    g.text(&zoom, Font::SmallSemi, lr, T1, Align::Center);
+                    reg.push((lr, hit));
+                    x += 58.0;
+                }
+                Some('1') => {
+                    let br = rect(x, y0 + 5.0, 32.0, 32.0);
+                    if hv == hit {
+                        g.fill_round(br, 7.0, HOVER);
+                    }
+                    if on {
+                        g.fill_round(br, 7.0, hexa(0xFFFFFF, 0.13));
+                    }
+                    g.text("1:1", Font::SmallSemi, br, if still_mpv { T3 } else { T1 }, Align::Center);
+                    if !still_mpv {
+                        reg.push((br, hit));
+                    }
+                    x += 32.0;
+                }
+                Some(c) => {
+                    let enabled = !(still_mpv && matches!(hit, Hit::ZoomIn | Hit::ZoomOut | Hit::Fit | Hit::Flip));
+                    icon_button(g, reg, rect(x, y0 + 5.0, 32.0, 32.0), c, hit, hv, on, enabled);
+                    x += 32.0;
+                }
+            }
+        }
+    }
+
+    fn draw_strip(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect, h: f32) {
+        let top = h - STRIP_H;
+        g.fill_vgrad(rect(area.left, top - 20.0, gfx::rw(&area), STRIP_H + 20.0), hexa(0, 0.0), hexa(0, 0.78));
+        let (tw, th, gap) = (64.0f32, 44.0f32, 6.0f32);
+        let (cw, ch) = (76.0f32, 52.0f32);
+        let n = self.list.len();
+        let fit_count = (((gfx::rw(&area) - 40.0 - cw) / (tw + gap)) as usize).max(0);
+        let side = (fit_count / 2).min(n.saturating_sub(1));
+        let (before, after) = if self.s.wrap_around && n > 2 * side + 1 {
+            (side, side)
+        } else {
+            let b = side.min(self.idx);
+            let a = side.min(n - 1 - self.idx);
+            (b, a)
+        };
+        let cy = top + STRIP_H / 2.0 + 4.0;
+        let cx = (area.left + area.right) / 2.0;
+        let size_px = (96.0 * g.scale) as u32;
+        let mut slots: Vec<(usize, Rect, bool)> = Vec::new();
+        for k in 0..=(before + after) {
+            let d = k as i64 - before as i64;
+            let i = (self.idx as i64 + d).rem_euclid(n as i64) as usize;
+            let cur = d == 0;
+            let x = if cur {
+                cx - cw / 2.0
+            } else if d < 0 {
+                cx - cw / 2.0 - gap + d as f32 * (tw + gap) + 0.0
+            } else {
+                cx + cw / 2.0 + gap + (d - 1) as f32 * (tw + gap)
+            };
+            let r = if cur { rect(x, cy - ch / 2.0, cw, ch) } else { rect(x, cy - th / 2.0, tw, th) };
+            slots.push((i, r, cur));
+        }
+        for (i, r, cur) in slots {
+            let e = self.list[i].clone();
+            let hov = self.ui.hover == Hit::Strip(i);
+            let alpha = if cur || hov { 1.0 } else { 0.62 };
+            g.fill_round(r, 5.0, hexa(0x262A34, alpha));
+            if let Some((b, bw, bh)) = self.thumb(&e.path, size_px) {
+                g.push_round(r, 5.0);
+                g.draw_bitmap_src(&b, r, cover_src(bw, bh, &r), alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                g.pop_layer();
+            } else {
+                let glyph = match e.kind {
+                    Kind::Video => '\u{E714}',
+                    Kind::Audio => '\u{E8D6}',
+                    _ => '\u{E91B}',
+                };
+                g.icon(glyph, Font::IconSmall, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, T3);
+            }
+            if e.kind == Kind::Video {
+                g.circle(r.left + 11.0, r.bottom - 11.0, 7.5, hexa(0, 0.6));
+                g.icon('\u{E768}', Font::IconSmall, r.left + 11.5, r.bottom - 11.0, hexa(0xFFFFFF, 0.95));
+            }
+            if cur {
+                g.stroke_round(gfx::inset(&r, -2.5), 7.0, hex(0xFFFFFF), 2.0);
+            }
+            reg.push((r, Hit::Strip(i)));
+        }
+    }
+
+    // ============================================================ info panel
+
+    fn draw_info(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32) {
+        let pw = INFO_W.min(w * 0.5);
+        let r = rect(w - pw, 0.0, pw, h);
+        g.fill(r, hex(0x101217));
+        g.fill(rect(r.left, 0.0, 1.0, h), STROKE);
+        reg.push((rect(r.left, TOP_H, pw, h - TOP_H), Hit::Swallow));
+        let x = r.left + 18.0;
+        let cw = pw - 36.0;
+        let mut y = TOP_H + 12.0;
+        let Some(c) = self.cur.clone() else { return };
+        g.text(&c.name, Font::UiSemi, rect(x, y, cw, 20.0), T1, Align::Left);
+        y += 20.0;
+        let folder = c.path.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if c.url.is_none() {
+            g.text(&folder, Font::Small, rect(x, y, cw, 18.0), T2, Align::Left);
+            y += 20.0;
+        }
+        let mut sections: Vec<(&str, Vec<(String, String)>)> = Vec::new();
+        let mut hist = None;
+        let date = if c.mtime > 0 { crate::decode::fmt_filetime(c.mtime) } else { String::new() };
+        match self.mode {
+            Mode::Picture => {
+                if let Some(p) = self.cur_pic() {
+                    let mut rows = vec![];
+                    if p.full_w > 0 {
+                        let mp = p.full_w as f64 * p.full_h as f64 / 1e6;
+                        rows.push((tx("Größe", "Size").to_string(), format!("{} × {} ({} MP)", p.full_w, p.full_h, util::dec(mp, 1))));
+                    }
+                    let fmt = p.meta.as_ref().map(|m| m.format.clone()).unwrap_or_default();
+                    rows.push((tx("Datei", "File").to_string(), [util::fmt_bytes(c.size), fmt].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · ")));
+                    if let Some(m) = &p.meta {
+                        let mut col = Vec::new();
+                        if m.bits > 0 {
+                            col.push(format!("{} bit", m.bits));
+                        }
+                        col.push(if m.profile.is_empty() { "sRGB".to_string() } else { m.profile.clone() });
+                        if !p.opaque {
+                            col.push(tx("Transparenz", "transparency").to_string());
+                        }
+                        rows.push((tx("Farbe", "Colour").to_string(), col.join(" · ")));
+                    }
+                    if !date.is_empty() {
+                        rows.push((tx("Geändert", "Modified").to_string(), date.clone()));
+                    }
+                    rows.push((tx("Geladen in", "Loaded in").to_string(), format!("{} ms", util::dec(p.ms as f64, 0))));
+                    sections.push((tx("BILD", "PICTURE"), rows));
+                    if let Some(m) = &p.meta {
+                        let mut cap = vec![];
+                        for (k, v) in [
+                            (tx("Kamera", "Camera"), &m.camera),
+                            (tx("Objektiv", "Lens"), &m.lens),
+                            (tx("Belichtung", "Exposure"), &m.exposure),
+                        ] {
+                            if !v.is_empty() {
+                                cap.push((k.to_string(), v.clone()));
+                            }
+                        }
+                        let fi: Vec<String> = [m.focal.clone(), m.iso.clone()].into_iter().filter(|s| !s.is_empty()).collect();
+                        if !fi.is_empty() {
+                            cap.push((tx("Brennweite", "Focal").to_string(), fi.join(" · ")));
+                        }
+                        if !m.taken.is_empty() {
+                            cap.push((tx("Aufgenommen", "Taken").to_string(), m.taken.clone()));
+                        }
+                        if !cap.is_empty() {
+                            sections.push((tx("AUFNAHME", "CAPTURE"), cap));
+                        }
+                    }
+                    hist = p.hist.clone();
+                }
+            }
+            Mode::Svg => {
+                if let Some(s) = &self.svg {
+                    sections.push((
+                        tx("BILD", "PICTURE"),
+                        vec![
+                            (tx("Größe", "Size").into(), format!("{:.0} × {:.0}", s.w, s.h)),
+                            (tx("Datei", "File").into(), format!("{} · SVG", util::fmt_bytes(c.size))),
+                            (tx("Geändert", "Modified").into(), date.clone()),
+                        ],
+                    ));
+                }
+            }
+            Mode::Player => {
+                let p = &self.play;
+                if let Some(t) = p.tracks.iter().find(|t| t.kind == "video" && t.selected && !t.albumart) {
+                    let mut rows = vec![(tx("Auflösung", "Resolution").to_string(), format!("{} × {}", p.dw, p.dh))];
+                    rows.push(("Codec".into(), t.codec.clone()));
+                    if p.fps > 0.0 {
+                        rows.push((tx("Bildrate", "Frame rate").into(), format!("{} fps", util::dec(p.fps, if p.fps.fract().abs() < 0.01 { 0 } else { 3 }))));
+                    }
+                    if !p.gamma.is_empty() {
+                        let hdr = match p.gamma.as_str() {
+                            "pq" => "HDR10 (PQ)",
+                            "hlg" => "HLG",
+                            _ => "SDR",
+                        };
+                        rows.push(("HDR".into(), hdr.into()));
+                    }
+                    let dec = if p.hwdec.is_empty() || p.hwdec == "no" { tx("Prozessor (Software)", "Processor (software)").to_string() } else { format!("{} ({})", tx("Grafikkarte", "Graphics card"), p.hwdec) };
+                    rows.push((tx("Dekodierung", "Decoding").into(), dec));
+                    if p.vbitrate > 0.0 {
+                        rows.push(("Bitrate".into(), format!("{} Mbit/s", util::dec(p.vbitrate / 1e6, 1))));
+                    }
+                    sections.push(("VIDEO", rows));
+                }
+                if let Some(t) = p.tracks.iter().find(|t| t.kind == "audio" && t.selected) {
+                    let mut rows = vec![("Codec".to_string(), t.codec.clone())];
+                    if t.channels > 0 {
+                        rows.push((tx("Kanäle", "Channels").into(), channels(t.channels)));
+                    }
+                    if t.samplerate > 0 {
+                        rows.push((tx("Abtastrate", "Sample rate").into(), format!("{} kHz", util::dec(t.samplerate as f64 / 1000.0, 1))));
+                    }
+                    if p.abitrate > 0.0 {
+                        rows.push(("Bitrate".into(), format!("{:.0} kbit/s", p.abitrate / 1000.0)));
+                    }
+                    if !t.lang.is_empty() {
+                        rows.push((tx("Sprache", "Language").into(), lang_name(&t.lang)));
+                    }
+                    sections.push(("AUDIO", rows));
+                }
+                let mut rows = vec![];
+                if p.duration > 0.0 {
+                    rows.push((tx("Dauer", "Duration").to_string(), util::fmt_time(p.duration)));
+                }
+                if c.size > 0 {
+                    rows.push((tx("Größe", "Size").into(), util::fmt_bytes(c.size)));
+                }
+                if !p.fmt.is_empty() {
+                    rows.push(("Container".into(), p.fmt.to_ascii_uppercase()));
+                }
+                if !p.chapters.is_empty() {
+                    rows.push((tx("Kapitel", "Chapters").into(), p.chapters.len().to_string()));
+                }
+                let subs = p.tracks.iter().filter(|t| t.kind == "sub").count();
+                if subs > 0 {
+                    rows.push((tx("Untertitel", "Subtitles").into(), subs.to_string()));
+                }
+                if !date.is_empty() {
+                    rows.push((tx("Geändert", "Modified").into(), date.clone()));
+                }
+                sections.push((tx("DATEI", "FILE"), rows));
+            }
+            _ => {}
+        }
+        for (head, rows) in sections {
+            y += 14.0;
+            g.text(head, Font::Caps, rect(x, y, cw, 16.0), T3, Align::Left);
+            y += 20.0;
+            for (k, v) in rows {
+                if v.is_empty() {
+                    continue;
+                }
+                g.text(&k, Font::Small, rect(x, y, 96.0, 20.0), T2, Align::Left);
+                g.text(&v, Font::Small, rect(x + 98.0, y, cw - 98.0, 20.0), T1, Align::Left);
+                y += 21.0;
+            }
+        }
+        if let Some(hs) = hist {
+            y += 14.0;
+            g.text(tx("HISTOGRAMM", "HISTOGRAM"), Font::Caps, rect(x, y, cw, 16.0), T3, Align::Left);
+            y += 22.0;
+            let hh = 64.0f32;
+            let box_r = rect(x, y, cw, hh);
+            g.fill_round(gfx::inset(&box_r, -4.0), 6.0, hexa(0xFFFFFF, 0.03));
+            let colors = [hexa(0xFF6B6B, 0.55), hexa(0x6BE38A, 0.5), hexa(0x6B9BFF, 0.55)];
+            let max = hs.iter().skip(1).flat_map(|c| c.iter()).copied().max().unwrap_or(1).max(1) as f32;
+            let bw = cw / 64.0;
+            for (ci, col) in colors.iter().enumerate() {
+                for (i, v) in hs[ci + 1].iter().enumerate() {
+                    let vh = (*v as f32 / max).sqrt() * hh;
+                    g.fill(rect(x + i as f32 * bw, y + hh - vh, bw + 0.3, vh), *col);
+                }
+            }
+            for (i, v) in hs[0].iter().enumerate() {
+                let vh = (*v as f32 / max).sqrt() * hh;
+                g.fill(rect(x + i as f32 * bw, y + hh - vh, bw + 0.3, 1.5), hexa(0xFFFFFF, 0.7));
+            }
+        }
+    }
+
+    // ============================================================ start page
+
+    fn draw_start(&mut self, g: &mut Gfx, reg: &mut Reg) {
+        let (w, h) = g.size();
+        let hv = self.ui.hover;
+        let recent: Vec<(usize, PathBuf, String, String)> = self
+            .recent
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| crate::media::is_url(&r.path) || std::path::Path::new(&r.path).exists())
+            .take(8)
+            .map(|(i, r)| {
+                let p = PathBuf::from(&r.path);
+                let name = if crate::media::is_url(&r.path) { r.path.clone() } else { util::file_name(&p) };
+                let sub = if r.pos > 1.0 {
+                    format!("{} {}", tx("bei", "at"), util::fmt_time(r.pos))
+                } else {
+                    p.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+                };
+                (i, p, name, sub)
+            })
+            .collect();
+        let cw = (w * 0.62).clamp(420.0, 760.0).min(w - 32.0);
+        let rows = recent.len().div_ceil(4) as f32;
+        let ch = 232.0 + if recent.is_empty() { 0.0 } else { 26.0 + rows * 100.0 };
+        let x = (w - cw) / 2.0;
+        let y = ((h - ch) / 2.0).max(TOP_H + 8.0);
+        let card = rect(x, y, cw, ch);
+        let dragging = false;
+        g.stroke_round(card, 16.0, hexa(0xFFFFFF, if dragging { 0.3 } else { 0.13 }), 1.5);
+        // logo tile
+        let lr = rect(w / 2.0 - 27.0, y + 28.0, 54.0, 54.0);
+        g.fill_round(lr, 13.0, ACCENT);
+        g.fill_round(rect(lr.left, lr.top + 27.0, 54.0, 27.0), 13.0, hex(0x5B4FD6).with_a(0.55));
+        g.icon('\u{E890}', Font::IconBig, w / 2.0, y + 55.0, hex(0xFFFFFF));
+        g.text(tx("Datei hierher ziehen", "Drop a file here"), Font::Title, rect(x, y + 94.0, cw, 26.0), T1, Align::Center);
+        g.text(
+            tx("Bilder, Videos, Musik, auch Ordner und Links", "Pictures, videos, music, also folders and links"),
+            Font::Ui,
+            rect(x, y + 120.0, cw, 20.0),
+            T2,
+            Align::Center,
+        );
+        // buttons
+        let b1t = tx("Öffnen …", "Open …");
+        let b2t = tx("Link einfügen", "Paste link");
+        let b1w = g.measure(b1t, Font::UiSemi) + 50.0;
+        let b2w = g.measure(b2t, Font::Ui) + 92.0;
+        let bx = (w - b1w - 8.0 - b2w) / 2.0;
+        let by = y + 156.0;
+        let r1 = rect(bx, by, b1w, 34.0);
+        g.fill_round(r1, 8.0, if hv == Hit::Open { hex(0xFFFFFF) } else { LIGHT });
+        g.icon('\u{E8E5}', Font::Icon, r1.left + 18.0, by + 17.0, DARK_TEXT);
+        g.text(b1t, Font::UiSemi, rect(r1.left + 32.0, by, b1w - 36.0, 34.0), DARK_TEXT, Align::Left);
+        reg.push((r1, Hit::Open));
+        let r2 = rect(r1.right + 8.0, by, b2w, 34.0);
+        g.fill_round(r2, 8.0, if hv == Hit::Paste { hexa(0xFFFFFF, 0.12) } else { hexa(0xFFFFFF, 0.07) });
+        g.stroke_round(r2, 8.0, STROKE, 1.0);
+        g.text(b2t, Font::Ui, rect(r2.left + 14.0, by, b2w, 34.0), T1, Align::Left);
+        let kx = r2.left + 14.0 + g.measure(b2t, Font::Ui) + 8.0;
+        for (i, k) in [tx("Strg", "Ctrl"), "V"].iter().enumerate() {
+            let kw = g.measure(k, Font::Caps) + 10.0;
+            let kr = rect(kx + i as f32 * 0.0 + if i == 1 { g.measure(tx("Strg", "Ctrl"), Font::Caps) + 14.0 } else { 0.0 }, by + 8.0, kw, 18.0);
+            g.fill_round(kr, 4.0, hexa(0xFFFFFF, 0.08));
+            g.text(k, Font::Caps, kr, T1, Align::Center);
+        }
+        reg.push((r2, Hit::Paste));
+        // recent
+        if !recent.is_empty() {
+            let gy = by + 58.0;
+            g.text(tx("ZULETZT GEÖFFNET", "RECENTLY OPENED"), Font::Caps, rect(x + 24.0, gy, cw - 48.0, 16.0), T3, Align::Left);
+            let gx = x + 24.0;
+            let gw = cw - 48.0;
+            let tw = (gw - 3.0 * 10.0) / 4.0;
+            let size_px = (160.0 * g.scale) as u32;
+            for (k, (i, p, name, sub)) in recent.iter().enumerate() {
+                let col = (k % 4) as f32;
+                let row = (k / 4) as f32;
+                let r = rect(gx + col * (tw + 10.0), gy + 24.0 + row * 100.0, tw, 90.0);
+                let hov = hv == Hit::Recent(*i);
+                g.fill_round(r, 9.0, hexa(0xFFFFFF, if hov { 0.08 } else { 0.04 }));
+                g.stroke_round(r, 9.0, STROKE, 1.0);
+                let ir = rect(r.left, r.top, tw, 54.0);
+                g.push_round(r, 9.0);
+                match self.thumb(p, size_px) {
+                    Some((b, bw, bh)) => g.draw_bitmap_src(&b, ir, cover_src(bw, bh, &ir), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC),
+                    None => {
+                        g.fill(ir, hex(0x20232B));
+                        let glyph = match crate::media::kind_of(p) {
+                            Kind::Video => '\u{E714}',
+                            Kind::Audio => '\u{E8D6}',
+                            _ => '\u{E91B}',
+                        };
+                        g.icon(glyph, Font::Icon, (ir.left + ir.right) / 2.0, (ir.top + ir.bottom) / 2.0, T3);
+                    }
+                }
+                g.pop_layer();
+                g.text(name, Font::Small, rect(r.left + 8.0, r.top + 56.0, tw - 14.0, 17.0), T1, Align::Left);
+                g.text(sub, Font::Small, rect(r.left + 8.0, r.top + 71.0, tw - 14.0, 16.0), T3, Align::Left);
+                reg.push((r, Hit::Recent(*i)));
+            }
+        }
+        // keys and player state at the bottom
+        let hint = tx("Strg+O öffnen  ·  F11 Vollbild  ·  I Info  ·  T Filmstreifen  ·  Rechtsklick für mehr", "Ctrl+O open  ·  F11 full screen  ·  I info  ·  T film strip  ·  right-click for more");
+        g.text(hint, Font::Small, rect(0.0, h - 34.0, w, 20.0), T3, Align::Center);
+        if let MpvState::Failed(m) = &self.mpv_state {
+            g.text(m, Font::Small, rect(16.0, h - 56.0, w - 32.0, 20.0), hex(0xFFB86B), Align::Center);
+        }
+    }
+
+    // ============================================================ messages and overlays
+
+    fn draw_osd(&mut self, g: &mut Gfx) {
+        let Some((text, icon, _)) = self.ui.osd.clone() else { return };
+        let area = self.view_area();
+        g.alpha = self.ui.osd_fade;
+        let tw = g.measure(&text, Font::UiSemi);
+        let w = tw + 46.0;
+        let x = (area.left + area.right - w) / 2.0;
+        let r = rect(x, 54.0, w, 34.0);
+        g.fill_round(r, 17.0, GLASS2);
+        g.stroke_round(r, 17.0, STROKE, 1.0);
+        g.icon(icon, Font::Icon, x + 20.0, 71.0, T1);
+        g.text(&text, Font::UiSemi, rect(x + 34.0, 54.0, tw + 4.0, 34.0), T1, Align::Left);
+        g.alpha = 1.0;
+    }
+
+    pub fn menu_layout(m: &Menu, w: f32, h: f32) -> (Rect, Vec<Rect>) {
+        let mw = 268.0;
+        let ih = 32.0;
+        let head = if m.title.is_some() { 30.0 } else { 0.0 };
+        let mh = 8.0 + head + m.items.len() as f32 * ih + m.seps.len() as f32 * 9.0 + 8.0;
+        let x = m.x.min(w - mw - 6.0).max(6.0);
+        let y = if m.y + mh > h - 6.0 { (m.y - mh).max(6.0) } else { m.y };
+        let r = rect(x, y, mw, mh);
+        let mut items = Vec::new();
+        let mut cy = y + 8.0 + head;
+        for i in 0..m.items.len() {
+            if m.seps.contains(&i) {
+                cy += 9.0;
+            }
+            items.push(rect(x + 5.0, cy, mw - 10.0, ih));
+            cy += ih;
+        }
+        (r, items)
+    }
+
+    fn draw_menu(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32) {
+        let Some(m) = &self.ui.menu else { return };
+        reg.push((rect(0.0, 0.0, w, h), Hit::Swallow));
+        let (r, items) = Self::menu_layout(m, w, h);
+        g.shadow(r, 10.0, 1.2);
+        g.fill_round(r, 10.0, hex(0x1E2129));
+        g.stroke_round(r, 10.0, STROKE, 1.0);
+        reg.push((r, Hit::Swallow));
+        if let Some(t) = &m.title {
+            g.text(t, Font::Caps, rect(r.left + 16.0, r.top + 8.0, gfx::rw(&r) - 32.0, 24.0), T3, Align::Left);
+        }
+        for (i, (it, ir)) in m.items.iter().zip(items.iter()).enumerate() {
+            if m.seps.contains(&i) {
+                g.fill(rect(r.left + 12.0, ir.top - 5.0, gfx::rw(&r) - 24.0, 1.0), STROKE);
+            }
+            let hov = self.ui.hover == Hit::MenuItem(i) && it.enabled;
+            if hov {
+                g.fill_round(*ir, 6.0, HOVER);
+            }
+            let c = if it.enabled { T1 } else { T3 };
+            let cy = (ir.top + ir.bottom) / 2.0;
+            let glyph = if it.checked == Some(true) { '\u{E73E}' } else { it.icon };
+            if glyph != ' ' {
+                g.icon(glyph, Font::Icon, ir.left + 18.0, cy, if it.checked == Some(true) { ACCENT } else if it.enabled { T2 } else { T3 });
+            }
+            g.text(&it.label, Font::Ui, rect(ir.left + 40.0, ir.top, gfx::rw(ir) - 120.0, gfx::rh(ir)), c, Align::Left);
+            if !it.key.is_empty() {
+                g.text(it.key, Font::Small, rect(ir.right - 112.0, ir.top, 102.0, gfx::rh(ir)), T3, Align::Right);
+            }
+            if it.enabled {
+                reg.push((*ir, Hit::MenuItem(i)));
+            }
+        }
+    }
+
+    fn settings_frame(w: f32, h: f32) -> Rect {
+        let cw = (w - 48.0).min(640.0);
+        let ch = (h - 72.0).min(820.0);
+        rect((w - cw) / 2.0, (h - ch) / 2.0 + 8.0, cw, ch)
+    }
+
+    fn draw_settings(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32) {
+        g.fill(rect(0.0, 0.0, w, h), hexa(0, 0.5));
+        reg.push((rect(0.0, 0.0, w, h), Hit::SettingsClose));
+        let fr = Self::settings_frame(w, h);
+        g.shadow(fr, 14.0, 1.5);
+        g.fill_round(fr, 14.0, hex(0x15171D));
+        g.stroke_round(fr, 14.0, STROKE, 1.0);
+        reg.push((fr, Hit::SettingsPanel));
+        g.icon('\u{E713}', Font::IconBig, fr.left + 34.0, fr.top + 34.0, ACCENT);
+        g.text(tx("Einstellungen", "Settings"), Font::Title, rect(fr.left + 56.0, fr.top + 20.0, 300.0, 28.0), T1, Align::Left);
+        let close = rect(fr.right - 48.0, fr.top + 14.0, 34.0, 34.0);
+        icon_button(g, reg, close, '\u{E711}', Hit::SettingsClose, self.ui.hover, false, true);
+        let body = rect(fr.left + 1.0, fr.top + 64.0, gfx::rw(&fr) - 2.0, gfx::rh(&fr) - 66.0);
+        g.push_clip(body);
+        let x = body.left + 24.0;
+        let cw = gfx::rw(&body) - 48.0;
+        let mut y = body.top + 4.0 - self.ui.settings_scroll;
+        let rows = rows();
+        let mut group = "";
+        let mut box_start = 0.0;
+        let s = self.s.clone();
+        let mut i = 0;
+        while i < rows.len() {
+            let row = &rows[i];
+            let gname = pick(row.group);
+            if gname != group {
+                group = gname;
+                y += if i == 0 { 4.0 } else { 18.0 };
+                g.text(gname, Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);
+                y += 28.0;
+                box_start = y;
+                // the group box: count its rows first
+                let n = rows[i..].iter().take_while(|r| pick(r.group) == gname).count();
+                let bh = n as f32 * 60.0;
+                g.fill_round(rect(x, y, cw, bh), 8.0, hex(0x1C1F27));
+                g.stroke_round(rect(x, y, cw, bh), 8.0, STROKE, 1.0);
+            }
+            let rr = rect(x, y, cw, 60.0);
+            if y > box_start + 1.0 {
+                g.fill(rect(x + 1.0, y, cw - 2.0, 1.0), hexa(0xFFFFFF, 0.06));
+            }
+            let visible = rr.bottom > body.top && rr.top < body.bottom;
+            g.text(pick(row.label), Font::Ui, rect(x + 18.0, y + 10.0, cw * 0.62, 20.0), T1, Align::Left);
+            g.text(pick(row.desc), Font::Small, rect(x + 18.0, y + 30.0, cw * 0.62, 18.0), T2, Align::Left);
+            match &row.kind {
+                SKind::Toggle(get, _) => {
+                    toggle(g, rr.right - 58.0, y + 30.0, get(&s), true);
+                    if visible {
+                        reg.push((rr, Hit::Setting(i * 16)));
+                    }
+                }
+                SKind::Choice(opts, get, _) => {
+                    let cur = get(&s);
+                    let widths: Vec<f32> = opts.iter().map(|o| g.measure(pick(*o), Font::Small) + 18.0).collect();
+                    let total: f32 = widths.iter().sum::<f32>() + 4.0;
+                    let mut cx = rr.right - 18.0 - total;
+                    let seg = rect(cx, y + 16.0, total, 28.0);
+                    g.fill_round(seg, 7.0, hexa(0xFFFFFF, 0.05));
+                    g.stroke_round(seg, 7.0, STROKE, 1.0);
+                    cx += 2.0;
+                    for (k, o) in opts.iter().enumerate() {
+                        let cr = rect(cx, y + 18.0, widths[k], 24.0);
+                        let on = k == cur;
+                        let hov = self.ui.hover == Hit::Setting(i * 16 + k);
+                        if on {
+                            g.fill_round(cr, 5.5, hex(0x2A3142));
+                        } else if hov {
+                            g.fill_round(cr, 5.5, HOVER);
+                        }
+                        g.text(pick(*o), if on { Font::SmallSemi } else { Font::Small }, cr, if on { T1 } else { T2 }, Align::Center);
+                        if visible {
+                            reg.push((cr, Hit::Setting(i * 16 + k)));
+                        }
+                        cx += widths[k];
+                    }
+                }
+                SKind::Button(de, en) => {
+                    let t = tx(de, en);
+                    let bw = g.measure(t, Font::Ui) + 28.0;
+                    let br = rect(rr.right - 18.0 - bw, y + 15.0, bw, 30.0);
+                    let hov = self.ui.hover == Hit::Setting(i * 16);
+                    g.fill_round(br, 7.0, hexa(0xFFFFFF, if hov { 0.12 } else { 0.07 }));
+                    g.stroke_round(br, 7.0, STROKE, 1.0);
+                    g.text(t, Font::Ui, br, T1, Align::Center);
+                    if visible {
+                        reg.push((br, Hit::Setting(i * 16)));
+                    }
+                }
+            }
+            y += 60.0;
+            i += 1;
+        }
+        // about
+        y += 22.0;
+        g.text(tx("Über", "About"), Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);
+        y += 28.0;
+        let player = match &self.mpv_state {
+            MpvState::Ready => tx("libmpv geladen", "libmpv loaded").to_string(),
+            MpvState::Loading => tx("libmpv lädt …", "libmpv loading …").to_string(),
+            MpvState::Off if mpv::available() => tx("libmpv bereit (lädt beim ersten Video)", "libmpv ready (loads with the first video)").to_string(),
+            MpvState::Off => tx("libmpv-2.dll fehlt", "libmpv-2.dll is missing").to_string(),
+            MpvState::Failed(m) => m.clone(),
+        };
+        let lines = [
+            format!("Gimbo Viewer {}", env!("CARGO_PKG_VERSION")),
+            format!("{} · GPL-3.0", player),
+            tx("Wiedergabe mit mpv/ffmpeg, Bilder mit Windows Imaging (WIC)", "Playback by mpv/ffmpeg, pictures by Windows Imaging (WIC)").to_string(),
+            "github.com/Hiarni/Gimbo-Viewer".to_string(),
+        ];
+        for (k, l) in lines.iter().enumerate() {
+            g.text(l, if k == 0 { Font::UiSemi } else { Font::Small }, rect(x, y, cw, 20.0), if k == 0 { T1 } else { T2 }, Align::Left);
+            y += 21.0;
+        }
+        y += 16.0;
+        let content_h = y + self.ui.settings_scroll - body.top;
+        self.ui.settings_max_scroll = (content_h - gfx::rh(&body)).max(0.0);
+        g.pop_clip();
+    }
+
+    fn draw_confirm(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32) {
+        let Some(p) = self.ui.confirm.clone() else { return };
+        g.fill(rect(0.0, 0.0, w, h), hexa(0, 0.5));
+        reg.push((rect(0.0, 0.0, w, h), Hit::ConfirmNo));
+        let cw = 460.0f32.min(w - 32.0);
+        let r = rect((w - cw) / 2.0, (h - 214.0) / 2.0, cw, 214.0);
+        g.shadow(r, 14.0, 1.5);
+        g.fill_round(r, 14.0, hex(0x1A1D24));
+        // tinted head, fading into the card
+        g.push_round(r, 14.0);
+        g.fill_vgrad(rect(r.left, r.top, cw, 92.0), RED.with_a(0.24), RED.with_a(0.0));
+        g.pop_layer();
+        g.stroke_round(r, 14.0, STROKE, 1.0);
+        reg.push((r, Hit::Swallow));
+        let tile = rect(r.left + 22.0, r.top + 22.0, 48.0, 48.0);
+        g.fill_round(tile, 12.0, RED.with_a(0.9));
+        g.icon('\u{E74D}', Font::IconBig, tile.left + 24.0, tile.top + 24.0, hex(0xFFFFFF));
+        g.text(tx("In den Papierkorb verschieben?", "Move to the recycle bin?"), Font::Title, rect(r.left + 86.0, r.top + 22.0, cw - 104.0, 26.0), T1, Align::Left);
+        g.text(&util::file_name(&p), Font::Ui, rect(r.left + 86.0, r.top + 48.0, cw - 104.0, 22.0), T2, Align::Left);
+        g.text_wrap(
+            tx("Die Datei lässt sich aus dem Papierkorb wiederherstellen.", "The file can be restored from the recycle bin."),
+            Font::Ui,
+            rect(r.left + 24.0, r.top + 104.0, cw - 48.0, 40.0),
+            T2,
+        );
+        let yes = tx("In den Papierkorb", "Move to recycle bin");
+        let no = tx("Abbrechen", "Cancel");
+        let yw = g.measure(yes, Font::UiSemi) + 30.0;
+        let nw = g.measure(no, Font::Ui) + 30.0;
+        let by = r.bottom - 54.0;
+        let yr = rect(r.right - 22.0 - yw, by, yw, 34.0);
+        let nr = rect(yr.left - 8.0 - nw, by, nw, 34.0);
+        g.fill_round(yr, 8.0, if self.ui.hover == Hit::ConfirmYes { hex(0xF0565B) } else { RED });
+        g.text(yes, Font::UiSemi, yr, hex(0xFFFFFF), Align::Center);
+        g.fill_round(nr, 8.0, hexa(0xFFFFFF, if self.ui.hover == Hit::ConfirmNo { 0.12 } else { 0.07 }));
+        g.stroke_round(nr, 8.0, STROKE, 1.0);
+        g.text(no, Font::Ui, nr, T1, Align::Center);
+        reg.push((yr, Hit::ConfirmYes));
+        reg.push((nr, Hit::ConfirmNo));
+    }
+
+    // ============================================================ mouse
+
+    pub fn hit_at(&self, x: f32, y: f32) -> Hit {
+        self.ui.regions.iter().rev().find(|(r, _)| gfx::contains(r, x, y)).map(|(_, h)| *h).unwrap_or(Hit::None)
+    }
+
+    pub fn on_mouse_move(&mut self, x: f32, y: f32) {
+        let moved = (x - self.ui.mx).abs() > 0.5 || (y - self.ui.my).abs() > 0.5;
+        self.ui.mx = x;
+        self.ui.my = y;
+        if !self.ui.tracking {
+            self.ui.tracking = true;
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut t);
+            }
+        }
+        self.ui.inside = true;
+        if moved {
+            let was_hidden = self.ui.fade < 0.99;
+            self.ui.last_move = util::now();
+            if was_hidden {
+                self.arm_timer();
+                self.redraw();
+            } else {
+                self.arm_timer();
+            }
+        }
+        match self.ui.drag {
+            Drag::Seek => {
+                let r = self.ui.seek_rect;
+                let f = ((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64;
+                let t = f * self.play.duration;
+                if (t - self.play.time).abs() > 0.05 {
+                    self.seek_abs(t, false);
+                }
+            }
+            Drag::Volume => {
+                let r = self.ui.vol_rect;
+                let f = ((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64;
+                self.set_volume(f * 100.0);
+            }
+            Drag::Pan { x: px, y: py, moved: m } => {
+                let (dx, dy) = (x - px, y - py);
+                if m || dx.abs() + dy.abs() > 3.0 {
+                    let pannable = self.content_size().is_some() && !self.fit;
+                    if pannable {
+                        self.pan_by(dx, dy);
+                        self.ui.drag = Drag::Pan { x, y, moved: true };
+                    } else if !m && !self.fullscreen && !unsafe { IsZoomed(self.hwnd).as_bool() } {
+                        // nothing to pan: dragging the picture moves the window
+                        self.ui.drag = Drag::None;
+                        win::start_window_drag(self.hwnd);
+                        return;
+                    }
+                }
+            }
+            Drag::Scroll { y: sy, start } => {
+                self.ui.settings_scroll = (start - (y - sy)).clamp(0.0, self.ui.settings_max_scroll);
+                self.redraw();
+            }
+            _ => {}
+        }
+        let h = self.hit_at(x, y);
+        if h != self.ui.hover {
+            self.ui.hover = h;
+            self.redraw();
+        } else if h == Hit::Seek {
+            self.redraw();
+        }
+        self.update_cursor();
+    }
+
+    pub fn on_mouse_leave(&mut self) {
+        self.ui.tracking = false;
+        self.ui.inside = false;
+        if self.ui.hover != Hit::None {
+            self.ui.hover = Hit::None;
+        }
+        self.arm_timer();
+        self.redraw();
+    }
+
+    pub fn on_lbutton_down(&mut self, x: f32, y: f32) {
+        self.on_mouse_move(x, y);
+        let h = self.hit_at(x, y);
+        self.ui.pressed = h;
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        match h {
+            Hit::Seek if self.play.duration > 0.0 => {
+                self.ui.drag = Drag::Seek;
+                let r = self.ui.seek_rect;
+                let f = ((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64;
+                self.seek_abs(f * self.play.duration, false);
+            }
+            Hit::Volume => {
+                self.ui.drag = Drag::Volume;
+                let r = self.ui.vol_rect;
+                self.set_volume(((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64 * 100.0);
+            }
+            Hit::SettingsPanel => {
+                self.ui.drag = Drag::Scroll { y, start: self.ui.settings_scroll };
+            }
+            Hit::None => {
+                self.ui.drag = Drag::Pan { x, y, moved: false };
+            }
+            _ => {}
+        }
+        self.redraw();
+    }
+
+    pub fn on_lbutton_up(&mut self, x: f32, y: f32) {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        let drag = self.ui.drag;
+        self.ui.drag = Drag::None;
+        let pressed = self.ui.pressed;
+        self.ui.pressed = Hit::None;
+        match drag {
+            Drag::Seek => {
+                let r = self.ui.seek_rect;
+                let f = ((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64;
+                self.seek_abs(f * self.play.duration, true);
+                return;
+            }
+            Drag::Volume => return,
+            Drag::Pan { moved: true, .. } => {
+                self.update_cursor();
+                return;
+            }
+            Drag::Scroll { y: sy, .. } if (y - sy).abs() > 3.0 => return,
+            _ => {}
+        }
+        let h = self.hit_at(x, y);
+        if h != pressed {
+            return;
+        }
+        if h == Hit::None {
+            // a click on the video pauses, once it is clear it is no double click
+            if self.mode == Mode::Player && !self.play.still && self.ui.menu.is_none() {
+                self.ui.click_pending = true;
+                let t = unsafe { GetDoubleClickTime() }.min(260);
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_CLICK, t, None);
+                }
+            }
+            return;
+        }
+        self.click(h);
+    }
+
+    pub fn on_click_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_CLICK);
+        }
+        if self.ui.click_pending {
+            self.ui.click_pending = false;
+            self.toggle_pause();
+        }
+    }
+
+    pub fn on_lbutton_dbl(&mut self, x: f32, y: f32) {
+        let h = self.hit_at(x, y);
+        if h == Hit::None {
+            self.ui.click_pending = false;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_CLICK);
+            }
+            win::toggle_fullscreen(self);
+        } else if h.is_button() {
+            // a fast second click on a button is a second click
+            self.on_lbutton_down(x, y);
+        }
+    }
+
+    pub fn on_rbutton_up(&mut self, x: f32, y: f32) {
+        if self.ui.settings || self.ui.confirm.is_some() {
+            return;
+        }
+        self.open_context_menu(x, y);
+    }
+
+    pub fn on_xbutton(&mut self, back: bool) {
+        self.go(if back { -1 } else { 1 });
+    }
+
+    pub fn on_wheel(&mut self, delta: f32, x: f32, y: f32, ctrl: bool) {
+        let notches = delta / 120.0;
+        if self.ui.settings {
+            self.ui.settings_scroll = (self.ui.settings_scroll - notches * 72.0).clamp(0.0, self.ui.settings_max_scroll);
+            self.redraw();
+            return;
+        }
+        if self.ui.menu.is_some() || self.ui.confirm.is_some() {
+            return;
+        }
+        let h = self.hit_at(x, y);
+        if matches!(h, Hit::Strip(_)) {
+            self.go(if notches > 0.0 { -1 } else { 1 });
+            return;
+        }
+        match self.mode {
+            Mode::Picture | Mode::Svg => {
+                if self.s.wheel_navigates != ctrl {
+                    self.go(if notches > 0.0 { -1 } else { 1 });
+                } else {
+                    self.zoom_at(1.2f32.powf(notches), x, y);
+                }
+            }
+            Mode::Player if !self.play.still => self.change_volume(notches as f64 * 5.0),
+            _ => {
+                if notches.abs() > 0.0 {
+                    self.go(if notches > 0.0 { -1 } else { 1 })
+                }
+            }
+        }
+    }
+
+    // ============================================================ clicks
+
+    fn click(&mut self, h: Hit) {
+        match h {
+            Hit::Close => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, Default::default(), Default::default());
+            },
+            Hit::Min => unsafe {
+                let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+            },
+            Hit::Max => win::toggle_maximize(self.hwnd),
+            Hit::Fullscreen => win::toggle_fullscreen(self),
+            Hit::Info => self.do_action(Action::Info),
+            Hit::Settings => self.do_action(Action::Settings),
+            Hit::Open => self.do_action(Action::Open),
+            Hit::Paste => self.do_action(Action::Paste),
+            Hit::More => {
+                let (x, y) = (self.ui.mx, self.ui.my);
+                self.open_context_menu(x, y);
+            }
+            Hit::Prev => {
+                if self.mode == Mode::Player && !self.play.still {
+                    self.go_av(-1)
+                } else {
+                    self.go(-1)
+                }
+            }
+            Hit::Next => {
+                if self.mode == Mode::Player && !self.play.still {
+                    self.go_av(1)
+                } else {
+                    self.go(1)
+                }
+            }
+            Hit::PlayPause => self.toggle_pause(),
+            Hit::Mute => self.toggle_mute(),
+            Hit::Subs => self.track_menu("sub"),
+            Hit::AudioTrack => self.track_menu("audio"),
+            Hit::Speed => self.speed_menu(),
+            Hit::Loop => self.toggle_loop(),
+            Hit::ZoomIn => self.zoom_center(1.25),
+            Hit::ZoomOut => self.zoom_center(0.8),
+            Hit::ZoomLabel | Hit::Actual => self.actual_size(),
+            Hit::Fit => self.reset_view(false),
+            Hit::Rotate => self.rotate(true),
+            Hit::Flip => self.flip_h(),
+            Hit::Delete => self.do_action(Action::Delete),
+            Hit::StripToggle => self.do_action(Action::Filmstrip),
+            Hit::Strip(i) => {
+                if i != self.idx {
+                    self.go_to(i)
+                }
+            }
+            Hit::Recent(i) => {
+                if let Some(r) = self.recent.get(i).cloned() {
+                    self.open_arg(&r.path);
+                }
+            }
+            Hit::MenuItem(i) => {
+                let a = self.ui.menu.as_ref().and_then(|m| m.items.get(i)).map(|it| it.action);
+                self.ui.menu = None;
+                if let Some(a) = a {
+                    self.do_action(a);
+                }
+            }
+            Hit::Swallow => {
+                if self.ui.menu.is_some() {
+                    // a click beside the menu closes it
+                    let (x, y) = (self.ui.mx, self.ui.my);
+                    let (w, hh) = self.size();
+                    let inside = self.ui.menu.as_ref().map(|m| gfx::contains(&Self::menu_layout(m, w, hh).0, x, y)).unwrap_or(false);
+                    if !inside {
+                        self.ui.menu = None;
+                    }
+                }
+            }
+            Hit::Setting(code) => self.setting_click(code / 16, code % 16),
+            Hit::SettingsClose => {
+                self.ui.settings = false;
+                self.s.save();
+            }
+            Hit::ConfirmYes => {
+                if let Some(p) = self.ui.confirm.clone() {
+                    self.delete_now(&p);
+                }
+            }
+            Hit::ConfirmNo => self.ui.confirm = None,
+            Hit::None | Hit::Caption | Hit::Seek | Hit::Volume | Hit::SettingsPanel => {}
+        }
+        self.redraw();
+    }
+
+    /// Previous/next video or song, skipping pictures.
+    fn go_av(&mut self, d: i64) {
+        let n = self.list.len() as i64;
+        let mut i = self.idx as i64;
+        for _ in 0..n {
+            i = (i + d).rem_euclid(n);
+            if self.list[i as usize].kind.is_av() {
+                self.go_to(i as usize);
+                return;
+            }
+        }
+    }
+
+    fn setting_click(&mut self, row: usize, chip: usize) {
+        let rows = rows();
+        let Some(r) = rows.get(row) else { return };
+        let before = self.s.clone();
+        match &r.kind {
+            SKind::Toggle(get, set) => {
+                let v = get(&self.s);
+                set(&mut self.s, !v);
+            }
+            SKind::Choice(_, _, set) => set(&mut self.s, chip),
+            SKind::Button(..) => {
+                win::reset_window(self);
+                return;
+            }
+        }
+        self.apply_settings(&before);
+    }
+
+    pub fn apply_settings(&mut self, before: &Settings) {
+        let s = self.s.clone();
+        if s.lang != before.lang {
+            util::set_german(match s.lang {
+                1 => true,
+                2 => false,
+                _ => util::system_is_german(),
+            });
+        }
+        if s.on_top != before.on_top {
+            win::set_on_top(self.hwnd, s.on_top);
+        }
+        if s.hwdec != before.hwdec {
+            if let Some(m) = &self.mpv {
+                m.set_str("hwdec", if s.hwdec { "auto-safe" } else { "no" });
+            }
+        }
+        if s.info_panel != before.info_panel || s.upscale_small != before.upscale_small {
+            self.after_layout_change();
+        }
+        if s.sort != before.sort && !self.list.is_empty() {
+            let cur = self.cur.as_ref().map(|c| c.path.clone());
+            crate::media::sort_entries(&mut self.list, s.sort);
+            if let Some(c) = cur {
+                if let Some(i) = self.list.iter().position(|e| e.path == c) {
+                    self.idx = i;
+                }
+            }
+            self.prefetch();
+        }
+        if s.color_manage != before.color_manage {
+            self.pics.clear();
+            if let Some(c) = self.cur.clone() {
+                if self.mode == Mode::Picture {
+                    self.show_entry(crate::media::entry_for(&c.path));
+                }
+            }
+        }
+        self.s.save();
+        self.redraw();
+    }
+
+    // ============================================================ menus
+
+    fn open_context_menu(&mut self, x: f32, y: f32) {
+        let pic = matches!(self.mode, Mode::Picture | Mode::Svg);
+        let player = self.mode == Mode::Player;
+        let has_file = self.cur.as_ref().is_some_and(|c| c.url.is_none());
+        let mut items: Vec<MenuItem> = Vec::new();
+        let mut seps = Vec::new();
+        let add = |items: &mut Vec<MenuItem>, icon: char, de: &'static str, en: &'static str, key: &'static str, action: Action, enabled: bool, checked: Option<bool>| {
+            items.push(MenuItem { icon, label: tx(de, en).to_string(), key, action, enabled, checked });
+        };
+        add(&mut items, '\u{E8E5}', "Öffnen …", "Open …", "Strg+O", Action::Open, true, None);
+        add(&mut items, '\u{E838}', "Ordner öffnen …", "Open folder …", "Strg+Umschalt+O", Action::OpenFolder, true, None);
+        add(&mut items, '\u{E71B}', "Link oder Datei einfügen", "Paste link or file", "Strg+V", Action::Paste, true, None);
+        if self.mode != Mode::Start {
+            seps.push(items.len());
+            add(&mut items, '\u{ED25}', "Im Ordner zeigen", "Show in folder", "Strg+E", Action::ShowInFolder, has_file, None);
+            add(&mut items, '\u{E8C8}', "Pfad kopieren", "Copy path", "Strg+Umschalt+C", Action::CopyPath, true, None);
+            if pic {
+                add(&mut items, '\u{E91B}', "Bild kopieren", "Copy picture", "Strg+C", Action::CopyImage, true, None);
+            } else if player && self.play.has_video {
+                add(&mut items, '\u{E91B}', "Standbild kopieren", "Copy frame", "Strg+C", Action::CopyImage, true, None);
+            }
+            if pic || (player && self.play.has_video) {
+                seps.push(items.len());
+                add(&mut items, '\u{E7AD}', "Nach rechts drehen", "Rotate right", "R", Action::RotateCw, true, None);
+                add(&mut items, '\u{E7AD}', "Nach links drehen", "Rotate left", "Umschalt+R", Action::RotateCcw, true, None);
+                if pic {
+                    add(&mut items, '\u{E8AB}', "Spiegeln", "Mirror", "H", Action::Flip, true, None);
+                }
+            }
+            if player && !self.play.still {
+                add(&mut items, '\u{E8ED}', "Wiederholen", "Repeat", "L", Action::LoopFile, true, Some(self.play.loop_file));
+            }
+        }
+        seps.push(items.len());
+        if self.mode != Mode::Start {
+            add(&mut items, '\u{E946}', "Info-Leiste", "Info panel", "I", Action::Info, true, Some(self.s.info_panel));
+            add(&mut items, '\u{E786}', "Filmstreifen", "Film strip", "T", Action::Filmstrip, true, Some(self.s.filmstrip));
+        }
+        add(&mut items, '\u{E718}', "Immer im Vordergrund", "Always on top", "", Action::OnTop, true, Some(self.s.on_top));
+        add(&mut items, '\u{E740}', "Vollbild", "Full screen", "F11", Action::Fullscreen, true, Some(self.fullscreen));
+        if self.mode != Mode::Start && has_file {
+            seps.push(items.len());
+            add(&mut items, '\u{E74D}', "In den Papierkorb", "Move to recycle bin", "Entf", Action::Delete, true, None);
+        }
+        seps.push(items.len());
+        add(&mut items, '\u{E713}', "Einstellungen", "Settings", "Strg+,", Action::Settings, true, None);
+        add(&mut items, '\u{E7E8}', "Beenden", "Quit", "Esc", Action::Quit, true, None);
+        if !util::german() {
+            for it in items.iter_mut() {
+                it.key = match it.key {
+                    "Strg+O" => "Ctrl+O",
+                    "Strg+Umschalt+O" => "Ctrl+Shift+O",
+                    "Strg+V" => "Ctrl+V",
+                    "Strg+E" => "Ctrl+E",
+                    "Strg+Umschalt+C" => "Ctrl+Shift+C",
+                    "Strg+C" => "Ctrl+C",
+                    "Umschalt+R" => "Shift+R",
+                    "Entf" => "Del",
+                    "Strg+," => "Ctrl+,",
+                    k => k,
+                };
+            }
+        }
+        self.ui.menu = Some(Menu { x, y, items, seps, title: None });
+        self.redraw();
+    }
+
+    fn track_menu(&mut self, kind: &str) {
+        let mut items = Vec::new();
+        if kind == "sub" {
+            let any = self.play.tracks.iter().any(|t| t.kind == "sub" && t.selected);
+            items.push(MenuItem { icon: ' ', label: tx("Aus", "Off").into(), key: "", action: Action::SubTrack(-1), enabled: true, checked: Some(!any) });
+        }
+        for t in self.play.tracks.iter().filter(|t| t.kind == kind).take(16) {
+            let mut label = track_label(t);
+            if t.external {
+                label.push_str(tx(" (Datei)", " (file)"));
+            }
+            let action = if kind == "sub" { Action::SubTrack(t.id) } else { Action::AudioTrack(t.id) };
+            items.push(MenuItem { icon: ' ', label, key: "", action, enabled: true, checked: Some(t.selected) });
+        }
+        let title = if kind == "sub" { tx("UNTERTITEL  (S)", "SUBTITLES  (S)") } else { tx("TONSPUR  (A)", "AUDIO  (A)") };
+        self.popup_above(items, title);
+    }
+
+    fn speed_menu(&mut self) {
+        let cur = self.play.speed;
+        let items = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0]
+            .iter()
+            .map(|&s| MenuItem {
+                icon: ' ',
+                label: format!("{}×", trim_num(s)),
+                key: "",
+                action: Action::Speed(s),
+                enabled: true,
+                checked: Some((cur - s).abs() < 1e-3),
+            })
+            .collect();
+        self.popup_above(items, tx("TEMPO  ( [ ] )", "SPEED  ( [ ] )"));
+    }
+
+    /// A small menu above the island, at the mouse.
+    fn popup_above(&mut self, items: Vec<MenuItem>, title: &str) {
+        let (_, h) = self.size();
+        let n = items.len() as f32;
+        let mh = 16.0 + 30.0 + n * 32.0;
+        let y = (h - 18.0 - ISLAND_H - 8.0 - mh).max(8.0);
+        self.ui.menu = Some(Menu { x: self.ui.mx - 134.0, y, items, seps: vec![], title: Some(title.to_string()) });
+        self.redraw();
+    }
+}
+
+fn trim_num(v: f64) -> String {
+    let s = util::dec(v, 2);
+    let s = s.trim_end_matches('0');
+    s.trim_end_matches([',', '.']).to_string()
+}

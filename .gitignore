@@ -1,0 +1,16 @@
+/target
+/dist
+/deps
+
+.idea/
+.vs/
+.vscode/
+*.swp
+*~
+
+Thumbs.db
+desktop.ini
+.DS_Store
+
+*.log
+*.tmp

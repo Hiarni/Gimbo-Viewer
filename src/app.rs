@@ -1,0 +1,2347 @@
+//! The viewer: what is open, the folder around it, the decoded pictures, the player, the view
+//! (zoom, pan, turn) and everything the keyboard and mouse do.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1SvgDocument};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_numerics::Matrix3x2;
+
+use crate::decode::{self, Job, Meta, Outcome, Pool};
+use crate::gfx::{self, Gfx, Rect};
+use crate::media::{self, Entry, Kind};
+use crate::mpv::{self, Event, Mpv, Val};
+use crate::settings::{self, Recent, Settings};
+use crate::thumbs::{ThumbResult, Thumbs};
+use crate::util::{self, tx};
+use crate::win;
+
+pub const WM_DECODED: u32 = WM_APP + 1;
+pub const WM_MPV: u32 = WM_APP + 2;
+pub const WM_THUMB: u32 = WM_APP + 3;
+pub const WM_LISTED: u32 = WM_APP + 4;
+pub const WM_MPV_READY: u32 = WM_APP + 5;
+pub const WM_FRAME: u32 = WM_APP + 6;
+pub const WM_GPU: u32 = WM_APP + 7;
+
+pub const TIMER_TICK: usize = 1;
+pub const TIMER_CLICK: usize = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Start,
+    Picture,
+    Svg,
+    Player,
+    Failed,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cur {
+    pub path: PathBuf,
+    pub url: Option<String>,
+    pub kind: Kind,
+    pub name: String,
+    pub size: u64,
+    pub mtime: u64,
+    pub opened: f64,
+}
+
+pub struct Pic {
+    pub path: PathBuf,
+    pub bmp: Option<ID2D1Bitmap1>,
+    pub w: u32,
+    pub h: u32,
+    pub full_w: u32,
+    pub full_h: u32,
+    pub opaque: bool,
+    pub is_full: bool,
+    pub meta: Option<Meta>,
+    pub hist: Option<Box<[[u32; 64]; 4]>>,
+    pub ms: f32,
+    pub pending: Option<u64>,
+    pub full_pending: bool,
+    pub used: f64,
+    /// pixels kept while drawing on the processor, for the move to the GPU
+    pub cpu: Option<(u32, Vec<u8>)>,
+}
+
+pub struct SvgPic {
+    pub path: PathBuf,
+    pub doc: ID2D1SvgDocument,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Track {
+    pub id: i64,
+    pub kind: String,
+    pub title: String,
+    pub lang: String,
+    pub codec: String,
+    pub selected: bool,
+    pub albumart: bool,
+    pub external: bool,
+    pub w: i64,
+    pub h: i64,
+    pub channels: i64,
+    pub samplerate: i64,
+}
+
+#[derive(Default)]
+pub struct Play {
+    pub loaded: bool,
+    pub time: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub volume: f64,
+    pub muted: bool,
+    pub speed: f64,
+    pub cache_time: f64,
+    pub eof: bool,
+    pub buffering: bool,
+    pub seekable: bool,
+    pub has_video: bool,
+    pub dw: i64,
+    pub dh: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub year: String,
+    pub chapters: Vec<(f64, String)>,
+    pub chapter: i64,
+    pub tracks: Vec<Track>,
+    pub loop_file: bool,
+    pub hwdec: String,
+    pub fps: f64,
+    pub still: bool,
+    pub error: Option<String>,
+    pub gamma: String,
+    pub fmt: String,
+    pub vbitrate: f64,
+    pub abitrate: f64,
+    /// turn of the video (mpv's video-rotate), kept here: nothing is asked of mpv
+    pub vrot: i64,
+    /// window was already fitted to this video
+    pub fitted: bool,
+}
+
+#[derive(PartialEq)]
+pub enum MpvState {
+    Off,
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+/// Something the mouse can hit; `regions` maps rectangles of the last frame to these.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
+    None,
+    Caption,
+    Min,
+    Max,
+    Close,
+    Info,
+    Settings,
+    More,
+    Prev,
+    Next,
+    PlayPause,
+    Seek,
+    Volume,
+    Mute,
+    Fullscreen,
+    Subs,
+    AudioTrack,
+    Speed,
+    Loop,
+    ZoomIn,
+    ZoomOut,
+    ZoomLabel,
+    Fit,
+    Actual,
+    Rotate,
+    Flip,
+    Delete,
+    Strip(usize),
+    StripToggle,
+    Recent(usize),
+    Open,
+    Paste,
+    MenuItem(usize),
+    Setting(usize),
+    SettingsClose,
+    SettingsPanel,
+    ConfirmYes,
+    ConfirmNo,
+    Swallow,
+}
+
+impl Hit {
+    pub fn is_button(self) -> bool {
+        !matches!(self, Hit::None | Hit::Caption | Hit::Swallow | Hit::SettingsPanel)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Drag {
+    None,
+    Pan { x: f32, y: f32, moved: bool },
+    Seek,
+    Volume,
+    Window,
+    Scroll { y: f32, start: f32 },
+}
+
+pub struct MenuItem {
+    pub icon: char,
+    pub label: String,
+    pub key: &'static str,
+    pub action: Action,
+    pub enabled: bool,
+    pub checked: Option<bool>,
+}
+
+pub struct Menu {
+    pub x: f32,
+    pub y: f32,
+    pub items: Vec<MenuItem>,
+    /// a separator before these indices
+    pub seps: Vec<usize>,
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Open,
+    OpenFolder,
+    Paste,
+    ShowInFolder,
+    CopyPath,
+    CopyImage,
+    RotateCw,
+    RotateCcw,
+    Flip,
+    Delete,
+    Info,
+    Filmstrip,
+    OnTop,
+    Fullscreen,
+    Settings,
+    Quit,
+    SubTrack(i64),
+    AudioTrack(i64),
+    Speed(f64),
+    LoopFile,
+    Prev,
+    Next,
+}
+
+pub struct Ui {
+    pub mx: f32,
+    pub my: f32,
+    pub inside: bool,
+    pub last_move: f64,
+    pub fade: f32,
+    pub hover: Hit,
+    pub pressed: Hit,
+    pub drag: Drag,
+    pub regions: Vec<(Rect, Hit)>,
+    pub osd: Option<(String, char, f64)>,
+    pub osd_fade: f32,
+    pub menu: Option<Menu>,
+    pub settings: bool,
+    pub settings_scroll: f32,
+    pub settings_max_scroll: f32,
+    pub confirm: Option<PathBuf>,
+    pub seek_rect: Rect,
+    pub vol_rect: Rect,
+    pub strip_first: usize,
+    pub click_pending: bool,
+    pub last_frame: f64,
+    pub tracking: bool,
+    /// last painted time text and progress pixel, to repaint only when they change
+    pub painted_time: (u64, i32),
+}
+
+pub struct App {
+    pub hwnd: HWND,
+    pub video_hwnd: HWND,
+    pub gfx: Option<Gfx>,
+    pub s: Settings,
+    pub recent: Vec<Recent>,
+    pub mode: Mode,
+    pub cur: Option<Cur>,
+    pub list: Vec<Entry>,
+    pub idx: usize,
+    pub list_dir: Option<PathBuf>,
+    list_tx: Sender<(PathBuf, Vec<Entry>)>,
+    list_rx: Receiver<(PathBuf, Vec<Entry>)>,
+    pool: Pool,
+    dec_rx: Receiver<Outcome>,
+    pub dec_tx: Sender<Outcome>,
+    /// picture from the command line that is already being decoded (job id 0)
+    pub early: Option<PathBuf>,
+    next_job: u64,
+    pub pics: Vec<Pic>,
+    pub svg: Option<SvgPic>,
+    pub fail_msg: String,
+    // view
+    pub scale: f32,
+    pub cx: f32,
+    pub cy: f32,
+    pub t_scale: f32,
+    pub t_cx: f32,
+    pub t_cy: f32,
+    pub fit: bool,
+    pub rot: u8,
+    pub flip: bool,
+    // player
+    pub mpv: Option<Mpv>,
+    pub mpv_state: MpvState,
+    mpv_rx: Receiver<Result<Mpv, String>>,
+    mpv_tx: Sender<Result<Mpv, String>>,
+    pending_av: Option<(String, bool, f64)>,
+    pub play: Play,
+    pub video_shown: bool,
+    // thumbnails
+    thumbs: Thumbs,
+    thumb_rx: Receiver<ThumbResult>,
+    pub thumb_cache: HashMap<(PathBuf, u32), Option<(ID2D1Bitmap1, u32, u32)>>,
+    thumb_wanted: std::cell::RefCell<std::collections::HashSet<(PathBuf, u32)>>,
+    pub cover: Option<Cover>,
+    // window
+    pub ui: Ui,
+    pub fullscreen: bool,
+    pub saved_place: Option<WINDOWPLACEMENT>,
+    pub saved_style: isize,
+    pub first_media: bool,
+    pub user_sized: bool,
+    pub shown: bool,
+    frame_posted: bool,
+    pub shot: Option<(PathBuf, f64)>,
+    pub first_paint_logged: bool,
+    pub shown_at: f64,
+    /// keys pressed by a test run (`--keys`), once the window is seen
+    pub keys: Vec<char>,
+    mpv_preload: bool,
+    gpu_started: bool,
+    dims: (f32, f32),
+}
+
+/// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
+pub struct Cover {
+    pub path: PathBuf,
+    pub bmp: Option<ID2D1Bitmap1>,
+    pub w: u32,
+    pub h: u32,
+    pub blur: Option<ID2D1Bitmap1>,
+}
+
+pub const PROP_TIME: u64 = 1;
+const PROP_DURATION: u64 = 2;
+const PROP_PAUSE: u64 = 3;
+const PROP_VOLUME: u64 = 4;
+const PROP_MUTE: u64 = 5;
+const PROP_SPEED: u64 = 6;
+const PROP_CACHE: u64 = 7;
+const PROP_EOF: u64 = 8;
+const PROP_TRACKS: u64 = 9;
+const PROP_CHAPTERS: u64 = 10;
+const PROP_DW: u64 = 11;
+const PROP_DH: u64 = 12;
+const PROP_TITLE: u64 = 13;
+const PROP_META: u64 = 14;
+const PROP_BUFFERING: u64 = 15;
+const PROP_SEEKABLE: u64 = 16;
+const PROP_HWDEC: u64 = 17;
+const PROP_FPS: u64 = 18;
+const PROP_CHAPTER: u64 = 19;
+const PROP_LOOP: u64 = 20;
+const PROP_GAMMA: u64 = 21;
+const PROP_FORMAT: u64 = 22;
+const PROP_VBITRATE: u64 = 23;
+const PROP_ABITRATE: u64 = 24;
+
+pub const INFO_W: f32 = 300.0;
+
+impl App {
+    pub fn new(hwnd: HWND, video_hwnd: HWND, s: Settings) -> App {
+        let (dec_tx, dec_rx) = channel();
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 4);
+        let pool = Pool::new(threads, hwnd, dec_tx.clone(), WM_DECODED);
+        let (th_tx, thumb_rx) = channel();
+        let thumbs = Thumbs::new(hwnd, th_tx, WM_THUMB);
+        let (list_tx, list_rx) = channel();
+        let (mpv_tx, mpv_rx) = channel();
+        App {
+            hwnd,
+            video_hwnd,
+            gfx: None,
+            recent: settings::load_recent(),
+            s,
+            mode: Mode::Start,
+            cur: None,
+            list: Vec::new(),
+            idx: 0,
+            list_dir: None,
+            list_tx,
+            list_rx,
+            pool,
+            dec_rx,
+            dec_tx,
+            early: None,
+            next_job: 1,
+            pics: Vec::new(),
+            svg: None,
+            fail_msg: String::new(),
+            scale: 1.0,
+            cx: 0.0,
+            cy: 0.0,
+            t_scale: 1.0,
+            t_cx: 0.0,
+            t_cy: 0.0,
+            fit: true,
+            rot: 0,
+            flip: false,
+            mpv: None,
+            mpv_state: MpvState::Off,
+            mpv_rx,
+            mpv_tx,
+            pending_av: None,
+            play: Play { volume: 100.0, speed: 1.0, ..Default::default() },
+            video_shown: false,
+            thumbs,
+            thumb_rx,
+            thumb_cache: HashMap::new(),
+            thumb_wanted: Default::default(),
+            cover: None,
+            ui: Ui {
+                mx: -1.0,
+                my: -1.0,
+                inside: false,
+                last_move: util::now(),
+                fade: 1.0,
+                hover: Hit::None,
+                pressed: Hit::None,
+                drag: Drag::None,
+                regions: Vec::new(),
+                osd: None,
+                osd_fade: 0.0,
+                menu: None,
+                settings: false,
+                settings_scroll: 0.0,
+                settings_max_scroll: 0.0,
+                confirm: None,
+                seek_rect: gfx::rect(0.0, 0.0, 0.0, 0.0),
+                vol_rect: gfx::rect(0.0, 0.0, 0.0, 0.0),
+                strip_first: 0,
+                click_pending: false,
+                last_frame: util::now(),
+                tracking: false,
+                painted_time: (u64::MAX, -1),
+            },
+            fullscreen: false,
+            saved_place: None,
+            saved_style: 0,
+            first_media: true,
+            user_sized: false,
+            shown: false,
+            frame_posted: false,
+            shot: None,
+            first_paint_logged: false,
+            shown_at: 0.0,
+            keys: Vec::new(),
+            mpv_preload: false,
+            gpu_started: false,
+            dims: (1280.0, 760.0),
+        }
+    }
+
+    // ============================================================ painting requests
+
+    /// Asks for one more frame (coalesced).
+    pub fn redraw(&mut self) {
+        if !self.frame_posted {
+            self.frame_posted = true;
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_FRAME, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    pub fn frame_done(&mut self) {
+        self.frame_posted = false;
+    }
+
+    pub fn dpi_scale(&self) -> f32 {
+        self.gfx.as_ref().map(|g| g.scale).unwrap_or(1.0)
+    }
+
+    /// Client size in DIPs. Kept here, not read from `gfx`: painting takes `gfx` out of self.
+    pub fn size(&self) -> (f32, f32) {
+        self.dims
+    }
+
+    /// Takes the size over from the graphics after it changed.
+    pub fn sync_size(&mut self) {
+        if let Some(g) = &self.gfx {
+            self.dims = g.size();
+        }
+    }
+
+    pub fn info_open(&self) -> bool {
+        self.s.info_panel && self.mode != Mode::Start
+    }
+
+    /// The part of the window the picture or video uses (left of the info panel).
+    pub fn view_area(&self) -> Rect {
+        let (w, h) = self.size();
+        let iw = if self.info_open() { INFO_W.min(w * 0.5) } else { 0.0 };
+        gfx::rect(0.0, 0.0, (w - iw).max(1.0), h)
+    }
+
+    // ============================================================ opening
+
+    pub fn open_arg(&mut self, arg: &str) {
+        if media::is_url(arg) {
+            self.open_url(arg.to_string());
+        } else {
+            self.open_path(canonical(arg));
+        }
+    }
+
+    pub fn open_url(&mut self, url: String) {
+        self.leave_current();
+        self.list = Vec::new();
+        self.list_dir = None;
+        self.cur = Some(Cur {
+            path: PathBuf::from(&url),
+            url: Some(url.clone()),
+            kind: Kind::Video,
+            name: url.clone(),
+            size: 0,
+            mtime: 0,
+            opened: util::now(),
+        });
+        self.play_av(url, false);
+    }
+
+    /// Opens a file (its folder becomes the list) or the first media file of a folder.
+    pub fn open_path(&mut self, path: PathBuf) {
+        if path.is_dir() {
+            let list = media::list_folder(&path, self.s.sort);
+            if let Some(first) = list.first().cloned() {
+                self.list = list;
+                self.list_dir = Some(path);
+                self.idx = 0;
+                self.show_entry(first);
+            } else {
+                self.osd(tx("Keine Bilder, Videos oder Musik in diesem Ordner", "No pictures, videos or music in this folder"), '\u{E783}');
+            }
+            return;
+        }
+        let dir = path.parent().map(Path::to_path_buf);
+        let same_dir = dir.is_some() && dir == self.list_dir;
+        if same_dir {
+            if let Some(i) = self.list.iter().position(|e| e.path == path) {
+                self.idx = i;
+                let e = self.list[i].clone();
+                self.show_entry(e);
+                return;
+            }
+        }
+        let entry = media::entry_for(&path);
+        self.list = vec![entry.clone()];
+        self.idx = 0;
+        self.list_dir = None;
+        self.show_entry(entry);
+        // the folder comes from a worker: a picture is on screen before a large folder is read
+        if let Some(dir) = dir {
+            let tx = self.list_tx.clone();
+            let sort = self.s.sort;
+            let hwnd = self.hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let t = util::now();
+                let list = media::list_folder(&dir, sort);
+                util::trace(&format!("Ordner gelesen: {} Dateien in {:.1} ms", list.len(), (util::now() - t) * 1000.0));
+                let _ = tx.send((dir, list));
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
+                }
+            });
+        }
+    }
+
+    pub fn on_listed(&mut self) {
+        while let Ok((dir, list)) = self.list_rx.try_recv() {
+            let Some(cur) = &self.cur else { continue };
+            if cur.path.parent() != Some(dir.as_path()) {
+                continue;
+            }
+            if let Some(i) = list.iter().position(|e| e.path == cur.path) {
+                self.idx = i;
+                self.list = list;
+                self.list_dir = Some(dir);
+                // neighbours only once the current picture is there: it gets every core first
+                if self.mode != Mode::Picture || self.cur_pic().is_some_and(|p| p.bmp.is_some()) {
+                    self.prefetch();
+                }
+                // a folder with videos or music: get the player ready while the picture is shown
+                // (only once the window is seen: loading the library holds the loader lock)
+                if self.list.iter().any(|e| e.kind.is_av()) {
+                    self.mpv_preload = true;
+                    self.arm_timer();
+                }
+                self.redraw();
+            }
+        }
+    }
+
+    pub fn go(&mut self, delta: i64) {
+        let n = self.list.len() as i64;
+        if n <= 1 {
+            if n == 1 {
+                self.osd(tx("Nur diese Datei im Ordner", "Only this file in the folder"), '\u{E946}');
+            }
+            return;
+        }
+        let mut i = self.idx as i64 + delta;
+        if i < 0 || i >= n {
+            if !self.s.wrap_around {
+                self.osd(
+                    if i < 0 { tx("Erste Datei im Ordner", "First file in the folder") } else { tx("Letzte Datei im Ordner", "Last file in the folder") },
+                    '\u{E946}',
+                );
+                return;
+            }
+            i = i.rem_euclid(n);
+        }
+        self.go_to(i as usize);
+    }
+
+    pub fn go_to(&mut self, i: usize) {
+        if i >= self.list.len() {
+            return;
+        }
+        self.idx = i;
+        let e = self.list[i].clone();
+        self.show_entry(e);
+    }
+
+    /// Stores where a video was left and stops what plays.
+    fn leave_current(&mut self) {
+        if let Some(cur) = &self.cur {
+            if self.mode == Mode::Player && !self.play.still && self.play.loaded {
+                let key = cur.url.clone().unwrap_or_else(|| cur.path.to_string_lossy().into_owned());
+                let pos = if self.play.eof { 0.0 } else { self.play.time };
+                if self.play.duration >= 60.0 || cur.url.is_some() {
+                    settings::touch_recent(&mut self.recent, &key, pos, self.play.duration);
+                }
+            }
+        }
+    }
+
+    pub fn show_entry(&mut self, e: Entry) {
+        self.leave_current();
+        let name = util::file_name(&e.path);
+        self.cur = Some(Cur { path: e.path.clone(), url: None, kind: e.kind, name, size: e.size, mtime: e.mtime, opened: util::now() });
+        self.rot = 0;
+        self.flip = false;
+        self.fit = true;
+        self.ui.confirm = None;
+        match e.kind {
+            Kind::Image => self.show_picture(&e.path),
+            Kind::Svg => self.show_svg(&e.path),
+            Kind::MpvImage => self.play_av(e.path.to_string_lossy().into_owned(), true),
+            Kind::Video | Kind::Audio | Kind::Other => self.play_av(e.path.to_string_lossy().into_owned(), false),
+        }
+        if e.kind.is_image() || e.kind == Kind::Other {
+            settings::touch_recent(&mut self.recent, &e.path.to_string_lossy(), 0.0, 0.0);
+        }
+        self.prefetch();
+        self.redraw();
+    }
+
+    // ============================================================ pictures
+
+    fn stop_player(&mut self) {
+        if let Some(m) = &self.mpv {
+            if self.mode == Mode::Player {
+                m.command(&["stop"]);
+            }
+        }
+        self.play = Play { volume: self.play.volume, muted: self.play.muted, speed: 1.0, ..Default::default() };
+        self.show_video(false);
+    }
+
+    pub fn show_video(&mut self, on: bool) {
+        if on != self.video_shown {
+            self.video_shown = on;
+            unsafe {
+                let _ = ShowWindow(self.video_hwnd, if on { SW_SHOWNA } else { SW_HIDE });
+            }
+        }
+    }
+
+    fn show_picture(&mut self, path: &Path) {
+        self.stop_player();
+        self.svg = None;
+        self.mode = Mode::Picture;
+        let now = util::now();
+        if let Some(p) = self.pics.iter_mut().find(|p| p.path == path) {
+            p.used = now;
+            if p.bmp.is_some() {
+                self.reset_view(true);
+                return;
+            }
+            if p.pending.is_some() {
+                return;
+            }
+        }
+        self.request(path, true, true);
+    }
+
+    /// Size (pixels) the picture fills in the fitted view. Decoding aims just above it; a larger
+    /// window or zooming in fetches more (`check_full`).
+    fn fit_box(&self) -> (u32, u32) {
+        let a = self.view_area();
+        let s = self.dpi_scale();
+        (((gfx::rw(&a) * s) as u32).max(480), ((gfx::rh(&a) * s) as u32).max(360))
+    }
+
+    fn max_side(&self) -> u32 {
+        self.gfx.as_ref().map(|g| unsafe { g.ctx.GetMaximumBitmapSize() }).unwrap_or(16384)
+    }
+
+    fn request(&mut self, path: &Path, urgent: bool, meta: bool) {
+        let mut id = self.next_job;
+        if self.early.as_deref() == Some(path) {
+            // decoding since the program started
+            self.early = None;
+            id = 0;
+        } else {
+            self.next_job += 1;
+            let job = Job {
+                id,
+                path: path.to_path_buf(),
+                fit: Some(self.fit_box()),
+                max_side: self.max_side(),
+                meta,
+                color: self.s.color_manage,
+                urgent,
+            };
+            self.pool.push(job);
+        }
+        let now = util::now();
+        match self.pics.iter_mut().find(|p| p.path == path) {
+            Some(p) => p.pending = Some(id),
+            None => self.pics.push(Pic {
+                path: path.to_path_buf(),
+                bmp: None,
+                w: 0,
+                h: 0,
+                full_w: 0,
+                full_h: 0,
+                opaque: true,
+                is_full: false,
+                meta: None,
+                hist: None,
+                ms: 0.0,
+                pending: Some(id),
+                full_pending: false,
+                used: now,
+                cpu: None,
+            }),
+        }
+    }
+
+    fn request_full(&mut self) {
+        let Some(cur) = &self.cur else { return };
+        let path = cur.path.clone();
+        let max_side = self.max_side();
+        let Some(p) = self.pics.iter_mut().find(|p| p.path == path) else { return };
+        if p.is_full || p.full_pending || p.bmp.is_none() {
+            return;
+        }
+        p.full_pending = true;
+        let id = self.next_job;
+        self.next_job += 1;
+        self.pool.push(Job { id, path, fit: None, max_side, meta: false, color: self.s.color_manage, urgent: true });
+    }
+
+    /// Decodes the neighbours ahead and forgets pictures far away.
+    pub fn prefetch(&mut self) {
+        if self.list.len() <= 1 {
+            return;
+        }
+        let n = self.list.len();
+        let order: [i64; 4] = [1, -1, 2, 3];
+        let mut keep: Vec<PathBuf> = vec![];
+        if let Some(c) = &self.cur {
+            keep.push(c.path.clone());
+        }
+        for d in order {
+            let i = (self.idx as i64 + d).rem_euclid(n as i64) as usize;
+            let e = &self.list[i];
+            if e.kind == Kind::Image {
+                keep.push(e.path.clone());
+            }
+        }
+        self.pool.retain(|j| keep.contains(&j.path));
+        for p in keep.iter().skip(1) {
+            let have = self.pics.iter().any(|x| &x.path == p && (x.bmp.is_some() || x.pending.is_some()));
+            if !have {
+                let p = p.clone();
+                self.request(&p, false, true);
+            }
+        }
+        // keep the window around the current picture plus a few recently seen
+        let now = util::now();
+        self.pics.retain(|p| keep.contains(&p.path) || now - p.used < 20.0);
+        while self.pics.len() > 10 {
+            let (i, _) = self
+                .pics
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| !keep.contains(&p.path))
+                .min_by(|a, b| a.1.used.total_cmp(&b.1.used))
+                .unwrap_or((0, &self.pics[0]));
+            if keep.contains(&self.pics[i].path) {
+                break;
+            }
+            self.pics.remove(i);
+        }
+    }
+
+    pub fn on_decoded(&mut self) {
+        while let Ok(out) = self.dec_rx.try_recv() {
+            match out {
+                Outcome::Done(d) => self.take_decoded(d),
+                Outcome::Meta(_, path, m) => {
+                    if let Some(p) = self.pics.iter_mut().find(|p| p.path == path) {
+                        p.meta = Some(m);
+                    }
+                }
+                Outcome::Animated(_, path) => {
+                    self.pics.retain(|p| p.path != path);
+                    if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
+                        self.play_av(path.to_string_lossy().into_owned(), true);
+                    }
+                }
+                Outcome::Failed(_, path, msg) => {
+                    self.pics.retain(|p| p.path != path);
+                    if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
+                        // Windows has no codec for it: ffmpeg (inside mpv) might
+                        if mpv::available() {
+                            util::trace(&format!("WIC kann {} nicht lesen ({msg}), versuche mpv", path.display()));
+                            self.play_av(path.to_string_lossy().into_owned(), true);
+                        } else {
+                            self.fail(msg);
+                        }
+                    }
+                }
+            }
+        }
+        self.redraw();
+    }
+
+    fn take_decoded(&mut self, d: decode::Decoded) {
+        let Some(g) = &self.gfx else { return };
+        let bmp = g.bitmap(d.w, d.h, d.stride, &d.pixels, d.opaque);
+        let warp = g.warp;
+        let is_cur = self.cur.as_ref().is_some_and(|c| c.path == d.path);
+        let Some(p) = self.pics.iter_mut().find(|p| p.path == d.path) else { return };
+        let first = p.bmp.is_none();
+        if d.is_full {
+            p.full_pending = false;
+        } else if p.pending != Some(d.id) {
+            return;
+        } else {
+            p.pending = None;
+        }
+        if bmp.is_none() {
+            return;
+        }
+        p.bmp = bmp;
+        p.cpu = warp.then(|| (d.stride, d.pixels));
+        p.w = d.w;
+        p.h = d.h;
+        p.full_w = d.full_w;
+        p.full_h = d.full_h;
+        p.opaque = d.opaque;
+        p.is_full = d.is_full;
+        if d.hist.is_some() {
+            p.hist = d.hist;
+            p.ms = d.ms;
+        }
+        if is_cur && self.mode == Mode::Picture && first {
+            let (fw, fh) = (p.full_w, p.full_h);
+            self.fit_window_to(fw, fh);
+            self.reset_view(true);
+            util::trace(&format!("Bild bereit nach {:.1} ms seit Öffnen", (util::now() - self.cur.as_ref().unwrap().opened) * 1000.0));
+            self.prefetch();
+        }
+    }
+
+    fn show_svg(&mut self, path: &Path) {
+        self.stop_player();
+        self.mode = Mode::Svg;
+        let Ok(data) = std::fs::read(path) else {
+            self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into());
+            return;
+        };
+        let (w, h) = gfx::svg_size(&data);
+        let doc = self.gfx.as_ref().and_then(|g| g.svg(&data, w, h));
+        match doc {
+            Some(doc) => {
+                self.svg = Some(SvgPic { path: path.to_path_buf(), doc, w, h });
+                self.fit_window_to(w as u32, h as u32);
+                self.reset_view(true);
+            }
+            None => self.fail(tx("Diese SVG-Datei kann nicht dargestellt werden", "This SVG file cannot be shown").into()),
+        }
+    }
+
+    fn fail(&mut self, msg: String) {
+        self.stop_player();
+        self.mode = Mode::Failed;
+        self.fail_msg = msg;
+        self.redraw();
+    }
+
+    /// Picture size (oriented, user rotation applied) in image pixels.
+    pub fn content_size(&self) -> Option<(f32, f32)> {
+        let (w, h) = match self.mode {
+            Mode::Picture => {
+                let c = self.cur.as_ref()?;
+                let p = self.pics.iter().find(|p| p.path == c.path && p.bmp.is_some())?;
+                (p.full_w as f32, p.full_h as f32)
+            }
+            Mode::Svg => {
+                let s = self.svg.as_ref()?;
+                (s.w, s.h)
+            }
+            _ => return None,
+        };
+        Some(if self.rot % 2 == 1 { (h, w) } else { (w, h) })
+    }
+
+    pub fn cur_pic(&self) -> Option<&Pic> {
+        let c = self.cur.as_ref()?;
+        self.pics.iter().find(|p| p.path == c.path)
+    }
+
+    // ============================================================ view
+
+    pub fn fit_scale(&self) -> f32 {
+        let Some((w, h)) = self.content_size() else { return 1.0 };
+        let a = self.view_area();
+        let mut s = (gfx::rw(&a) / w).min(gfx::rh(&a) / h);
+        if !self.s.upscale_small {
+            s = s.min(1.0 / self.dpi_scale());
+        }
+        s.max(1e-4)
+    }
+
+    fn fill_scale(&self) -> f32 {
+        let Some((w, h)) = self.content_size() else { return 1.0 };
+        let a = self.view_area();
+        (gfx::rw(&a) / w).max(gfx::rh(&a) / h)
+    }
+
+    /// Centre of the unrotated image in image pixels.
+    fn img_center(&self) -> (f32, f32) {
+        let (w, h) = self.content_size().unwrap_or((1.0, 1.0));
+        let (w, h) = if self.rot % 2 == 1 { (h, w) } else { (w, h) };
+        (w / 2.0, h / 2.0)
+    }
+
+    pub fn reset_view(&mut self, instant: bool) {
+        self.fit = true;
+        let s = self.fit_scale();
+        let (cx, cy) = self.img_center();
+        self.set_view(s, cx, cy, instant);
+    }
+
+    fn set_view(&mut self, s: f32, cx: f32, cy: f32, instant: bool) {
+        self.t_scale = s;
+        self.t_cx = cx;
+        self.t_cy = cy;
+        self.clamp_target();
+        if instant || !self.s.smooth {
+            self.scale = self.t_scale;
+            self.cx = self.t_cx;
+            self.cy = self.t_cy;
+        }
+        self.check_full();
+        self.redraw();
+    }
+
+    /// Screen direction → image direction (undoes flip and quarter turns).
+    fn inv_dir(&self, dx: f32, dy: f32) -> (f32, f32) {
+        let (dx, dy) = if self.flip { (-dx, dy) } else { (dx, dy) };
+        match self.rot % 4 {
+            1 => (dy, -dx),
+            2 => (-dx, -dy),
+            3 => (-dy, dx),
+            _ => (dx, dy),
+        }
+    }
+
+    fn fwd_dir(&self, dx: f32, dy: f32) -> (f32, f32) {
+        let (dx, dy) = match self.rot % 4 {
+            1 => (-dy, dx),
+            2 => (-dx, -dy),
+            3 => (dy, -dx),
+            _ => (dx, dy),
+        };
+        if self.flip { (-dx, dy) } else { (dx, dy) }
+    }
+
+    /// Keeps the picture on screen: centred while smaller than the view, edges never inside.
+    fn clamp_target(&mut self) {
+        let Some((w, h)) = self.content_size() else { return };
+        let a = self.view_area();
+        let (dw, dh) = (w * self.t_scale, h * self.t_scale);
+        let (icx, icy) = self.img_center();
+        let (ox, oy) = self.fwd_dir((icx - self.t_cx) * self.t_scale, (icy - self.t_cy) * self.t_scale);
+        let mx = ((dw - gfx::rw(&a)) / 2.0).max(0.0);
+        let my = ((dh - gfx::rh(&a)) / 2.0).max(0.0);
+        let (ox, oy) = (util::clamp(ox, -mx, mx), util::clamp(oy, -my, my));
+        let (ix, iy) = self.inv_dir(ox / self.t_scale, oy / self.t_scale);
+        self.t_cx = icx - ix;
+        self.t_cy = icy - iy;
+    }
+
+    pub fn view_matrix(&self) -> Matrix3x2 {
+        let a = self.view_area();
+        let (vcx, vcy) = ((a.left + a.right) / 2.0, (a.top + a.bottom) / 2.0);
+        let rot = match self.rot % 4 {
+            1 => Matrix3x2 { M11: 0.0, M12: 1.0, M21: -1.0, M22: 0.0, M31: 0.0, M32: 0.0 },
+            2 => Matrix3x2 { M11: -1.0, M12: 0.0, M21: 0.0, M22: -1.0, M31: 0.0, M32: 0.0 },
+            3 => Matrix3x2 { M11: 0.0, M12: -1.0, M21: 1.0, M22: 0.0, M31: 0.0, M32: 0.0 },
+            _ => Matrix3x2::identity(),
+        };
+        let flip = if self.flip { Matrix3x2::scale(-1.0, 1.0) } else { Matrix3x2::identity() };
+        // pixel-exact placement at whole zoom steps: snap the translation to device pixels
+        let px = self.dpi_scale();
+        let snap = |v: f32| (v * px).round() / px;
+        Matrix3x2::translation(-self.cx, -self.cy) * rot * flip * Matrix3x2::scale(self.scale, self.scale) * Matrix3x2::translation(snap(vcx), snap(vcy))
+    }
+
+    /// Zoom by `factor` around a window point (keeps that point of the picture under it).
+    pub fn zoom_at(&mut self, factor: f32, x: f32, y: f32) {
+        if self.content_size().is_none() {
+            return;
+        }
+        let fit = self.fit_scale();
+        let min = (fit * 0.5).min(0.05);
+        let max = 64.0 / self.dpi_scale();
+        let old = self.t_scale;
+        let mut new = util::clamp(old * factor, min, max);
+        // snap through the fit and 100 % steps so one notch lands on them exactly
+        let one = 1.0 / self.dpi_scale();
+        for stop in [fit, one] {
+            if (old < stop && new > stop) || (old > stop && new < stop) {
+                new = stop;
+            }
+        }
+        let a = self.view_area();
+        let (vcx, vcy) = ((a.left + a.right) / 2.0, (a.top + a.bottom) / 2.0);
+        let (dx, dy) = self.inv_dir(x - vcx, y - vcy);
+        self.t_cx += dx / old - dx / new;
+        self.t_cy += dy / old - dy / new;
+        self.fit = (new - fit).abs() < 1e-5;
+        self.set_view(new, self.t_cx, self.t_cy, false);
+        self.osd_zoom();
+    }
+
+    pub fn zoom_center(&mut self, factor: f32) {
+        let a = self.view_area();
+        self.zoom_at(factor, (a.left + a.right) / 2.0, (a.top + a.bottom) / 2.0);
+    }
+
+    pub fn zoom_to(&mut self, s: f32) {
+        let (cx, cy) = (self.t_cx, self.t_cy);
+        self.fit = false;
+        self.set_view(s, cx, cy, false);
+        self.osd_zoom();
+    }
+
+    pub fn zoom_percent(&self) -> f32 {
+        self.t_scale * self.dpi_scale() * 100.0
+    }
+
+    fn osd_zoom(&mut self) {
+        let p = self.zoom_percent();
+        let t = if p < 10.0 { format!("{} %", util::dec(p as f64, 1)) } else { format!("{:.0} %", p) };
+        self.osd_text(t, '\u{E8A3}');
+    }
+
+    pub fn actual_size(&mut self) {
+        let s = 1.0 / self.dpi_scale();
+        if (self.t_scale - s).abs() < 1e-5 {
+            self.reset_view(false);
+        } else {
+            self.zoom_to(s);
+        }
+    }
+
+    pub fn toggle_fill(&mut self) {
+        let s = self.fill_scale();
+        if (self.t_scale - s).abs() < 1e-4 {
+            self.reset_view(false);
+        } else {
+            self.zoom_to(s);
+        }
+    }
+
+    pub fn pan_by(&mut self, dx: f32, dy: f32) {
+        let (ix, iy) = self.inv_dir(dx / self.t_scale, dy / self.t_scale);
+        self.t_cx -= ix;
+        self.t_cy -= iy;
+        self.clamp_target();
+        self.scale = self.t_scale;
+        self.cx = self.t_cx;
+        self.cy = self.t_cy;
+        self.fit = false;
+        self.redraw();
+    }
+
+    pub fn rotate(&mut self, cw: bool) {
+        if self.content_size().is_none() {
+            if self.mode == Mode::Player {
+                let n = (self.play.vrot + if cw { 90 } else { 270 }) % 360;
+                self.play.vrot = n;
+                if let Some(m) = &self.mpv {
+                    m.set_str("video-rotate", &n.to_string());
+                }
+            }
+            return;
+        }
+        self.rot = (self.rot + if cw { 1 } else { 3 }) % 4;
+        self.reset_view(true);
+    }
+
+    pub fn flip_h(&mut self) {
+        if self.content_size().is_some() {
+            self.flip = !self.flip;
+            self.redraw();
+        }
+    }
+
+    /// The full resolution is needed once the bitmap would be magnified.
+    fn check_full(&mut self) {
+        if self.mode != Mode::Picture {
+            return;
+        }
+        let px = self.dpi_scale();
+        let Some(p) = self.cur_pic() else { return };
+        if p.is_full || p.bmp.is_none() || p.full_w == 0 {
+            return;
+        }
+        let shown = self.t_scale * px * p.full_w as f32;
+        if shown > p.w as f32 * 1.02 {
+            self.request_full();
+        }
+    }
+
+    /// Advances animations; true while more frames are needed.
+    pub fn tick(&mut self, now: f64) -> bool {
+        let dt = (now - self.ui.last_frame).clamp(0.0, 0.1) as f32;
+        self.ui.last_frame = now;
+        let mut more = false;
+        // view
+        if self.scale != self.t_scale || self.cx != self.t_cx || self.cy != self.t_cy {
+            let k = 1.0 - (-dt / 0.055).exp();
+            let ls = self.scale.ln() + (self.t_scale.ln() - self.scale.ln()) * k;
+            self.scale = ls.exp();
+            self.cx += (self.t_cx - self.cx) * k;
+            self.cy += (self.t_cy - self.cy) * k;
+            if (self.scale / self.t_scale - 1.0).abs() < 0.002 && (self.cx - self.t_cx).abs() < 0.3 && (self.cy - self.t_cy).abs() < 0.3 {
+                self.scale = self.t_scale;
+                self.cx = self.t_cx;
+                self.cy = self.t_cy;
+            } else {
+                more = true;
+            }
+        }
+        // controls fade
+        let want = if self.ui_wanted(now) { 1.0 } else { 0.0 };
+        if self.ui.fade != want {
+            let speed = if want > self.ui.fade { 1.0 / 0.12 } else { 1.0 / 0.28 };
+            let step = dt * speed;
+            self.ui.fade = if want > self.ui.fade { (self.ui.fade + step).min(1.0) } else { (self.ui.fade - step).max(0.0) };
+            more |= self.ui.fade != want;
+        }
+        // on-screen message
+        let osd_want = if self.ui.osd.as_ref().is_some_and(|o| now < o.2) { 1.0 } else { 0.0 };
+        if self.ui.osd_fade != osd_want {
+            let step = dt / if osd_want > 0.5 { 0.08 } else { 0.25 };
+            self.ui.osd_fade = if osd_want > self.ui.osd_fade { (self.ui.osd_fade + step).min(1.0) } else { (self.ui.osd_fade - step).max(0.0) };
+            more |= self.ui.osd_fade != osd_want;
+            if self.ui.osd_fade == 0.0 {
+                self.ui.osd = None;
+            }
+        }
+        more
+    }
+
+    /// Controls stay while the mouse moves or rests on them, while paused, and without media.
+    pub fn ui_wanted(&self, now: f64) -> bool {
+        // screenshot runs show the controls
+        if self.shot.is_some() {
+            return true;
+        }
+        if self.mode == Mode::Start || self.mode == Mode::Failed || self.ui.menu.is_some() || self.ui.settings || self.ui.confirm.is_some() {
+            return true;
+        }
+        if self.ui.drag != Drag::None && !matches!(self.ui.drag, Drag::Pan { .. }) {
+            return true;
+        }
+        if self.ui.inside && self.ui.hover != Hit::None && self.ui.hover != Hit::Swallow {
+            return true;
+        }
+        if self.mode == Mode::Player && !self.play.still && (self.play.paused || self.play.eof || !self.play.loaded) {
+            return true;
+        }
+        now - self.ui.last_move < self.s.hide_after as f64
+    }
+
+    // ============================================================ messages
+
+    pub fn osd(&mut self, text: &str, icon: char) {
+        self.osd_text(text.to_string(), icon);
+    }
+
+    pub fn osd_text(&mut self, text: String, icon: char) {
+        self.ui.osd = Some((text, icon, util::now() + 1.3));
+        self.arm_timer();
+        self.redraw();
+    }
+
+    /// One timer for everything that happens later (hiding controls, messages).
+    pub fn arm_timer(&mut self) {
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_TICK, 100, None);
+        }
+    }
+
+    pub fn on_timer(&mut self) {
+        let now = util::now();
+        let want = self.ui_wanted(now);
+        let changing = (want && self.ui.fade < 1.0) || (!want && self.ui.fade > 0.0);
+        let osd_live = self.ui.osd.is_some();
+        if changing || osd_live || !self.shown {
+            self.redraw();
+        }
+        // stop ticking once nothing waits for time to pass
+        if self.mpv_preload && self.shown && now - self.shown_at > 0.6 {
+            self.mpv_preload = false;
+            self.ensure_mpv();
+        }
+        let waiting = osd_live || !self.shown || self.shot.is_some() || !self.keys.is_empty() || self.mpv_preload || (want && self.mode != Mode::Start && !self.ui_pinned());
+        if !waiting && !changing {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_TICK);
+            }
+        }
+        self.update_cursor();
+        if !self.keys.is_empty() && self.shown && now - self.shown_at > 0.4 {
+            // letters and digits are their keys; < > left/right, ! settings, _ space, ~ info hover
+            for c in std::mem::take(&mut self.keys) {
+                match c {
+                    '!' => self.do_action(Action::Settings),
+                    '<' => _ = self.on_key(VK_LEFT.0, false, false),
+                    '>' => _ = self.on_key(VK_RIGHT.0, false, false),
+                    '_' => _ = self.on_key(VK_SPACE.0, false, false),
+                    '+' => _ = self.on_key(VK_ADD.0, false, false),
+                    c => _ = self.on_key(c.to_ascii_uppercase() as u16, false, false),
+                }
+            }
+        }
+        if let Some((path, at)) = self.shot.clone() {
+            if now >= at && self.shown {
+                self.shot = None;
+                win::save_window_shot(self.hwnd, &path);
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+
+    /// Controls that never hide on their own right now.
+    fn ui_pinned(&self) -> bool {
+        self.ui.menu.is_some() || self.ui.settings || self.ui.confirm.is_some() || self.mode == Mode::Failed
+    }
+
+    pub fn update_cursor(&self) {
+        let hide = self.ui.fade == 0.0
+            && self.ui.inside
+            && ((self.mode == Mode::Player && !self.play.paused && !self.play.still) || self.fullscreen)
+            && self.ui.drag == Drag::None;
+        unsafe {
+            if hide {
+                SetCursor(None);
+            } else {
+                let id = match self.ui.drag {
+                    Drag::Pan { moved: true, .. } => IDC_SIZEALL,
+                    _ => IDC_ARROW,
+                };
+                if let Ok(c) = LoadCursorW(None, id) {
+                    SetCursor(Some(c));
+                }
+            }
+        }
+    }
+
+    // ============================================================ player
+
+    pub fn mpv_options(&self) -> Vec<(&'static str, String)> {
+        let vol = if self.s.volume > 0.0 { self.s.volume } else { 100.0 };
+        // compiled shaders are kept: gpu-next builds them only once instead of on every start
+        let cache = util::cache_dir().join("mpv");
+        let mut v = vec![
+            ("config", "no".into()),
+            ("load-scripts", "no".into()),
+            // mpv's own Lua helpers: not needed here, and each file waits for their start-up
+            ("load-stats-overlay", "no".into()),
+            ("load-console", "no".into()),
+            ("load-select", "no".into()),
+            ("load-positioning", "no".into()),
+            ("load-commands", "no".into()),
+            ("load-auto-profiles", "no".into()),
+            ("load-context-menu", "no".into()),
+            ("terminal", "no".into()),
+            ("msg-level", "all=no".into()),
+            ("vo", "gpu-next".into()),
+            ("gpu-api", "d3d11".into()),
+            ("hwdec", if self.s.hwdec { "auto-safe".into() } else { "no".into() }),
+            ("keep-open", "yes".into()),
+            ("idle", "yes".into()),
+            ("force-window", "yes".into()),
+            ("input-default-bindings", "no".into()),
+            ("input-vo-keyboard", "no".into()),
+            ("input-cursor", "no".into()),
+            ("cursor-autohide", "no".into()),
+            ("osc", "no".into()),
+            ("osd-level", "0".into()),
+            ("osd-bar", "no".into()),
+            ("audio-display", "no".into()),
+            ("image-display-duration", "inf".into()),
+            ("volume", format!("{vol:.0}")),
+            ("mute", if self.s.muted { "yes".into() } else { "no".into() }),
+            ("volume-max", "150".into()),
+            ("sub-auto", "fuzzy".into()),
+            ("audio-file-auto", "fuzzy".into()),
+            ("sub-font", "Segoe UI Semibold".into()),
+            ("sub-font-size", "46".into()),
+            ("sub-border-size", "2.6".into()),
+            ("sub-shadow-offset", "1".into()),
+            ("background-color", "#0B0C10".into()),
+            ("screenshot-directory", "~~desktop/".into()),
+            // web pages (YouTube …) need yt-dlp; without it the hook only costs time
+            ("ytdl", if util::ytdlp_installed() { "yes".into() } else { "no".into() }),
+            ("hr-seek", "yes".into()),
+            ("demuxer-max-back-bytes", "64MiB".into()),
+            ("alang", if util::german() { "de,deu,ger,en,eng".into() } else { "en,eng".into() }),
+            ("slang", if util::german() { "de,deu,ger".into() } else { "en,eng".into() }),
+            ("title", "Gimbo Viewer".into()),
+            ("media-controls", "yes".into()),
+            ("gpu-shader-cache-dir", cache.to_string_lossy().into_owned()),
+            ("icc-cache-dir", cache.to_string_lossy().into_owned()),
+        ];
+        if std::env::var_os("GIMBO_VIEWER_MPVLOG").is_some() {
+            v.push(("log-file", std::env::temp_dir().join("GimboViewer-mpv.log").to_string_lossy().into_owned()));
+        }
+        v
+    }
+
+    /// Starts loading libmpv in the background (once).
+    pub fn ensure_mpv(&mut self) {
+        if self.mpv_state != MpvState::Off {
+            return;
+        }
+        if !mpv::available() {
+            self.mpv_state = MpvState::Failed(tx(
+                "libmpv-2.dll fehlt neben GimboViewer.exe: Videos und Musik können nicht abgespielt werden",
+                "libmpv-2.dll is missing next to GimboViewer.exe: videos and music cannot play",
+            )
+            .into());
+            return;
+        }
+        self.mpv_state = MpvState::Loading;
+        let wid = self.video_hwnd.0 as isize;
+        let opts = self.mpv_options();
+        let tx = self.mpv_tx.clone();
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::Builder::new()
+            .name("mpv-init".into())
+            .spawn(move || {
+                let r = Mpv::create(wid, &opts);
+                let _ = tx.send(r);
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_MPV_READY, WPARAM(0), LPARAM(0));
+                }
+            })
+            .ok();
+    }
+
+    pub fn on_mpv_ready(&mut self) {
+        let Ok(r) = self.mpv_rx.try_recv() else { return };
+        match r {
+            Ok(m) => {
+                m.set_wakeup(self.hwnd);
+                use mpv::{FMT_DOUBLE as D, FMT_FLAG as F, FMT_INT64 as I, FMT_NODE as ND, FMT_STRING as S};
+                for (id, name, f) in [
+                    (PROP_TIME, "time-pos", D),
+                    (PROP_DURATION, "duration", D),
+                    (PROP_PAUSE, "pause", F),
+                    (PROP_VOLUME, "volume", D),
+                    (PROP_MUTE, "mute", F),
+                    (PROP_SPEED, "speed", D),
+                    (PROP_CACHE, "demuxer-cache-time", D),
+                    (PROP_EOF, "eof-reached", F),
+                    (PROP_TRACKS, "track-list", ND),
+                    (PROP_CHAPTERS, "chapter-list", ND),
+                    (PROP_DW, "dwidth", I),
+                    (PROP_DH, "dheight", I),
+                    (PROP_TITLE, "media-title", S),
+                    (PROP_META, "metadata", ND),
+                    (PROP_FORMAT, "file-format", S),
+                    (PROP_VBITRATE, "video-bitrate", D),
+                    (PROP_ABITRATE, "audio-bitrate", D),
+                    (PROP_BUFFERING, "paused-for-cache", F),
+                    (PROP_SEEKABLE, "seekable", F),
+                    (PROP_HWDEC, "hwdec-current", S),
+                    (PROP_FPS, "container-fps", D),
+                    (PROP_CHAPTER, "chapter", I),
+                    (PROP_LOOP, "loop-file", S),
+                    (PROP_GAMMA, "video-params/gamma", S),
+                ] {
+                    m.observe(id, name, f);
+                }
+                self.mpv = Some(m);
+                self.mpv_state = MpvState::Ready;
+                if let Some((url, still, start)) = self.pending_av.take() {
+                    self.load_av(&url, still, start);
+                }
+            }
+            Err(e) => {
+                util::trace(&format!("mpv: {e}"));
+                self.start_gpu();
+                self.mpv_state = MpvState::Failed(format!("{}: {e}", tx("Wiedergabe nicht verfügbar", "Playback unavailable")));
+                if self.mode == Mode::Player {
+                    let m = match &self.mpv_state {
+                        MpvState::Failed(m) => m.clone(),
+                        _ => String::new(),
+                    };
+                    self.fail(m);
+                }
+            }
+        }
+        self.redraw();
+    }
+
+    pub fn play_av(&mut self, url: String, still: bool) {
+        self.svg = None;
+        self.mode = Mode::Player;
+        let keep_vol = (self.play.volume, self.play.muted);
+        self.play = Play { volume: keep_vol.0, muted: keep_vol.1, speed: 1.0, still, ..Default::default() };
+        self.cover = None;
+        let start = if !still && self.s.resume { settings::resume_pos(&self.recent, &url).unwrap_or(0.0) } else { 0.0 };
+        self.ensure_mpv();
+        match &self.mpv_state {
+            MpvState::Ready => self.load_av(&url, still, start),
+            MpvState::Loading => self.pending_av = Some((url, still, start)),
+            MpvState::Failed(m) => {
+                let m = m.clone();
+                self.fail(m);
+            }
+            MpvState::Off => {}
+        }
+        self.redraw();
+    }
+
+    fn load_av(&mut self, url: &str, still: bool, start: f64) {
+        let Some(m) = &self.mpv else { return };
+        m.set_str("start", &if start > 0.0 { format!("{start:.2}") } else { "none".into() });
+        m.set_str("loop-file", if still { "inf" } else { "no" });
+        // animated pictures follow the picture rule: small ones stay at their size
+        m.set_str("video-unscaled", if still && !self.s.upscale_small { "downscale-big" } else { "no" });
+        m.set_flag("pause", false);
+        m.command(&["loadfile", url, "replace"]);
+        if start > 0.0 {
+            self.osd_text(format!("{} {}", tx("Fortgesetzt bei", "Resumed at"), util::fmt_time(start)), '\u{E768}');
+        }
+    }
+
+    pub fn on_mpv(&mut self) {
+        let Some(m) = &self.mpv else { return };
+        m.wake_handled();
+        let mut events = Vec::new();
+        while let Some(e) = m.next_event() {
+            events.push(e);
+        }
+        for e in events {
+            self.on_mpv_event(e);
+        }
+    }
+
+    fn on_mpv_event(&mut self, e: Event) {
+        let p = &mut self.play;
+        let mut repaint = true;
+        match e {
+            Event::Prop(id, v) => match id {
+                PROP_TIME => {
+                    p.time = v.f64().unwrap_or(0.0);
+                    // repaint only when the clock or the bar visibly moves
+                    let secs = p.time as u64;
+                    let px = if p.duration > 0.0 { (gfx::rw(&self.ui.seek_rect) * (p.time / p.duration) as f32 * 2.0) as i32 } else { 0 };
+                    repaint = self.ui.fade > 0.0 && (secs, px) != self.ui.painted_time;
+                }
+                PROP_DURATION => p.duration = v.f64().unwrap_or(0.0),
+                PROP_PAUSE => p.paused = v.flag(),
+                PROP_VOLUME => {
+                    p.volume = v.f64().unwrap_or(100.0);
+                    self.s.volume = p.volume;
+                }
+                PROP_MUTE => {
+                    p.muted = v.flag();
+                    self.s.muted = p.muted;
+                }
+                PROP_SPEED => p.speed = v.f64().unwrap_or(1.0),
+                PROP_CACHE => {
+                    p.cache_time = v.f64().unwrap_or(0.0);
+                    repaint = self.ui.fade > 0.0;
+                }
+                PROP_EOF => {
+                    let was = p.eof;
+                    p.eof = v.flag();
+                    if p.eof && !was {
+                        self.on_eof();
+                        return;
+                    }
+                }
+                PROP_TRACKS => {
+                    if let Val::Node(n) = v {
+                        self.read_tracks(&n);
+                    }
+                }
+                PROP_CHAPTERS => {
+                    if let Val::Node(n) = v {
+                        p.chapters = n.list().iter().take(500).map(|c| (c.get("time").f64(), c.get("title").str())).collect();
+                    }
+                }
+                PROP_FORMAT => p.fmt = if let Val::Str(s) = v { s } else { String::new() },
+                PROP_VBITRATE => p.vbitrate = v.f64().unwrap_or(0.0),
+                PROP_ABITRATE => p.abitrate = v.f64().unwrap_or(0.0),
+                PROP_DW => p.dw = if let Val::I64(v) = v { v } else { 0 },
+                PROP_DH => {
+                    p.dh = if let Val::I64(v) = v { v } else { 0 };
+                    util::trace(&format!("Videogröße {}×{}", p.dw, p.dh));
+                    self.update_video_visibility();
+                }
+                PROP_TITLE => {
+                    if let Val::Str(s) = v {
+                        p.title = s;
+                    }
+                }
+                PROP_META => {
+                    if let Val::Node(n) = v {
+                        p.artist = n.get_ci("artist");
+                        if p.artist.is_empty() {
+                            p.artist = n.get_ci("album_artist");
+                        }
+                        p.album = n.get_ci("album");
+                        p.year = n.get_ci("date");
+                        if p.year.is_empty() {
+                            p.year = n.get_ci("year");
+                        }
+                        if p.year.len() > 4 {
+                            p.year.truncate(4);
+                        }
+                    }
+                }
+                PROP_BUFFERING => p.buffering = v.flag(),
+                PROP_SEEKABLE => p.seekable = v.flag(),
+                PROP_HWDEC => p.hwdec = if let Val::Str(s) = v { s } else { String::new() },
+                PROP_FPS => p.fps = v.f64().unwrap_or(0.0),
+                PROP_CHAPTER => p.chapter = if let Val::I64(v) = v { v } else { -1 },
+                PROP_LOOP => p.loop_file = matches!(&v, Val::Str(s) if s != "no"),
+                PROP_GAMMA => p.gamma = if let Val::Str(s) = v { s } else { String::new() },
+                _ => repaint = false,
+            },
+            Event::StartFile => {
+                p.loaded = false;
+                p.error = None;
+            }
+            Event::FileLoaded => {
+                p.loaded = true;
+                p.eof = false;
+                self.update_video_visibility();
+                self.load_cover();
+                if let Some(c) = &self.cur {
+                    util::trace(&format!("Wiedergabe bereit nach {:.1} ms seit Öffnen", (util::now() - c.opened) * 1000.0));
+                }
+            }
+            Event::EndFile { reason, error } => {
+                if reason == mpv::END_ERROR && self.mode == Mode::Player {
+                    util::trace(&format!("mpv Fehler {error}"));
+                    let still = p.still;
+                    let msg = if still {
+                        tx("Dieses Bildformat kann nicht gelesen werden", "This picture format cannot be read")
+                    } else {
+                        tx("Diese Datei kann nicht abgespielt werden", "This file cannot be played")
+                    };
+                    self.fail(msg.into());
+                }
+            }
+            Event::VideoReconfig => self.update_video_visibility(),
+            Event::AudioReconfig => {}
+            Event::PlaybackRestart => {
+                // the video runs: now our own GPU device may start
+                self.start_gpu();
+            }
+            Event::Seek => {}
+            Event::Shutdown => {
+                self.mpv = None;
+                self.mpv_state = MpvState::Off;
+            }
+        }
+        if repaint {
+            self.redraw();
+        }
+    }
+
+    fn read_tracks(&mut self, n: &mpv::Node) {
+        self.play.tracks = n
+            .list()
+            .iter()
+            .take(64)
+            .map(|t| Track {
+                id: t.get("id").i64(),
+                kind: t.get("type").str(),
+                title: t.get("title").str(),
+                lang: t.get("lang").str(),
+                codec: Some(t.get("codec-desc").str()).filter(|s| !s.is_empty()).unwrap_or_else(|| t.get("codec").str()),
+                selected: t.get("selected").flag(),
+                albumart: t.get("albumart").flag(),
+                external: t.get("external").flag(),
+                w: t.get("demux-w").i64(),
+                h: t.get("demux-h").i64(),
+                channels: t.get("demux-channel-count").i64(),
+                samplerate: t.get("demux-samplerate").i64(),
+            })
+            .collect();
+        self.update_video_visibility();
+    }
+
+    /// Video track (not an album cover) → show mpv's window; songs get the own cover view.
+    fn update_video_visibility(&mut self) {
+        let has_video = self.play.tracks.iter().any(|t| t.kind == "video" && t.selected && !t.albumart) || self.play.still;
+        self.play.has_video = has_video && self.play.dw > 0;
+        let show = self.mode == Mode::Player && self.play.has_video;
+        self.show_video(show);
+        if show && !self.play.fitted && self.play.dw > 0 {
+            self.play.fitted = true;
+            let (w, h) = (self.play.dw as u32, self.play.dh as u32);
+            self.fit_window_to(w, h);
+        }
+        self.redraw();
+    }
+
+    fn load_cover(&mut self) {
+        if self.play.has_video || self.play.still {
+            return;
+        }
+        let Some(cur) = &self.cur else { return };
+        if cur.url.is_some() {
+            return;
+        }
+        let path = cur.path.clone();
+        // embedded cover through the shell; folder.jpg/cover.jpg beside it otherwise
+        let mut t = crate::thumbs::load(&path, 600, false);
+        if t.is_none() {
+            if let Some(dir) = path.parent() {
+                for n in ["cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png", "AlbumArtSmall.jpg"] {
+                    let p = dir.join(n);
+                    if p.is_file() {
+                        t = crate::thumbs::load(&p, 600, false);
+                        if t.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let g = self.gfx.as_ref();
+        let bmp = t.as_ref().and_then(|t| g?.bitmap(t.w, t.h, t.w * 4, &t.pixels, t.opaque));
+        // 12 × 12 average: drawn stretched with linear filtering it is a soft, free blur
+        let blur = t.as_ref().and_then(|t| {
+            let px = tiny(&t.pixels, t.w, t.h, 12);
+            g?.bitmap(12, 12, 48, &px, true)
+        });
+        let (w, h) = t.map(|t| (t.w, t.h)).unwrap_or((0, 0));
+        self.cover = Some(Cover { path, bmp, w, h, blur });
+    }
+
+    fn on_eof(&mut self) {
+        if self.play.still {
+            return;
+        }
+        let audio = !self.play.has_video;
+        let next = if audio { self.s.next_audio } else { self.s.next_video };
+        if let Some(c) = &self.cur {
+            let key = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
+            settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
+        }
+        if next && !self.play.loop_file {
+            // the next file of the same kind in the folder
+            let n = self.list.len();
+            for d in 1..n {
+                let i = self.idx + d;
+                if i >= n && !self.s.wrap_around {
+                    break;
+                }
+                let i = i % n;
+                let k = self.list[i].kind;
+                if (audio && k == Kind::Audio) || (!audio && k == Kind::Video) {
+                    self.play.eof = false;
+                    self.go_to(i);
+                    return;
+                }
+            }
+        }
+        self.redraw();
+    }
+
+    pub fn toggle_pause(&mut self) {
+        let Some(m) = &self.mpv else { return };
+        if self.play.eof {
+            m.command(&["seek", "0", "absolute"]);
+            m.set_flag("pause", false);
+            return;
+        }
+        m.set_flag("pause", !self.play.paused);
+        self.osd(if self.play.paused { tx("Wiedergabe", "Play") } else { tx("Pause", "Pause") }, if self.play.paused { '\u{E768}' } else { '\u{E769}' });
+    }
+
+    pub fn seek_rel(&mut self, secs: f64) {
+        let Some(m) = &self.mpv else { return };
+        m.command_async(&["seek", &format!("{secs}"), "relative", "exact"]);
+        let t = (self.play.time + secs).clamp(0.0, self.play.duration.max(0.0));
+        self.osd_text(format!("{} / {}", util::fmt_time(t), util::fmt_time(self.play.duration)), if secs < 0.0 { '\u{EB9E}' } else { '\u{EB9D}' });
+    }
+
+    pub fn seek_abs(&mut self, t: f64, exact: bool) {
+        let Some(m) = &self.mpv else { return };
+        self.play.time = t;
+        m.command_async(&["seek", &format!("{t:.3}"), "absolute", if exact { "exact" } else { "keyframes" }]);
+        self.redraw();
+    }
+
+    pub fn change_volume(&mut self, d: f64) {
+        let v = (self.play.volume + d).clamp(0.0, 150.0);
+        self.set_volume(v);
+    }
+
+    pub fn set_volume(&mut self, v: f64) {
+        let Some(m) = &self.mpv else { return };
+        let v = (v / 1.0).round().clamp(0.0, 150.0);
+        m.set_f64("volume", v);
+        if self.play.muted {
+            m.set_flag("mute", false);
+        }
+        self.play.volume = v;
+        self.osd_text(format!("{} {:.0} %", tx("Lautstärke", "Volume"), v), vol_icon(v, false));
+    }
+
+    pub fn toggle_mute(&mut self) {
+        let Some(m) = &self.mpv else { return };
+        m.set_flag("mute", !self.play.muted);
+        self.osd(if self.play.muted { tx("Ton an", "Sound on") } else { tx("Stumm", "Muted") }, if self.play.muted { vol_icon(self.play.volume, false) } else { '\u{E74F}' });
+    }
+
+    pub fn set_speed(&mut self, s: f64) {
+        let Some(m) = &self.mpv else { return };
+        let s = (s * 100.0).round() / 100.0;
+        let s = s.clamp(0.1, 8.0);
+        m.set_f64("speed", s);
+        self.osd_text(format!("{} {}×", tx("Tempo", "Speed"), util::dec(s, if s.fract() == 0.0 { 0 } else { 2 }).trim_end_matches('0').trim_end_matches(',').trim_end_matches('.')), '\u{EC4A}');
+    }
+
+    pub fn step_speed(&mut self, up: bool) {
+        const STEPS: [f64; 11] = [0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 3.0];
+        let cur = self.play.speed;
+        let next = if up { STEPS.iter().find(|&&s| s > cur + 1e-3).copied().unwrap_or(4.0) } else { STEPS.iter().rev().find(|&&s| s < cur - 1e-3).copied().unwrap_or(0.25) };
+        self.set_speed(next);
+    }
+
+    pub fn cycle_track(&mut self, kind: &str) {
+        // next track of the kind; subtitles go through "off" after the last one
+        let ids: Vec<i64> = self.play.tracks.iter().filter(|t| t.kind == kind).map(|t| t.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let cur = self.play.tracks.iter().find(|t| t.kind == kind && t.selected).map(|t| t.id);
+        let next = match cur.and_then(|c| ids.iter().position(|&i| i == c)) {
+            Some(i) if i + 1 < ids.len() => ids[i + 1],
+            Some(_) if kind == "sub" => -1,
+            _ => ids[0],
+        };
+        self.set_track(kind, next);
+        let t = self.play.tracks.iter().find(|t| t.kind == kind && t.id == next);
+        let label = match t {
+            Some(t) => track_label(t),
+            None => tx("aus", "off").to_string(),
+        };
+        let head = if kind == "sub" { tx("Untertitel", "Subtitles") } else { tx("Tonspur", "Audio") };
+        self.osd_text(format!("{head}: {label}"), if kind == "sub" { '\u{E7F0}' } else { '\u{E8D6}' });
+    }
+
+    pub fn set_track(&mut self, kind: &str, id: i64) {
+        let Some(m) = &self.mpv else { return };
+        let prop = if kind == "sub" { "sid" } else { "aid" };
+        if id < 0 {
+            m.set_str(prop, "no");
+        } else {
+            m.set_str(prop, &id.to_string());
+        }
+        // shown at once; mpv's own track list confirms it a moment later
+        for t in self.play.tracks.iter_mut().filter(|t| t.kind == kind) {
+            t.selected = t.id == id;
+        }
+        self.redraw();
+    }
+
+    pub fn frame_step(&mut self, back: bool) {
+        if let Some(m) = &self.mpv {
+            m.command(&[if back { "frame-back-step" } else { "frame-step" }]);
+        }
+    }
+
+    pub fn toggle_loop(&mut self) {
+        if let Some(m) = &self.mpv {
+            let on = !self.play.loop_file;
+            m.set_str("loop-file", if on { "inf" } else { "no" });
+            self.osd(if on { tx("Wiederholen an", "Repeat on") } else { tx("Wiederholen aus", "Repeat off") }, '\u{E8ED}');
+        }
+    }
+
+    pub fn chapter_at(&self, t: f64) -> Option<&str> {
+        self.play.chapters.iter().rev().find(|c| c.0 <= t + 0.01).map(|c| c.1.as_str()).filter(|s| !s.is_empty())
+    }
+
+    // ============================================================ window size
+
+    /// After opening the first media file: window to the picture size, at most 90 % of the screen.
+    pub fn fit_window_to(&mut self, w: u32, h: u32) {
+        if !self.first_media {
+            return;
+        }
+        self.first_media = false;
+        if !self.s.fit_window || self.user_sized || self.fullscreen || w == 0 || h == 0 {
+            return;
+        }
+        if unsafe { IsZoomed(self.hwnd).as_bool() } {
+            return;
+        }
+        win::fit_window(self.hwnd, w, h);
+    }
+
+    // ============================================================ thumbnails
+
+    /// Cached thumbnail, or None while the shell makes it (asked for once).
+    pub fn thumb(&self, path: &Path, size: u32) -> Option<(ID2D1Bitmap1, u32, u32)> {
+        let key = (path.to_path_buf(), size);
+        if let Some(t) = self.thumb_cache.get(&key) {
+            return t.clone();
+        }
+        if self.thumb_wanted.borrow_mut().insert(key.clone()) {
+            self.thumbs.request(key.0, size);
+        }
+        None
+    }
+
+    pub fn on_thumb(&mut self) {
+        while let Ok(r) = self.thumb_rx.try_recv() {
+            match r {
+                ThumbResult::Done(t) => {
+                    let bmp = self.gfx.as_ref().and_then(|g| g.bitmap(t.w, t.h, t.w * 4, &t.pixels, t.opaque));
+                    self.thumb_wanted.borrow_mut().remove(&(t.path.clone(), t.size));
+                    self.thumb_cache.insert((t.path, t.size), bmp.map(|b| (b, t.w, t.h)));
+                }
+                ThumbResult::Failed(p, s) => {
+                    self.thumb_wanted.borrow_mut().remove(&(p.clone(), s));
+                    self.thumb_cache.insert((p, s), None);
+                }
+            }
+        }
+        if self.thumb_cache.len() > 600 {
+            self.thumb_cache.clear();
+            self.thumbs.clear();
+            self.thumb_wanted.borrow_mut().clear();
+        }
+        self.redraw();
+    }
+
+    /// Makes the GPU device on a worker (once); `on_gpu` takes it over.
+    pub fn start_gpu(&mut self) {
+        if self.gpu_started || !self.gfx.as_ref().is_some_and(|g| g.warp) {
+            return;
+        }
+        self.gpu_started = true;
+        let target = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            if let Ok(p) = gfx::prepare(false) {
+                if !p.is_warp() {
+                    let ptr = Box::into_raw(Box::new(p));
+                    unsafe {
+                        if PostMessageW(Some(HWND(target as *mut _)), WM_GPU, WPARAM(0), LPARAM(ptr as isize)).is_err() {
+                            drop(Box::from_raw(ptr));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// The GPU is ready: draw there from now on. Pictures move with their kept pixels.
+    pub fn on_gpu(&mut self, p: gfx::Prepared) {
+        let Some(g) = self.gfx.as_mut() else { return };
+        if g.adopt(p).is_err() {
+            return;
+        }
+        let g = self.gfx.as_ref().unwrap();
+        for pic in self.pics.iter_mut() {
+            pic.bmp = match pic.cpu.take() {
+                Some((stride, px)) => g.bitmap(pic.w, pic.h, stride, &px, pic.opaque),
+                None => None,
+            };
+        }
+        let cur = self.cur.as_ref().map(|c| c.path.clone());
+        let lost: Vec<PathBuf> = self.pics.iter().filter(|p| p.bmp.is_none() && p.pending.is_none()).map(|p| p.path.clone()).collect();
+        self.pics.retain(|p| p.bmp.is_some() || p.pending.is_some());
+        for path in lost {
+            if Some(&path) == cur.as_ref() && self.mode == Mode::Picture {
+                self.request(&path, true, true);
+            }
+        }
+        self.thumb_cache.clear();
+        self.thumb_wanted.borrow_mut().clear();
+        if self.cover.take().is_some() {
+            self.load_cover();
+        }
+        if self.mode == Mode::Svg {
+            if let Some(c) = self.cur.clone() {
+                self.show_svg(&c.path);
+            }
+        }
+        // the first frame of the new chain right away
+        self.paint();
+    }
+
+    /// GPU bitmaps are gone with the device: decode what is on screen again.
+    pub fn device_lost(&mut self) {
+        self.pics.clear();
+        self.thumb_cache.clear();
+        self.thumb_wanted.borrow_mut().clear();
+        self.cover = None;
+        self.svg = None;
+        if let Some(c) = self.cur.clone() {
+            match c.kind {
+                Kind::Image if self.mode == Mode::Picture => self.request(&c.path, true, true),
+                Kind::Svg => self.show_svg(&c.path),
+                _ => {}
+            }
+        }
+    }
+
+    // ============================================================ saving
+
+    pub fn save_all(&mut self) {
+        self.leave_current();
+        settings::save_recent(&self.recent);
+        if let Some((x, y, w, h, max)) = win::placement(self.hwnd, self.fullscreen, self.saved_place.as_ref()) {
+            self.s.win = Some((x, y, w, h));
+            self.s.maximized = max;
+        }
+        self.s.save();
+    }
+
+    // ============================================================ actions
+
+    pub fn do_action(&mut self, a: Action) {
+        self.ui.menu = None;
+        match a {
+            Action::Open => {
+                if let Some(p) = win::open_dialog(self.hwnd, false) {
+                    self.open_path(p);
+                }
+            }
+            Action::OpenFolder => {
+                if let Some(p) = win::open_dialog(self.hwnd, true) {
+                    self.open_path(p);
+                }
+            }
+            Action::Paste => self.paste(),
+            Action::ShowInFolder => {
+                if let Some(c) = &self.cur {
+                    if c.url.is_none() {
+                        win::show_in_folder(&c.path);
+                    }
+                }
+            }
+            Action::CopyPath => {
+                if let Some(c) = &self.cur {
+                    let s = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
+                    win::set_clipboard_text(self.hwnd, &s);
+                    self.osd(tx("Pfad kopiert", "Path copied"), '\u{E8C8}');
+                }
+            }
+            Action::CopyImage => self.copy_image(),
+            Action::RotateCw => self.rotate(true),
+            Action::RotateCcw => self.rotate(false),
+            Action::Flip => self.flip_h(),
+            Action::Delete => self.ask_delete(),
+            Action::Info => {
+                self.s.info_panel = !self.s.info_panel;
+                self.after_layout_change();
+            }
+            Action::Filmstrip => {
+                self.s.filmstrip = !self.s.filmstrip;
+                self.osd(if self.s.filmstrip { tx("Filmstreifen an", "Film strip on") } else { tx("Filmstreifen aus", "Film strip off") }, '\u{E786}');
+            }
+            Action::OnTop => {
+                self.s.on_top = !self.s.on_top;
+                win::set_on_top(self.hwnd, self.s.on_top);
+                self.osd(if self.s.on_top { tx("Immer im Vordergrund", "Always on top") } else { tx("Nicht mehr im Vordergrund", "No longer on top") }, '\u{E718}');
+            }
+            Action::Fullscreen => win::toggle_fullscreen(self),
+            Action::Settings => {
+                self.ui.settings = !self.ui.settings;
+                self.ui.settings_scroll = 0.0;
+            }
+            Action::Quit => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+            Action::SubTrack(id) => self.set_track("sub", id),
+            Action::AudioTrack(id) => self.set_track("audio", id),
+            Action::Speed(s) => self.set_speed(s),
+            Action::LoopFile => self.toggle_loop(),
+            Action::Prev => self.go(-1),
+            Action::Next => self.go(1),
+        }
+        self.redraw();
+    }
+
+    pub fn after_layout_change(&mut self) {
+        win::layout_children(self);
+        if self.fit {
+            self.reset_view(false);
+        } else {
+            self.clamp_target();
+        }
+        self.redraw();
+    }
+
+    fn paste(&mut self) {
+        if let Some(files) = win::clipboard_files(self.hwnd) {
+            if let Some(f) = files.into_iter().next() {
+                self.open_path(f);
+                return;
+            }
+        }
+        if let Some(t) = win::clipboard_text(self.hwnd) {
+            let t = t.trim().trim_matches('"').to_string();
+            if media::is_url(&t) {
+                self.open_url(t);
+            } else if Path::new(&t).exists() {
+                self.open_arg(&t);
+            } else {
+                self.osd(tx("In der Zwischenablage ist kein Link und keine Datei", "The clipboard holds no link or file"), '\u{E783}');
+            }
+        }
+    }
+
+    fn copy_image(&mut self) {
+        let Some(c) = self.cur.clone() else { return };
+        if self.mode == Mode::Picture {
+            if win::copy_image_file(self.hwnd, &c.path, self.s.color_manage) {
+                self.osd(tx("Bild kopiert", "Picture copied"), '\u{E8C8}');
+            }
+        } else if self.mode == Mode::Player && self.play.has_video {
+            // a still of the current frame
+            if let Some(m) = &self.mpv {
+                let tmp = std::env::temp_dir().join("GimboViewer-frame.png");
+                let _ = std::fs::remove_file(&tmp);
+                m.command_wait(&["screenshot-to-file", &tmp.to_string_lossy(), "video"]);
+                if tmp.is_file() && win::copy_image_file(self.hwnd, &tmp, false) {
+                    self.osd(tx("Standbild kopiert", "Frame copied"), '\u{E8C8}');
+                }
+            }
+        } else {
+            self.do_action(Action::CopyPath);
+        }
+    }
+
+    fn ask_delete(&mut self) {
+        let Some(c) = &self.cur else { return };
+        if c.url.is_some() || self.mode == Mode::Start {
+            return;
+        }
+        if self.s.confirm_delete {
+            self.ui.confirm = Some(c.path.clone());
+        } else {
+            let p = c.path.clone();
+            self.delete_now(&p);
+        }
+        self.redraw();
+    }
+
+    pub fn delete_now(&mut self, path: &Path) {
+        self.ui.confirm = None;
+        // release the file: the player may hold it open
+        if self.mode == Mode::Player {
+            self.stop_player();
+        }
+        if !win::recycle(path) {
+            self.osd(tx("Löschen fehlgeschlagen", "Could not delete"), '\u{E783}');
+            return;
+        }
+        self.pics.retain(|p| p.path != path);
+        let removed = self.list.iter().position(|e| e.path == path);
+        if let Some(i) = removed {
+            self.list.remove(i);
+        }
+        self.osd(tx("In den Papierkorb verschoben", "Moved to the recycle bin"), '\u{E74D}');
+        if self.list.is_empty() {
+            self.cur = None;
+            self.mode = Mode::Start;
+        } else {
+            let i = self.idx.min(self.list.len() - 1);
+            self.go_to(i);
+        }
+        self.redraw();
+    }
+
+    // ============================================================ keyboard
+
+    pub fn on_key(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
+        let k = VIRTUAL_KEY(vk);
+        if self.ui.confirm.is_some() {
+            match k {
+                VK_RETURN | VK_DELETE => {
+                    if let Some(p) = self.ui.confirm.clone() {
+                        self.delete_now(&p);
+                    }
+                }
+                VK_ESCAPE => self.ui.confirm = None,
+                _ => return true,
+            }
+            self.redraw();
+            return true;
+        }
+        if self.ui.menu.is_some() && k == VK_ESCAPE {
+            self.ui.menu = None;
+            self.redraw();
+            return true;
+        }
+        if self.ui.settings && k == VK_ESCAPE {
+            self.ui.settings = false;
+            self.s.save();
+            self.redraw();
+            return true;
+        }
+        self.ui.last_move = util::now();
+        let player = self.mode == Mode::Player && !self.play.still;
+        let picture = matches!(self.mode, Mode::Picture | Mode::Svg);
+        match k {
+            VK_ESCAPE => {
+                if self.fullscreen {
+                    win::toggle_fullscreen(self);
+                } else {
+                    unsafe {
+                        let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            VK_F11 | VK_RETURN => win::toggle_fullscreen(self),
+            VK_SPACE if player => self.toggle_pause(),
+            VK_SPACE => self.go(1),
+            VK_LEFT if player && ctrl => self.seek_rel(-60.0),
+            VK_RIGHT if player && ctrl => self.seek_rel(60.0),
+            VK_LEFT if player => self.seek_rel(if shift { -1.0 } else { -5.0 }),
+            VK_RIGHT if player => self.seek_rel(if shift { 1.0 } else { 5.0 }),
+            VK_UP if player => self.change_volume(5.0),
+            VK_DOWN if player => self.change_volume(-5.0),
+            VK_LEFT | VK_PRIOR | VK_BACK => self.go(-1),
+            VK_RIGHT | VK_NEXT => self.go(1),
+            VK_UP if picture && !self.fit => self.pan_by(0.0, 80.0),
+            VK_DOWN if picture && !self.fit => self.pan_by(0.0, -80.0),
+            VK_UP => self.go(-1),
+            VK_DOWN => self.go(1),
+            VK_HOME if player => self.seek_abs(0.0, true),
+            VK_HOME => self.go_to(0),
+            VK_END => {
+                if !self.list.is_empty() {
+                    self.go_to(self.list.len() - 1)
+                }
+            }
+            VK_DELETE => self.ask_delete(),
+            VK_ADD | VK_OEM_PLUS if picture => self.zoom_center(1.25),
+            VK_SUBTRACT | VK_OEM_MINUS if picture => self.zoom_center(0.8),
+            VK_OEM_PLUS | VK_ADD if player => self.change_volume(5.0),
+            VK_OEM_MINUS | VK_SUBTRACT if player => self.change_volume(-5.0),
+            VK_0 | VK_NUMPAD0 => self.reset_view(false),
+            VK_1 | VK_NUMPAD1 => self.actual_size(),
+            VK_F if ctrl => {}
+            VK_F => {
+                if picture {
+                    self.toggle_fill()
+                } else {
+                    win::toggle_fullscreen(self)
+                }
+            }
+            VK_R => self.rotate(!shift),
+            VK_H => self.flip_h(),
+            VK_I => self.do_action(Action::Info),
+            VK_T => self.do_action(Action::Filmstrip),
+            VK_M if player => self.toggle_mute(),
+            VK_L if player => self.toggle_loop(),
+            VK_S if ctrl => {}
+            VK_S if player => self.cycle_track("sub"),
+            VK_A if player => self.cycle_track("audio"),
+            VK_OEM_COMMA if player => self.frame_step(true),
+            VK_OEM_PERIOD if player => self.frame_step(false),
+            VK_OEM_4 if player => self.step_speed(false),
+            VK_OEM_6 if player => self.step_speed(true),
+            VK_O if ctrl => self.do_action(if shift { Action::OpenFolder } else { Action::Open }),
+            VK_V if ctrl => self.paste(),
+            VK_C if ctrl && shift => self.do_action(Action::CopyPath),
+            VK_C if ctrl => self.copy_image(),
+            VK_E if ctrl => self.do_action(Action::ShowInFolder),
+            VK_OEM_COMMA if ctrl => self.do_action(Action::Settings),
+            VK_P if player => self.toggle_pause(),
+            _ => return false,
+        }
+        self.redraw();
+        true
+    }
+}
+
+/// Box-filtered n × n copy of a BGRA picture (opaque).
+fn tiny(px: &[u8], w: u32, h: u32, n: u32) -> Vec<u8> {
+    let mut out = vec![255u8; (n * n * 4) as usize];
+    for ty in 0..n {
+        let (y0, y1) = (ty * h / n, ((ty + 1) * h / n).max(ty * h / n + 1).min(h));
+        for tx_ in 0..n {
+            let (x0, x1) = (tx_ * w / n, ((tx_ + 1) * w / n).max(tx_ * w / n + 1).min(w));
+            let mut acc = [0u64; 3];
+            let mut cnt = 0u64;
+            for y in y0..y1 {
+                let row = (y * w * 4) as usize;
+                for x in x0..x1 {
+                    let i = row + (x * 4) as usize;
+                    acc[0] += px[i] as u64;
+                    acc[1] += px[i + 1] as u64;
+                    acc[2] += px[i + 2] as u64;
+                    cnt += 1;
+                }
+            }
+            let o = ((ty * n + tx_) * 4) as usize;
+            for c in 0..3 {
+                out[o + c] = (acc[c] / cnt.max(1)) as u8;
+            }
+        }
+    }
+    out
+}
+
+pub fn vol_icon(v: f64, muted: bool) -> char {
+    if muted || v <= 0.0 {
+        '\u{E74F}'
+    } else if v < 34.0 {
+        '\u{E993}'
+    } else if v < 67.0 {
+        '\u{E994}'
+    } else {
+        '\u{E995}'
+    }
+}
+
+pub fn track_label(t: &Track) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !t.title.is_empty() {
+        parts.push(t.title.clone());
+    }
+    if !t.lang.is_empty() {
+        parts.push(lang_name(&t.lang));
+    }
+    if parts.is_empty() {
+        parts.push(format!("#{}", t.id));
+    }
+    let mut s = parts.join(" · ");
+    if t.kind == "audio" && t.channels > 0 {
+        s.push_str(&format!(" · {}", channels(t.channels)));
+    }
+    s
+}
+
+pub fn channels(n: i64) -> String {
+    match n {
+        1 => "Mono".into(),
+        2 => "Stereo".into(),
+        6 => "5.1".into(),
+        8 => "7.1".into(),
+        n => format!("{n} {}", tx("Kanäle", "channels")),
+    }
+}
+
+pub fn lang_name(code: &str) -> String {
+    let de = util::german();
+    let n = match code.to_ascii_lowercase().as_str() {
+        "de" | "deu" | "ger" => ["Deutsch", "German"],
+        "en" | "eng" => ["Englisch", "English"],
+        "fr" | "fra" | "fre" => ["Französisch", "French"],
+        "es" | "spa" => ["Spanisch", "Spanish"],
+        "it" | "ita" => ["Italienisch", "Italian"],
+        "ja" | "jpn" => ["Japanisch", "Japanese"],
+        "ru" | "rus" => ["Russisch", "Russian"],
+        "pt" | "por" => ["Portugiesisch", "Portuguese"],
+        "nl" | "nld" | "dut" => ["Niederländisch", "Dutch"],
+        "pl" | "pol" => ["Polnisch", "Polish"],
+        "tr" | "tur" => ["Türkisch", "Turkish"],
+        "zh" | "chi" | "zho" => ["Chinesisch", "Chinese"],
+        "ko" | "kor" => ["Koreanisch", "Korean"],
+        _ => return code.to_string(),
+    };
+    n[if de { 0 } else { 1 }].to_string()
+}
+
+/// `\\?\C:\…` → `C:\…` (canonicalize adds the prefix).
+/// The path as the file system spells it, without the \\?\ prefix.
+pub fn canonical(arg: &str) -> PathBuf {
+    let p = PathBuf::from(arg);
+    std::fs::canonicalize(&p).map(|c| strip_verbatim(&c)).unwrap_or(p)
+}
+
+pub fn strip_verbatim(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{r}"))
+    } else if let Some(r) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(r)
+    } else {
+        p.to_path_buf()
+    }
+}

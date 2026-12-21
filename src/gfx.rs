@@ -1,0 +1,694 @@
+//! Drawing: Direct3D 11 device, a composition swap chain shown through DirectComposition *above*
+//! the child windows (mpv's video), Direct2D and DirectWrite on top. Everything is in DIPs.
+
+use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::System::Com::IStream;
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::core::{BOOL, Interface, PCWSTR, Result, w};
+use windows_numerics::{Matrix3x2, Vector2};
+
+use crate::util;
+
+pub type Rect = D2D_RECT_F;
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { left: x, top: y, right: x + w, bottom: y + h }
+}
+pub fn contains(r: &Rect, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+pub fn inset(r: &Rect, d: f32) -> Rect {
+    Rect { left: r.left + d, top: r.top + d, right: r.right - d, bottom: r.bottom - d }
+}
+pub fn rw(r: &Rect) -> f32 {
+    r.right - r.left
+}
+pub fn rh(r: &Rect) -> f32 {
+    r.bottom - r.top
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+pub const fn hex(v: u32) -> Color {
+    Color { r: ((v >> 16) & 255) as f32 / 255.0, g: ((v >> 8) & 255) as f32 / 255.0, b: (v & 255) as f32 / 255.0, a: 1.0 }
+}
+pub const fn hexa(v: u32, a: f32) -> Color {
+    let c = hex(v);
+    Color { r: c.r, g: c.g, b: c.b, a }
+}
+impl Color {
+    pub fn with_a(self, a: f32) -> Color {
+        Color { a, ..self }
+    }
+    pub fn mix(self, o: Color, t: f32) -> Color {
+        Color {
+            r: util::lerp(self.r, o.r, t),
+            g: util::lerp(self.g, o.g, t),
+            b: util::lerp(self.b, o.b, t),
+            a: util::lerp(self.a, o.a, t),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Font {
+    Ui,
+    UiSemi,
+    Small,
+    SmallSemi,
+    Caps,
+    Title,
+    Big,
+    Icon,
+    IconBig,
+    IconSmall,
+    Mono,
+}
+const FONT_COUNT: usize = 11;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+pub struct Gfx {
+    hwnd: HWND,
+    pub d3d: ID3D11Device,
+    swap: IDXGISwapChain1,
+    dcomp: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    visual: IDCompositionVisual,
+    overlay_shown: bool,
+    pub factory: ID2D1Factory1,
+    pub ctx: ID2D1DeviceContext,
+    pub dw: IDWriteFactory,
+    target: Option<ID2D1Bitmap1>,
+    brush: ID2D1SolidColorBrush,
+    grad_v: Option<ID2D1LinearGradientBrush>,
+    checker: Option<ID2D1BitmapBrush>,
+    fonts: Vec<IDWriteTextFormat>,
+    /// size in pixels and the scale DIP → pixel
+    pub px_w: u32,
+    pub px_h: u32,
+    pub scale: f32,
+    /// multiplies every alpha (fading the controls)
+    pub alpha: f32,
+    pub lost: bool,
+    pub ui_family: Vec<u16>,
+    /// drawing on the processor until the GPU is ready
+    pub warp: bool,
+    /// new swap chain whose first frame is not on screen yet
+    switch_pending: bool,
+}
+
+fn d2c(c: Color, alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a: c.a * alpha }
+}
+
+fn family_exists(dw: &IDWriteFactory, name: PCWSTR) -> bool {
+    unsafe {
+        let mut coll = None;
+        if dw.GetSystemFontCollection(&mut coll, false).is_err() {
+            return false;
+        }
+        let Some(coll) = coll else { return false };
+        let mut idx = 0u32;
+        let mut exists = BOOL(0);
+        coll.FindFamilyName(name, &mut idx, &mut exists).is_ok() && exists.as_bool()
+    }
+}
+
+/// Device, factories and fonts: everything that needs no window, made on a worker thread
+/// while the window is created (the driver load is the slowest part of the start).
+pub struct Prepared {
+    d3d: ID3D11Device,
+    dxgi: IDXGIDevice1,
+    factory2: IDXGIFactory2,
+    dcomp: IDCompositionDevice,
+    factory: ID2D1Factory1,
+    ctx: ID2D1DeviceContext,
+    brush: ID2D1SolidColorBrush,
+    dw: IDWriteFactory,
+    fonts: Vec<IDWriteTextFormat>,
+    ui_family: Vec<u16>,
+    warp: bool,
+}
+
+// handed over once, used by one thread at a time
+unsafe impl Send for Prepared {}
+
+impl Prepared {
+    pub fn is_warp(&self) -> bool {
+        self.warp
+    }
+}
+
+/// `warp`: Direct3D on the processor. Ready in a few milliseconds where the graphics driver
+/// needs 150–400 ms to load, so the first frames come from it while the GPU starts up.
+pub fn prepare(warp: bool) -> Result<Prepared> {
+    let t = util::now();
+    unsafe {
+        let mut d3d: Option<ID3D11Device> = None;
+        let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0];
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        let mut warp = warp;
+        if warp
+            || D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut d3d), None, None)
+                .is_err()
+        {
+            warp = true;
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut d3d), None, None)?;
+        }
+        let d3d = d3d.unwrap();
+        let dxgi: IDXGIDevice1 = d3d.cast()?;
+        let _ = dxgi.SetMaximumFrameLatency(1);
+        let adapter = dxgi.GetAdapter()?;
+        let factory2: IDXGIFactory2 = adapter.GetParent()?;
+        util::trace(&format!("D3D11 {} in {:.1} ms", if warp { "WARP" } else { "GPU" }, (util::now() - t) * 1000.0));
+        let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+
+        let opts = D2D1_FACTORY_OPTIONS { debugLevel: D2D1_DEBUG_LEVEL_NONE };
+        let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, Some(&opts))?;
+        let device = factory.CreateDevice(&dxgi)?;
+        let ctx = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+        ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        let brush = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
+        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+
+        let ui_family: Vec<u16> =
+            if family_exists(&dw, w!("Segoe UI Variable Text")) { util::wide("Segoe UI Variable Text") } else { util::wide("Segoe UI") };
+        let display: Vec<u16> =
+            if family_exists(&dw, w!("Segoe UI Variable Display")) { util::wide("Segoe UI Variable Display") } else { util::wide("Segoe UI") };
+        let icons: Vec<u16> =
+            if family_exists(&dw, w!("Segoe Fluent Icons")) { util::wide("Segoe Fluent Icons") } else { util::wide("Segoe MDL2 Assets") };
+        let mono = util::wide("Consolas");
+        let mk = |fam: &Vec<u16>, size: f32, weight: DWRITE_FONT_WEIGHT| -> Result<IDWriteTextFormat> {
+            let f = dw.CreateTextFormat(PCWSTR(fam.as_ptr()), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            Ok(f)
+        };
+        let fonts = vec![
+            mk(&ui_family, 12.5, DWRITE_FONT_WEIGHT_NORMAL)?,
+            mk(&ui_family, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            mk(&ui_family, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
+            mk(&ui_family, 11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            mk(&ui_family, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            mk(&display, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            mk(&display, 22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            mk(&icons, 16.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            mk(&icons, 20.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            mk(&icons, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            mk(&mono, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+        ];
+        debug_assert_eq!(fonts.len(), FONT_COUNT);
+        util::trace(&format!("Grafik vorbereitet in {:.1} ms", (util::now() - t) * 1000.0));
+        Ok(Prepared { d3d, dxgi, factory2, dcomp, factory, ctx, brush, dw, fonts, ui_family, warp })
+    }
+}
+
+impl Gfx {
+    pub fn new(hwnd: HWND, px_w: u32, px_h: u32, scale: f32) -> Result<Gfx> {
+        Gfx::with(prepare(false)?, hwnd, px_w, px_h, scale)
+    }
+
+    /// Finishes what `prepare` began on another thread: the swap chain and the window target.
+    pub fn with(p: Prepared, hwnd: HWND, px_w: u32, px_h: u32, scale: f32) -> Result<Gfx> {
+        let t = util::now();
+        let Prepared { d3d, dxgi, factory2, dcomp, factory, ctx, brush, dw, fonts, ui_family, warp } = p;
+        unsafe {
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: px_w.max(1),
+                Height: px_h.max(1),
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: 0,
+                ..Default::default()
+            };
+            let swap = factory2.CreateSwapChainForComposition(&dxgi, &desc, None)?;
+            // topmost: the drawing lies above the child windows, i.e. over mpv's video
+            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = dcomp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            dcomp.Commit()?;
+
+            let mut g = Gfx {
+                hwnd,
+                d3d,
+                swap,
+                dcomp,
+                _target: target,
+                visual,
+                overlay_shown: true,
+                factory,
+                ctx,
+                dw,
+                target: None,
+                brush,
+                grad_v: None,
+                checker: None,
+                fonts,
+                px_w: px_w.max(1),
+                px_h: px_h.max(1),
+                scale,
+                alpha: 1.0,
+                lost: false,
+                ui_family,
+                warp,
+                switch_pending: false,
+            };
+            g.bind_target()?;
+            util::trace(&format!("Swapchain in {:.1} ms", (util::now() - t) * 1000.0));
+            Ok(g)
+        }
+    }
+
+    fn bind_target(&mut self) -> Result<()> {
+        unsafe {
+            let surface: IDXGISurface = self.swap.GetBuffer(0)?;
+            let dpi = 96.0 * self.scale;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: dpi,
+                dpiY: dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let bmp = self.ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+            self.ctx.SetTarget(&bmp);
+            self.ctx.SetDpi(dpi, dpi);
+            self.target = Some(bmp);
+        }
+        Ok(())
+    }
+
+    pub fn resize(&mut self, px_w: u32, px_h: u32, scale: f32) {
+        let (px_w, px_h) = (px_w.max(1), px_h.max(1));
+        if px_w == self.px_w && px_h == self.px_h && (scale - self.scale).abs() < 1e-4 {
+            return;
+        }
+        self.px_w = px_w;
+        self.px_h = px_h;
+        self.scale = scale;
+        unsafe {
+            self.ctx.SetTarget(None);
+            self.target = None;
+            if self.swap.ResizeBuffers(0, px_w, px_h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)).is_err() {
+                self.lost = true;
+                return;
+            }
+        }
+        if self.bind_target().is_err() {
+            self.lost = true;
+        }
+    }
+
+    /// Size in DIPs.
+    pub fn size(&self) -> (f32, f32) {
+        (self.px_w as f32 / self.scale, self.px_h as f32 / self.scale)
+    }
+
+    pub fn begin(&mut self, clear: Color) {
+        unsafe {
+            self.ctx.BeginDraw();
+            self.ctx.SetTransform(&Matrix3x2::identity());
+            self.ctx.Clear(Some(&d2c(clear, 1.0)));
+        }
+    }
+
+    pub fn end(&mut self) {
+        unsafe {
+            if self.ctx.EndDraw(None, None).is_err() {
+                self.lost = true;
+                return;
+            }
+            let hr = self.swap.Present(1, DXGI_PRESENT(0));
+            if hr.is_err() {
+                self.lost = true;
+            }
+            if self.switch_pending {
+                // the new chain has its first frame: show it instead of the old one
+                self.switch_pending = false;
+                if self.overlay_shown {
+                    let _ = self.visual.SetContent(&self.swap);
+                }
+                let _ = self.dcomp.Commit();
+            }
+        }
+    }
+
+    /// Moves drawing to the device in `p` (the GPU). The composition visual stays, only its
+    /// swap chain is replaced once the new one holds a frame, so nothing flickers. Bitmaps of
+    /// the old device are invalid afterwards.
+    pub fn adopt(&mut self, p: Prepared) -> Result<()> {
+        let t = util::now();
+        unsafe {
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: self.px_w,
+                Height: self.px_h,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: 0,
+                ..Default::default()
+            };
+            let swap = p.factory2.CreateSwapChainForComposition(&p.dxgi, &desc, None)?;
+            self.ctx.SetTarget(None);
+            self.target = None;
+            self.d3d = p.d3d;
+            self.swap = swap;
+            self.factory = p.factory;
+            self.ctx = p.ctx;
+            self.brush = p.brush;
+            self.grad_v = None;
+            self.checker = None;
+            self.warp = p.warp;
+            self.bind_target()?;
+            self.switch_pending = true;
+        }
+        util::trace(&format!("auf GPU umgestellt in {:.1} ms", (util::now() - t) * 1000.0));
+        Ok(())
+    }
+
+    /// Removes the drawing from the composition while nothing of it is visible, so the video
+    /// can go straight to the screen (independent flip).
+    pub fn show_overlay(&mut self, on: bool) {
+        if on == self.overlay_shown {
+            return;
+        }
+        self.overlay_shown = on;
+        unsafe {
+            let _ = if on { self.visual.SetContent(&self.swap) } else { self.visual.SetContent(None) };
+            let _ = self.dcomp.Commit();
+        }
+    }
+
+    pub fn overlay_shown(&self) -> bool {
+        self.overlay_shown
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    // ------------------------------------------------------------ primitives
+
+    fn b(&self, c: Color) -> &ID2D1SolidColorBrush {
+        unsafe { self.brush.SetColor(&d2c(c, self.alpha)) };
+        &self.brush
+    }
+
+    pub fn set_transform(&self, m: &Matrix3x2) {
+        unsafe { self.ctx.SetTransform(m) }
+    }
+    pub fn reset_transform(&self) {
+        unsafe { self.ctx.SetTransform(&Matrix3x2::identity()) }
+    }
+
+    pub fn fill(&self, r: Rect, c: Color) {
+        unsafe { self.ctx.FillRectangle(&r, self.b(c)) }
+    }
+    pub fn fill_round(&self, r: Rect, radius: f32, c: Color) {
+        let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        unsafe { self.ctx.FillRoundedRectangle(&rr, self.b(c)) }
+    }
+    pub fn stroke_round(&self, r: Rect, radius: f32, c: Color, w: f32) {
+        let r = inset(&r, w / 2.0);
+        let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        unsafe { self.ctx.DrawRoundedRectangle(&rr, self.b(c), w, None) }
+    }
+    pub fn circle(&self, cx: f32, cy: f32, r: f32, c: Color) {
+        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
+        unsafe { self.ctx.FillEllipse(&e, self.b(c)) }
+    }
+    pub fn ring(&self, cx: f32, cy: f32, r: f32, c: Color, w: f32) {
+        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
+        unsafe { self.ctx.DrawEllipse(&e, self.b(c), w, None) }
+    }
+    pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: Color, w: f32) {
+        unsafe { self.ctx.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, self.b(c), w, None) }
+    }
+
+    /// Soft shadow under a rounded box, from a few widening translucent layers.
+    pub fn shadow(&self, r: Rect, radius: f32, strength: f32) {
+        for i in 1..=6 {
+            let d = i as f32 * 2.2;
+            let rr = Rect { left: r.left - d, top: r.top - d + 4.0, right: r.right + d, bottom: r.bottom + d + 4.0 };
+            self.fill_round(rr, radius + d, hexa(0x000000, 0.055 * strength));
+        }
+    }
+
+    /// Vertical gradient from `top` to `bottom` colour.
+    pub fn fill_vgrad(&mut self, r: Rect, top: Color, bottom: Color) {
+        unsafe {
+            // a smooth ease (three stops) looks calmer than a straight ramp
+            let mid = top.mix(bottom, 0.62);
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: d2c(top, self.alpha) },
+                D2D1_GRADIENT_STOP { position: 0.45, color: d2c(mid, self.alpha) },
+                D2D1_GRADIENT_STOP { position: 1.0, color: d2c(bottom, self.alpha) },
+            ];
+            let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(&self.ctx, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { X: r.left, Y: r.top },
+                endPoint: Vector2 { X: r.left, Y: r.bottom },
+            };
+            if let Ok(b) = self.ctx.CreateLinearGradientBrush(&props, None, &coll) {
+                self.ctx.FillRectangle(&r, &b);
+            }
+            self.grad_v = None;
+        }
+    }
+
+    pub fn fmt(&self, f: Font) -> &IDWriteTextFormat {
+        &self.fonts[f as usize]
+    }
+
+    /// One line of text in `r`, vertically centred.
+    pub fn text(&self, s: &str, f: Font, r: Rect, c: Color, align: Align) {
+        let w = util::wstr(s);
+        self.text_w(&w, f, r, c, align);
+    }
+
+    pub fn text_w(&self, w: &[u16], f: Font, r: Rect, c: Color, align: Align) {
+        let fmt = self.fmt(f);
+        unsafe {
+            let _ = fmt.SetTextAlignment(match align {
+                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            });
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+            let sign = self.dw.CreateEllipsisTrimmingSign(fmt).ok();
+            let _ = fmt.SetTrimming(&trim, sign.as_ref());
+            self.ctx.DrawText(w, fmt, &r, self.b(c), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+
+    /// Wrapped text from the top of `r`; returns the height used.
+    pub fn text_wrap(&self, s: &str, f: Font, r: Rect, c: Color) -> f32 {
+        let w = util::wstr(s);
+        unsafe {
+            let Ok(layout) = self.dw.CreateTextLayout(&w, self.fmt(f), rw(&r), rh(&r).max(1.0)) else { return 0.0 };
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            self.ctx.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &layout, self.b(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = layout.GetMetrics(&mut m);
+            m.height
+        }
+    }
+
+    pub fn measure(&self, s: &str, f: Font) -> f32 {
+        let w = util::wstr(s);
+        unsafe {
+            let Ok(layout) = self.dw.CreateTextLayout(&w, self.fmt(f), 10000.0, 100.0) else { return 0.0 };
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = layout.GetMetrics(&mut m);
+            m.widthIncludingTrailingWhitespace
+        }
+    }
+
+    /// A glyph of the icon font, centred on (cx, cy).
+    pub fn icon(&self, glyph: char, f: Font, cx: f32, cy: f32, c: Color) {
+        let mut buf = [0u16; 2];
+        let s = glyph.encode_utf16(&mut buf);
+        let r = Rect { left: cx - 20.0, top: cy - 20.0, right: cx + 20.0, bottom: cy + 20.0 };
+        let fmt = self.fmt(f);
+        unsafe {
+            let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            self.ctx.DrawText(s, fmt, &r, self.b(c), D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+
+    pub fn push_clip(&self, r: Rect) {
+        unsafe { self.ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) }
+    }
+    pub fn pop_clip(&self) {
+        unsafe { self.ctx.PopAxisAlignedClip() }
+    }
+
+    /// Clips to a rounded rectangle until `pop_layer`.
+    pub fn push_round(&self, r: Rect, radius: f32) {
+        unsafe {
+            let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+            let Ok(geo) = self.factory.CreateRoundedRectangleGeometry(&rr) else {
+                self.ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                return;
+            };
+            let p = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: r,
+                geometricMask: std::mem::ManuallyDrop::new(Some(geo.cast().unwrap())),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.ctx.PushLayer(&p, None);
+            let _ = std::mem::ManuallyDrop::into_inner(p.geometricMask);
+        }
+    }
+    pub fn pop_layer(&self) {
+        unsafe { self.ctx.PopLayer() }
+    }
+
+    // ------------------------------------------------------------ bitmaps
+
+    /// GPU bitmap from premultiplied BGRA pixels.
+    pub fn bitmap(&self, w: u32, h: u32, stride: u32, pixels: &[u8], opaque: bool) -> Option<ID2D1Bitmap1> {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: if opaque { D2D1_ALPHA_MODE_IGNORE } else { D2D1_ALPHA_MODE_PREMULTIPLIED },
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        unsafe { self.ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as *const _), stride, &props).ok() }
+    }
+
+    pub fn draw_bitmap(&self, bmp: &ID2D1Bitmap1, dest: Rect, opacity: f32, mode: D2D1_INTERPOLATION_MODE) {
+        unsafe { self.ctx.DrawBitmap(bmp, Some(&dest), opacity * self.alpha, mode, None, None) }
+    }
+
+    pub fn draw_bitmap_src(&self, bmp: &ID2D1Bitmap1, dest: Rect, src: Rect, opacity: f32, mode: D2D1_INTERPOLATION_MODE) {
+        unsafe { self.ctx.DrawBitmap(bmp, Some(&dest), opacity * self.alpha, mode, Some(&src), None) }
+    }
+
+    /// Fills `r` with a fine grey checkerboard (behind transparent pictures).
+    pub fn checkerboard(&mut self, r: Rect) {
+        unsafe {
+            if self.checker.is_none() {
+                let n = 8u32;
+                let mut px = vec![0u8; (n * n * 4 * 4) as usize];
+                for y in 0..2 * n {
+                    for x in 0..2 * n {
+                        let dark = ((x / n) + (y / n)) % 2 == 0;
+                        let v = if dark { 0x2A } else { 0x36 };
+                        let i = ((y * 2 * n + x) * 4) as usize;
+                        px[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+                    }
+                }
+                if let Some(bmp) = self.bitmap(2 * n, 2 * n, 2 * n * 4, &px, true) {
+                    let bp = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                        extendModeX: D2D1_EXTEND_MODE_WRAP,
+                        extendModeY: D2D1_EXTEND_MODE_WRAP,
+                        interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    };
+                    self.checker = self.ctx.CreateBitmapBrush(&bmp, Some(&bp), None).ok().and_then(|b| b.cast().ok());
+                }
+            }
+            if let Some(b) = &self.checker {
+                b.SetOpacity(self.alpha);
+                self.ctx.FillRectangle(&r, b);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ svg
+
+    pub fn svg(&self, data: &[u8], vw: f32, vh: f32) -> Option<ID2D1SvgDocument> {
+        unsafe {
+            let ctx5: ID2D1DeviceContext5 = self.ctx.cast().ok()?;
+            let stream: IStream = SHCreateMemStream(Some(data))?;
+            ctx5.CreateSvgDocument(&stream, D2D_SIZE_F { width: vw.max(1.0), height: vh.max(1.0) }).ok()
+        }
+    }
+
+    pub fn draw_svg(&self, doc: &ID2D1SvgDocument) {
+        unsafe {
+            if let Ok(ctx5) = self.ctx.cast::<ID2D1DeviceContext5>() {
+                ctx5.DrawSvgDocument(doc);
+            }
+        }
+    }
+
+    /// Window client area in pixels.
+    pub fn client_px(hwnd: HWND) -> (u32, u32) {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut r);
+        }
+        ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+    }
+}
+
+/// The intrinsic size of an SVG (width/height, else viewBox), for fitting.
+pub fn svg_size(data: &[u8]) -> (f32, f32) {
+    let s = String::from_utf8_lossy(&data[..data.len().min(4096)]);
+    let Some(start) = s.find("<svg") else { return (512.0, 512.0) };
+    let tag = &s[start..s[start..].find('>').map(|e| start + e).unwrap_or(s.len())];
+    let attr = |name: &str| -> Option<String> {
+        let i = tag.find(&format!(" {name}="))? + name.len() + 2;
+        let q = tag[i..].chars().next()?;
+        let rest = &tag[i + 1..];
+        Some(rest[..rest.find(q)?].to_string())
+    };
+    let num = |v: &str| -> Option<f32> {
+        let v = v.trim().trim_end_matches("px");
+        if v.ends_with('%') { None } else { v.parse().ok() }
+    };
+    if let (Some(w), Some(h)) = (attr("width").and_then(|v| num(&v)), attr("height").and_then(|v| num(&v))) {
+        if w > 0.0 && h > 0.0 {
+            return (w, h);
+        }
+    }
+    if let Some(vb) = attr("viewBox") {
+        let n: Vec<f32> = vb.split(|c: char| c == ' ' || c == ',').filter_map(|x| x.parse().ok()).collect();
+        if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 {
+            return (n[2], n[3]);
+        }
+    }
+    (512.0, 512.0)
+}

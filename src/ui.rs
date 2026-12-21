@@ -61,6 +61,8 @@ pub fn draw_logo(g: &Gfx, r: Rect) {
 pub const RED: Color = hex(0xE5484D);
 pub const CLOSE_RED: Color = hex(0xC42B1C);
 pub const HOVER: Color = hexa(0xFFFFFF, 0.08);
+/// volume above 100 %
+pub const AMP: Color = hex(0xF0B45A);
 /// marked text
 pub const SELECT: Color = hexa(0x4A7BD0, 0.42);
 pub const CARD: Color = hex(0x1A1D24);
@@ -220,6 +222,8 @@ pub fn rows() -> Vec<SRow> {
         // ---- video and music
         row(3, play, ("Hardware-Dekodierung", "Hardware decoding"), ("Die Grafikkarte entlastet den Prozessor (empfohlen)", "The graphics card relieves the processor (recommended)"), NOKEY,
             Toggle(|s| s.hwdec, |s, v| s.hwdec = v)),
+        row(3, play, ("Höchste Lautstärke", "Highest volume"), ("Über 100 % verstärkt der Player den Ton wie VLC; laute Stellen können übersteuern", "Above 100 % the player amplifies the sound like VLC; loud parts may distort"), NOKEY,
+            Choice(&[("100 %", "100 %"), ("125 %", "125 %"), ("150 %", "150 %"), ("200 %", "200 %")], |s| [100, 125, 150, 200].iter().position(|m| *m == s.vol_max).unwrap_or(2), |s, v| s.vol_max = [100, 125, 150, 200][v.min(3)])),
         row(3, play, ("Dort weitermachen, wo ich war", "Resume where I left off"), ("Videos ab einer Minute merken sich die Stelle", "Videos of a minute or more remember the spot"), NOKEY,
             Toggle(|s| s.resume, |s, v| s.resume = v)),
         row(3, play, ("Nächsten Titel abspielen", "Play the next song"), ("Musik läuft im Ordner weiter", "Music continues through the folder"), NOKEY,
@@ -1682,10 +1686,19 @@ impl App {
         let vr = rect(rx + 6.0, by + 12.0, 64.0, 14.0);
         self.ui.vol_rect = vr;
         let vcy = (vr.top + vr.bottom) / 2.0;
+        // the bar goes to the highest volume; past 100 % it turns amber (amplified, like VLC)
+        let vmax = self.s.vol_max.max(100) as f32;
+        let at100 = 64.0 * 100.0 / vmax;
         g.fill_round(rect(vr.left, vcy - 2.0, 64.0, 4.0), 2.0, hexa(0xFFFFFF, 0.18));
-        let vf = ((if p.muted { 0.0 } else { p.volume }) / 100.0).clamp(0.0, 1.5) as f32 / 1.5 * 1.5;
-        let vfw = (64.0 * vf.min(1.0)).max(0.0);
-        g.fill_round(rect(vr.left, vcy - 2.0, vfw.max(4.0), 4.0), 2.0, if p.volume > 100.0 { hex(0xFFC56E) } else { T1 });
+        let vf = ((if p.muted { 0.0 } else { p.volume }) as f32 / vmax).clamp(0.0, 1.0);
+        let vfw = (64.0 * vf).max(0.0);
+        g.fill_round(rect(vr.left, vcy - 2.0, vfw.min(at100).max(4.0), 4.0), 2.0, T1);
+        if vfw > at100 {
+            g.fill_round(rect(vr.left + at100 - 2.0, vcy - 2.0, vfw - at100 + 2.0, 4.0), 2.0, AMP);
+        }
+        if vmax > 100.0 {
+            g.fill(rect(vr.left + at100 - 0.5, vcy - 5.0, 1.0, 10.0), hexa(0xFFFFFF, 0.45));
+        }
         if hv == Hit::Volume || self.ui.drag == Drag::Volume {
             g.circle(vr.left + vfw, vcy, 5.5, hex(0xFFFFFF));
         }
@@ -2530,7 +2543,11 @@ impl App {
                     t("Ton aus", "Mute", "M", "M")
                 }
             }
-            Hit::Volume => t("Lautstärke", "Volume", "↑ ↓", "↑ ↓"),
+            Hit::Volume => Some((
+                format!("{} {:.0} %", tx("Lautstärke", "Volume"), self.play.volume),
+                if self.s.vol_max > 100 { tx("Über 100 % wird der Ton verstärkt", "Above 100 % the sound is amplified").to_string() } else { String::new() },
+                "↑ ↓".to_string(),
+            )),
             Hit::Subs => t("Untertitel", "Subtitles", "S", "S"),
             Hit::AudioTrack => t("Tonspur", "Audio track", "A", "A"),
             Hit::Speed => t("Geschwindigkeit", "Speed", "", ""),
@@ -3465,11 +3482,7 @@ impl App {
                     self.seek_abs(t, false);
                 }
             }
-            Drag::Volume => {
-                let r = self.ui.vol_rect;
-                let f = ((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64;
-                self.set_volume(f * 100.0);
-            }
+            Drag::Volume => self.volume_at(x),
             Drag::Pan { y: py, moved: m, .. } if self.grid.is_some() => {
                 if m || (y - py).abs() > 4.0 {
                     if let Some(gr) = &mut self.grid {
@@ -3596,8 +3609,7 @@ impl App {
             }
             Hit::Volume => {
                 self.ui.drag = Drag::Volume;
-                let r = self.ui.vol_rect;
-                self.set_volume(((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64 * 100.0);
+                self.volume_at(x);
             }
             Hit::SettingsPanel => {
                 self.ui.drag = Drag::Scroll { y, start: self.ui.settings_scroll };
@@ -3743,6 +3755,17 @@ impl App {
             return;
         }
         self.open_context_menu(x, y);
+    }
+
+    /// The volume at a point of the bar; it sticks to 100 % on the way past.
+    fn volume_at(&mut self, x: f32) {
+        let r = self.ui.vol_rect;
+        let max = self.s.vol_max.max(100) as f64;
+        let mut v = ((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64 * max;
+        if max > 100.0 && (v - 100.0).abs() < max * 0.04 {
+            v = 100.0;
+        }
+        self.set_volume(v);
     }
 
     pub fn on_xbutton(&mut self, back: bool) {
@@ -4163,6 +4186,14 @@ impl App {
                 2 => false,
                 _ => util::system_is_german(),
             });
+        }
+        if s.vol_max != before.vol_max {
+            if let Some(m) = &self.mpv {
+                m.set_f64("volume-max", s.vol_max as f64);
+            }
+            if self.play.volume > s.vol_max as f64 {
+                self.set_volume(s.vol_max as f64);
+            }
         }
         if s.on_top != before.on_top {
             win::set_on_top(self.hwnd, s.on_top);

@@ -2552,7 +2552,7 @@ impl App {
     // ============================================================ player
 
     pub fn mpv_options(&self) -> Vec<(&'static str, String)> {
-        let vol = if self.s.volume > 0.0 { self.s.volume } else { 100.0 };
+        let vol = if self.s.volume > 0.0 { self.s.volume.min(self.s.vol_max as f64) } else { 100.0 };
         // compiled shaders are kept: gpu-next builds them only once instead of on every start
         let cache = util::cache_dir().join("mpv");
         let mut v = vec![
@@ -2585,7 +2585,7 @@ impl App {
             ("image-display-duration", "inf".into()),
             ("volume", format!("{vol:.0}")),
             ("mute", if self.s.muted { "yes".into() } else { "no".into() }),
-            ("volume-max", "150".into()),
+            ("volume-max", self.s.vol_max.to_string()),
             ("sub-auto", "fuzzy".into()),
             ("audio-file-auto", "fuzzy".into()),
             ("sub-font", "Segoe UI Semibold".into()),
@@ -3054,13 +3054,13 @@ impl App {
     }
 
     pub fn change_volume(&mut self, d: f64) {
-        let v = (self.play.volume + d).clamp(0.0, 150.0);
+        let v = (self.play.volume + d).clamp(0.0, self.s.vol_max as f64);
         self.set_volume(v);
     }
 
     pub fn set_volume(&mut self, v: f64) {
         let Some(m) = &self.mpv else { return };
-        let v = (v / 1.0).round().clamp(0.0, 150.0);
+        let v = v.round().clamp(0.0, self.s.vol_max as f64);
         m.set_f64("volume", v);
         if self.play.muted {
             m.set_flag("mute", false);

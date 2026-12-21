@@ -108,6 +108,8 @@ pub struct Settings {
     /// sleep timer: close the program instead of pausing
     pub sleep_quit: bool,
     pub volume: f64,
+    /// how loud the player may get, in percent (over 100 amplifies, like VLC)
+    pub vol_max: u16,
     pub muted: bool,
     pub single_instance: bool,
     /// window size at start: 0 as last time, 1 fitted to the media, 2 own size
@@ -184,6 +186,7 @@ impl Default for Settings {
             sleep_steps: 0,
             sleep_quit: false,
             volume: 100.0,
+            vol_max: 150,
             muted: false,
             single_instance: true,
             start_size: 1,
@@ -291,7 +294,8 @@ impl Settings {
                 "pip_size" => s.pip_size = v.parse().unwrap_or(1).min(2),
                 "sleep_steps" => s.sleep_steps = v.parse().unwrap_or(0).min(2),
                 "sleep_quit" => s.sleep_quit = b(v),
-                "volume" => s.volume = v.parse().unwrap_or(100.0f64).clamp(0.0, 150.0),
+                "volume" => s.volume = v.parse().unwrap_or(100.0f64).clamp(0.0, 200.0),
+                "vol_max" => s.vol_max = [100, 125, 150, 200].into_iter().find(|m| v.trim() == m.to_string()).unwrap_or(150),
                 "muted" => s.muted = b(v),
                 "single_instance" => s.single_instance = b(v),
                 "fit_window" => old_fit = Some(b(v)),
@@ -409,6 +413,7 @@ impl Settings {
         kv("sleep_steps", self.sleep_steps.to_string());
         kv("sleep_quit", o(self.sleep_quit).into());
         kv("volume", format!("{:.0}", self.volume));
+        kv("vol_max", self.vol_max.to_string());
         kv("muted", o(self.muted).into());
         kv("single_instance", o(self.single_instance).into());
         kv("start_size", self.start_size.to_string());

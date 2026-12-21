@@ -1,6 +1,6 @@
 [package]
 name = "gimbo-viewer"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Gimbo Viewer: a lean, fast viewer for images, video and music"
 license = "GPL-3.0-or-later"

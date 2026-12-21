@@ -109,7 +109,7 @@ In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches li
 - **Formats:** Gimbo Viewer opens pictures through the Windows codecs. If one is missing (for example HEIC without the *HEIF Image Extensions*), FFmpeg in libmpv takes over. Animated GIF and WebP play through mpv. EPS/AI, MIDI and DICOM are not opened.
 - **Office files** show through the preview Windows has for them; without Office or a fitting preview handler the area stays empty.
 - **Updates:** Gimbo Viewer installs only packages signed with the Gimbo key. In a portable folder it replaces itself when the folder is writable.
-- **Settings** are in `%APPDATA%\Gimbo Viewer`; thumbnails, unpacked archives and mpv's shader cache in `%LOCALAPPDATA%\Gimbo Viewer\cache`. To remove it, uninstall (or delete the program folder) and delete these two folders.
+- **Settings** are in `%APPDATA%\Gimbo Viewer`; thumbnails, unpacked archives (up to 4 GB, deleted after three days unopened) and mpv's shader cache in `%LOCALAPPDATA%\Gimbo Viewer\cache`. To remove it, uninstall (or delete the program folder) and delete these two folders.
 - **Network:** Gimbo Viewer connects only to GitHub for the update check (can be turned off) and to links you open yourself. No account, no telemetry.
 
 <p align="center"><img src="docs/banner.png" width="760" alt="Gimbo Viewer"></p>

@@ -12,7 +12,7 @@
 
 </div>
 
-## 0.1.0
+## 1.0.0
 
 - First version: pictures, videos, music, documents and 3D models in one window that is there in under 0.1 seconds
 - Over 180 formats: pictures through the Windows codecs, JPEG twice as fast with zune-jpeg, RAW even without a codec, video and music through libmpv with hardware decoding and HDR

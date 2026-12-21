@@ -109,7 +109,7 @@ In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet b
 - **Formate:** Bilder öffnet Gimbo Viewer über die Codecs von Windows. Fehlt einer (zum Beispiel HEIC ohne die *HEIF-Bilderweiterung*), übernimmt FFmpeg in libmpv. Animierte GIF und WebP laufen über mpv. EPS/AI, MIDI und DICOM öffnet Gimbo Viewer nicht.
 - **Office-Dateien** zeigt Gimbo Viewer über die Vorschau, die Windows dafür hat; ohne Office oder einen passenden Vorschau-Handler bleibt die Fläche leer.
 - **Updates:** Gimbo Viewer installiert nur Pakete, die mit dem Gimbo-Schlüssel signiert sind. Im portablen Ordner tauscht es sich selbst aus, wenn der Ordner beschreibbar ist.
-- **Einstellungen** liegen in `%APPDATA%\Gimbo Viewer`, Vorschaubilder, entpackte Archive und der Shader-Speicher von mpv in `%LOCALAPPDATA%\Gimbo Viewer\cache`. Zum Entfernen deinstallieren (oder den Programmordner löschen) und diese beiden Ordner löschen.
+- **Einstellungen** liegen in `%APPDATA%\Gimbo Viewer`, Vorschaubilder, entpackte Archive (bis 4 GB, nach drei Tagen ohne Öffnen gelöscht) und der Shader-Speicher von mpv in `%LOCALAPPDATA%\Gimbo Viewer\cache`. Zum Entfernen deinstallieren (oder den Programmordner löschen) und diese beiden Ordner löschen.
 - **Netz:** Gimbo Viewer verbindet sich nur mit GitHub für die Update-Prüfung (abschaltbar) und mit Links, die du selbst öffnest. Kein Konto, keine Telemetrie.
 
 <p align="center"><img src="docs/banner.png" width="760" alt="Gimbo Viewer"></p>

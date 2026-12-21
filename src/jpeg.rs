@@ -22,6 +22,8 @@ fn find_orientation(tiff: &[u8]) -> Option<(usize, bool)> {
     for i in 0..n.min(512) {
         let e = ifd + 2 + i * 12;
         if u16_at(e)? == 0x0112 && u16_at(e + 2)? == 3 {
+            // the value itself must be inside the block: a cut-off entry would be written past it
+            u16_at(e + 8)?;
             return Some((e + 8, be));
         }
     }
@@ -188,6 +190,21 @@ fn add_orientation(data: &[u8], pos: usize, len: usize, o: u16) -> Option<Vec<u8
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cut_off_orientation_entry_is_not_written() {
+        // EXIF whose only entry ends right after its type: the value lies past the block
+        let mut d = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x16];
+        d.extend_from_slice(b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03");
+        assert_eq!(super::find_orientation(&d[12..]), None);
+        // a picture follows: its bytes must stay as they were
+        let mut with_more = d.clone();
+        with_more.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x04, 0xAA, 0xBB, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
+        if let Some(out) = super::with_orientation(&with_more, 6) {
+            assert!(out.windows(4).any(|w| w == [0xFF, 0xDB, 0x00, 0x04]) && out.windows(2).any(|w| w == [0xAA, 0xBB]));
+        }
+        let _ = super::with_orientation(&d, 6);
+    }
+
     use super::*;
 
     #[test]

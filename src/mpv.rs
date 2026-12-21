@@ -234,6 +234,18 @@ fn api() -> Result<&'static Api, String> {
     API.get_or_init(load).as_ref().map_err(Clone::clone)
 }
 
+/// Loads libmpv on a background thread (after `delay_ms`), so the first video or song does
+/// not wait for the 100-MB library; whoever needs it first waits only for the rest.
+pub fn preload(delay_ms: u64) {
+    if !available() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("mpv-load".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        let _ = api();
+    });
+}
+
 pub fn available() -> bool {
     dll_path().is_some()
 }

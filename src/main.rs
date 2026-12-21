@@ -103,6 +103,10 @@ fn main() {
     // graphics device and fonts load in parallel with the window
     // (on the processor first: ready in milliseconds, the GPU follows)
     let prepared = std::thread::spawn(|| gfx::prepare(true));
+    // libmpv: right away for a video or song, otherwise just after the first picture (before the
+    // idle player is made on the window thread, which then finds it loaded)
+    let av = open.as_ref().is_some_and(|p| media::is_url(p) || matches!(media::kind_of(std::path::Path::new(p)), media::Kind::Video | media::Kind::Audio | media::Kind::Disc));
+    mpv::preload(if av { 0 } else { 250 });
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);

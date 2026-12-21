@@ -2918,19 +2918,18 @@ impl App {
                 }
                 PROP_AOUT => {
                     if let Val::Node(n) = v {
-                        // the speakers as Windows has them, else what mpv opened
-                        let layout = speaker_layout().map(str::to_string).unwrap_or_else(|| n.get("channels").str());
-                        let out = out_format(&layout, n.get("samplerate").i64());
-                        if out.is_some() && out != self.aout {
-                            self.aout = out;
-                            if let Some((l, r)) = &self.aout {
-                                self.s.audio_out = format!("{l}@{r}");
-                            }
-                            util::trace(&format!("Ausgabe: {:?}", self.aout));
-                            if self.boost > 100.0 {
-                                if let Some(m) = &self.mpv {
-                                    m.set_str("af", &af_chain(self.s.normalize, self.boost, self.aout.as_ref()));
-                                }
+                        // the speakers as Windows has them, asked only while amplifying (it costs a
+                        // COM round on every file); else only the sample rate is kept, as mpv's
+                        // channels are the file's (5.1), not the speakers'
+                        let layout = if self.boost > 100.0 {
+                            Some(speaker_layout().map(str::to_string).unwrap_or_else(|| n.get("channels").str()))
+                        } else {
+                            self.aout.as_ref().map(|a| a.0.clone())
+                        };
+                        let out = layout.and_then(|l| out_format(&l, n.get("samplerate").i64()));
+                        if self.store_aout(out) && self.boost > 100.0 {
+                            if let Some(m) = &self.mpv {
+                                m.set_str("af", &af_chain(self.s.normalize, self.boost, self.aout.as_ref()));
                             }
                         }
                     }
@@ -3196,9 +3195,32 @@ impl App {
         self.set_volume(v);
     }
 
+    /// Keeps the output format the boost mixes down to; true when it changed.
+    fn store_aout(&mut self, out: Option<(String, i64)>) -> bool {
+        if out.is_none() || out == self.aout {
+            return false;
+        }
+        self.aout = out;
+        if let Some((l, r)) = &self.aout {
+            self.s.audio_out = format!("{l}@{r}");
+        }
+        util::trace(&format!("Ausgabe: {:?}", self.aout));
+        true
+    }
+
     pub fn set_volume(&mut self, v: f64) {
-        let Some(m) = &self.mpv else { return };
+        if self.mpv.is_none() {
+            return;
+        }
         let v = v.round().clamp(0.0, self.s.vol_max as f64);
+        // going over 100 %: the speakers may have changed since they were last asked
+        if v > 100.0 && self.boost <= 100.0 {
+            if let Some(l) = speaker_layout() {
+                let rate = self.aout.as_ref().map_or(48_000, |a| a.1);
+                self.store_aout(out_format(l, rate));
+            }
+        }
+        let Some(m) = &self.mpv else { return };
         // set the boost before mpv reports the new volume back
         let was = self.boost;
         self.boost = if v > 100.0 { v } else { 0.0 };

@@ -12,6 +12,23 @@
 
 </div>
 
+## 1.3.0
+
+- Volume above 100 % like VLC: choose the highest volume up to 200 %, the slider turns orange above 100 % and snaps to 100 %
+- History can be turned off: switch off “Remember recently opened” and nothing more is stored
+- Clear the history in the settings, single entries with the × on the start page
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-1.svg" alt="1 bug fix – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | A double click on a video really no longer pauses it (1.2.0 still did after going full screen) |
+
+</details>
+
 ## 1.2.0
 
 - New tab “Keys & mouse”: put every action on one or two keys of your own or switch it off, swap when a key is taken; hints and menu show your keys

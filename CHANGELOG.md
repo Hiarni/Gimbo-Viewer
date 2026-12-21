@@ -12,6 +12,23 @@
 
 </div>
 
+## 1.3.0
+
+- Lautstärke über 100 % wie bei VLC: höchste Lautstärke wählbar bis 200 %, der Regler wird über 100 % orange und rastet bei 100 % ein
+- Verlauf abschaltbar: „Zuletzt geöffnet merken“ aus, dann wird nichts mehr gespeichert
+- Verlauf löschen in den Einstellungen, einzelne Einträge mit dem × auf der Startseite
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-1.svg" alt="1 Fehlerbehebung – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Ein Doppelklick aufs Video pausiert es wirklich nicht mehr (in 1.2.0 tat er es noch nach dem Vollbild) |
+
+</details>
+
 ## 1.2.0
 
 - Neuer Reiter „Tasten & Maus“: jede Aktion auf eine oder zwei eigene Tasten legen oder abschalten, bei doppelter Belegung tauschen; Hinweise und Menü zeigen die eigene Belegung

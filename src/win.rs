@@ -1032,14 +1032,15 @@ pub fn show_in_folder(path: &Path) {
     }
 }
 
-/// Into the recycle bin (undo possible), no dialogs.
+/// Into the recycle bin (undo possible), no dialogs; where there is no bin (USB stick, memory
+/// card, network drive) Windows asks before deleting for good.
 pub fn recycle(path: &Path) -> bool {
     let mut from = util::wide(path);
     from.push(0);
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI).0 as u16,
         ..Default::default()
     };
     unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }

@@ -56,6 +56,12 @@ pub fn boost_db(v: f64) -> f64 {
     if v > 100.0 { 60.0 * (v / 100.0).log10() } else { 0.0 }
 }
 
+/// The first four characters of a date tag ("2019-05-01" → "2019"); by characters, as a byte
+/// cut through "Été 2019" or "１９９８" would end the program.
+pub fn year4(s: &str) -> String {
+    s.chars().take(4).collect()
+}
+
 /// Speaker layouts FFmpeg knows by the same name as mpv.
 const LAYOUTS: &[&str] = &[
     "mono", "stereo", "2.1", "3.0", "3.0(back)", "4.0", "quad", "quad(side)", "3.1", "5.0", "5.0(side)", "4.1", "5.1",
@@ -2974,9 +2980,7 @@ impl App {
                         if p.year.is_empty() {
                             p.year = n.get_ci("year");
                         }
-                        if p.year.len() > 4 {
-                            p.year.truncate(4);
-                        }
+                        p.year = year4(&p.year);
                     }
                 }
                 PROP_BUFFERING => p.buffering = v.flag(),
@@ -4599,6 +4603,14 @@ fn trim_secs(v: f32) -> String {
 #[cfg(test)]
 mod boost_tests {
     use super::*;
+
+    #[test]
+    fn year_from_any_date_tag() {
+        assert_eq!(year4("2019-05-01"), "2019");
+        assert_eq!(year4("Été 2019"), "Été ");
+        assert_eq!(year4("１９９８年"), "１９９８");
+        assert_eq!(year4("99"), "99");
+    }
 
     #[test]
     fn boost_only_above_100() {

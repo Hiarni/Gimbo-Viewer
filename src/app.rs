@@ -509,6 +509,10 @@ pub struct App {
     model_tx: Sender<crate::model::Loaded>,
     model_rx: Receiver<crate::model::Loaded>,
     pub grid: Option<Grid>,
+    /// the key that came in is an auto-repeat (held down)
+    pub key_repeat: bool,
+    /// since when ← / → is held
+    hold_since: f64,
     dup_tx: Sender<crate::dupes::Found>,
     dup_rx: Receiver<crate::dupes::Found>,
     arc_rx: Receiver<crate::archive::Done>,
@@ -681,6 +685,8 @@ impl App {
             model_tx,
             model_rx,
             grid: None,
+            key_repeat: false,
+            hold_since: 0.0,
             dup_tx,
             dup_rx,
             arc_rx,
@@ -2732,9 +2738,26 @@ impl App {
         self.osd(if self.play.paused { tx("Wiedergabe", "Play") } else { tx("Pause", "Pause") }, if self.play.paused { '\u{E768}' } else { '\u{E769}' });
     }
 
+    /// Seek step for ← / →: 5 s, held longer 15 s, then 60 s.
+    pub fn held_step(&mut self) -> f64 {
+        let now = util::now();
+        if !self.key_repeat {
+            self.hold_since = now;
+        }
+        if !self.s.seek_accel || !self.key_repeat {
+            return 5.0;
+        }
+        match now - self.hold_since {
+            d if d > 3.0 => 60.0,
+            d if d > 1.0 => 15.0,
+            _ => 5.0,
+        }
+    }
+
     pub fn seek_rel(&mut self, secs: f64) {
         let Some(m) = &self.mpv else { return };
-        m.command_async(&["seek", &format!("{secs}"), "relative", "exact"]);
+        // held down: jump to key frames, so every step shows a picture at once
+        m.command_async(&["seek", &format!("{secs}"), "relative", if self.key_repeat { "keyframes" } else { "exact" }]);
         let t = (self.play.time + secs).clamp(0.0, self.play.duration.max(0.0));
         self.osd_text(format!("{} / {}", util::fmt_time(t), util::fmt_time(self.play.duration)), if secs < 0.0 { '\u{EB9E}' } else { '\u{EB9D}' });
     }
@@ -3758,8 +3781,14 @@ impl App {
             VK_SPACE => self.go(1),
             VK_LEFT if player && ctrl => self.seek_rel(-60.0),
             VK_RIGHT if player && ctrl => self.seek_rel(60.0),
-            VK_LEFT if player => self.seek_rel(if shift { -1.0 } else { -5.0 }),
-            VK_RIGHT if player => self.seek_rel(if shift { 1.0 } else { 5.0 }),
+            VK_LEFT if player => {
+                let s = if shift { 1.0 } else { self.held_step() };
+                self.seek_rel(-s)
+            }
+            VK_RIGHT if player => {
+                let s = if shift { 1.0 } else { self.held_step() };
+                self.seek_rel(s)
+            }
             VK_UP if player => self.change_volume(5.0),
             VK_DOWN if player => self.change_volume(-5.0),
             VK_LEFT | VK_PRIOR | VK_BACK => self.go(-1),

@@ -592,7 +592,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if alt && wp.0 as u16 == VK_F4.0 {
                         return DefWindowProcW(hwnd, msg, wp, lp);
                     }
-                    if !alt && a.on_key(wp.0 as u16, ctrl, shift) {
+                    // bit 30: the key was already down (auto-repeat while held)
+                    a.key_repeat = lp.0 & (1 << 30) != 0;
+                    let done = !alt && a.on_key(wp.0 as u16, ctrl, shift);
+                    a.key_repeat = false;
+                    if done {
                         return LRESULT(0);
                     }
                 }

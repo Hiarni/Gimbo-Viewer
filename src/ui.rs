@@ -384,6 +384,12 @@ pub fn rows() -> Vec<SRow> {
             kind: Toggle(|s| s.normalize, |s, v| s.normalize = v),
         },
         SRow {
+            group: g_av,
+            label: ("Beim Halten schneller spulen", "Seek faster while held"),
+            desc: ("← / → gehalten: erst 5, dann 15, dann 60 Sekunden je Schritt", "← / → held: 5, then 15, then 60 seconds a step"),
+            kind: Toggle(|s| s.seek_accel, |s, v| s.seek_accel = v),
+        },
+        SRow {
             group: g_win,
             label: ("Fenster an das Medium anpassen", "Fit the window to the media"),
             desc: ("Beim Start so groß wie Bild oder Video, höchstens 90 % des Bildschirms", "At start as large as the picture or video, at most 90 % of the screen"),

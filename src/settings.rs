@@ -28,6 +28,8 @@ pub struct Settings {
     pub next_video: bool,
     /// even out loud and quiet passages (dynaudnorm)
     pub normalize: bool,
+    /// holding ← / → seeks faster and faster
+    pub seek_accel: bool,
     /// overview: tile size 0..3
     pub grid_size: u8,
     /// overview grouped by month
@@ -115,6 +117,7 @@ impl Default for Settings {
             next_audio: true,
             next_video: false,
             normalize: false,
+            seek_accel: true,
             grid_size: 1,
             grid_group: true,
             model_spin: false,
@@ -208,6 +211,7 @@ impl Settings {
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
                 "normalize" => s.normalize = b(v),
+                "seek_accel" => s.seek_accel = b(v),
                 "grid_size" => s.grid_size = v.parse::<u8>().unwrap_or(1).min(3),
                 "grid_group" => s.grid_group = b(v),
                 "model_spin" => s.model_spin = b(v),
@@ -292,6 +296,7 @@ impl Settings {
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
         kv("normalize", o(self.normalize).into());
+        kv("seek_accel", o(self.seek_accel).into());
         kv("grid_size", self.grid_size.to_string());
         kv("grid_group", o(self.grid_group).into());
         kv("model_spin", o(self.model_spin).into());

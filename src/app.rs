@@ -180,7 +180,7 @@ pub enum Hit {
     ConfirmYes,
     ConfirmNo,
     UpdateButton,
-    UpdateHints,
+    UpdateMode(usize),
     ChangelogEntry(usize),
     ChangelogEarlier,
     ChangelogMore,
@@ -2001,20 +2001,25 @@ impl App {
             self.s.update_checked = checked;
         }
         if let Some(r) = self.update_available() {
-            if !self.upd_told && self.s.update_hints {
+            if self.s.update_mode == 0 && r.signed {
+                // automatic: load quietly now, swap when the program closes
+                crate::update::stage_auto(&self.upd, r, self.hwnd, WM_UPDATE);
+            } else if !self.upd_told && self.s.update_mode == 1 {
                 self.upd_told = true;
                 self.osd_text(format!("{} {}", tx("Update verfügbar:", "Update available:"), crate::update::ver_text(r.version)), '\u{E895}');
             }
         }
-        if let crate::update::Status::Failed(_) = &self.upd.lock().unwrap().status {
-            // a failed install while the window was busy: show it once
+        let staged = matches!(&self.upd.lock().unwrap().status, crate::update::Status::Staged(..));
+        if staged && !self.upd_told {
+            self.upd_told = true;
+            self.osd(tx("Update geladen: wird beim Schließen installiert", "Update loaded: installs when you close"), '\u{E895}');
         }
         self.redraw();
     }
 
     /// Once a day, a while after the start (never in test runs).
     pub fn auto_update_check(&mut self) {
-        if !self.s.update_hints || self.shot.is_some() {
+        if self.s.update_mode == 2 || self.shot.is_some() {
             return;
         }
         let now = crate::update::unix_now();
@@ -2036,7 +2041,7 @@ impl App {
             Status::Loading { .. } => {
                 self.upd.lock().unwrap().stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            Status::Checking | Status::Installing => {}
+            Status::Checking | Status::Installing | Status::Staged(..) => {}
             _ => crate::update::check(&self.upd, self.hwnd, WM_UPDATE, false, 0),
         }
         self.redraw();
@@ -2046,6 +2051,7 @@ impl App {
 
     pub fn save_all(&mut self) {
         self.leave_current();
+        crate::update::apply_staged(&self.upd);
         settings::save_recent(&self.recent);
         if let Some((x, y, w, h, max)) = win::placement(self.hwnd, self.fullscreen, self.saved_place.as_ref()) {
             self.s.win = Some((x, y, w, h));

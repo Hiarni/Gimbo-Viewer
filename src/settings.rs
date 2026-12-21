@@ -35,8 +35,8 @@ pub struct Settings {
     pub hide_after: f32,
     pub win: Option<(i32, i32, i32, i32)>,
     pub maximized: bool,
-    /// look for a new version once a day
-    pub update_hints: bool,
+    /// 0 install automatically (when closing), 1 only a hint, 2 off
+    pub update_mode: u8,
     /// unix seconds of the last update check
     pub update_checked: u64,
 }
@@ -68,7 +68,7 @@ impl Default for Settings {
             hide_after: 1.5,
             win: None,
             maximized: false,
-            update_hints: true,
+            update_mode: 1,
             update_checked: 0,
         }
     }
@@ -133,7 +133,7 @@ impl Settings {
                 "on_top" => s.on_top = b(v),
                 "hide_after" => s.hide_after = v.parse().unwrap_or(1.5f32).clamp(0.5, 10.0),
                 "maximized" => s.maximized = b(v),
-                "update_hints" => s.update_hints = b(v),
+                "update_mode" => s.update_mode = v.parse().unwrap_or(1).min(2),
                 "update_checked" => s.update_checked = v.parse().unwrap_or(0),
                 "window" => {
                     let n: Vec<i32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -190,7 +190,7 @@ impl Settings {
         kv("on_top", o(self.on_top).into());
         kv("hide_after", format!("{:.1}", self.hide_after));
         kv("maximized", o(self.maximized).into());
-        kv("update_hints", o(self.update_hints).into());
+        kv("update_mode", self.update_mode.to_string());
         kv("update_checked", self.update_checked.to_string());
         if let Some((x, y, w, h)) = self.win {
             kv("window", format!("{x},{y},{w},{h}"));

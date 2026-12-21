@@ -42,6 +42,8 @@ pub enum Status {
     Failed(String),
     Loading { done: u64, total: u64 },
     Installing,
+    /// loaded and checked, goes in place when the program closes
+    Staged(Release, PathBuf),
 }
 
 pub struct State {
@@ -85,7 +87,7 @@ pub fn unix_now() -> u64 {
 pub fn check(state: &Shared, hwnd: HWND, msg: u32, quiet: bool, delay_secs: u64) {
     {
         let mut s = state.lock().unwrap();
-        if matches!(s.status, Status::Checking | Status::Loading { .. } | Status::Installing) {
+        if matches!(s.status, Status::Checking | Status::Loading { .. } | Status::Installing | Status::Staged(..)) {
             return;
         }
         if !quiet {
@@ -320,7 +322,11 @@ pub fn install(state: &Shared, rel: Release, hwnd: HWND, msg: u32, reopen: Optio
     std::thread::Builder::new()
         .name("update-install".into())
         .spawn(move || {
-            let r = install_inner(&st, &rel, h, msg, &stop);
+            let r = stage(&st, &rel, h, msg, &stop).and_then(|root| {
+                swap_files(&root, &util::exe_dir())?;
+                set_display_version(&ver_text(rel.version));
+                Ok(util::exe_dir().join("GimboViewer.exe"))
+            });
             match r {
                 Ok(exe) => {
                     // the new program waits until this one is gone
@@ -342,7 +348,52 @@ pub fn install(state: &Shared, rel: Release, hwnd: HWND, msg: u32, reopen: Optio
         .ok();
 }
 
-fn install_inner(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> Result<PathBuf, String> {
+/// Automatic mode: load and check in the background; the files change only when the program
+/// closes (`apply_staged`), so nothing interrupts a video.
+pub fn stage_auto(state: &Shared, rel: Release, hwnd: HWND, msg: u32) {
+    let st = state.clone();
+    let stop = {
+        let mut s = st.lock().unwrap();
+        if !matches!(s.status, Status::Available(_)) {
+            return;
+        }
+        s.stop.store(false, Ordering::Relaxed);
+        s.status = Status::Loading { done: 0, total: rel.size };
+        s.stop.clone()
+    };
+    let h = hwnd.0 as isize;
+    std::thread::Builder::new()
+        .name("update-stage".into())
+        .spawn(move || {
+            let r = stage(&st, &rel, h, msg, &stop);
+            st.lock().unwrap().status = match r {
+                Ok(root) => Status::Staged(rel, root),
+                Err(e) => {
+                    util::trace(&format!("Update im Hintergrund: {e}"));
+                    Status::Failed(e)
+                }
+            };
+            post(h, msg);
+        })
+        .ok();
+}
+
+/// On closing: puts a staged update in place. The next start is the new version.
+pub fn apply_staged(state: &Shared) {
+    let staged = match &state.lock().unwrap().status {
+        Status::Staged(rel, root) => Some((rel.version, root.clone())),
+        _ => None,
+    };
+    if let Some((v, root)) = staged {
+        match swap_files(&root, &util::exe_dir()) {
+            Ok(()) => set_display_version(&ver_text(v)),
+            Err(e) => util::trace(&format!("Update beim Schließen: {e}")),
+        }
+    }
+}
+
+/// Download, SHA-256, signature, unpack, version: the checked new files, nothing changed yet.
+fn stage(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> Result<PathBuf, String> {
     // without the Gimbo signature nothing is loaded: a taken-over GitHub account alone must not
     // be able to spread an update
     if !rel.signed {
@@ -396,9 +447,7 @@ fn install_inner(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBo
     if util::file_version(&new_exe) != Some(rel.version) {
         return Err(tx("Version im Paket passt nicht, nichts geändert", "Version in the package does not match, nothing changed").into());
     }
-    swap_files(&root, &dir)?;
-    set_display_version(&ver_text(rel.version));
-    Ok(dir.join("GimboViewer.exe"))
+    Ok(root)
 }
 
 fn find_exe_dir(base: &Path) -> Option<PathBuf> {

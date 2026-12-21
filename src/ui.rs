@@ -1522,6 +1522,7 @@ impl App {
             Status::Checking => Some((tx("Prüfe …", "Checking …").into(), hexa(0xFFFFFF, 0.07), T2)),
             Status::Loading { .. } => Some((tx("Lädt …", "Loading …").into(), ACCENT.with_a(0.24), T1)),
             Status::Installing => Some((tx("Installiert …", "Installing …").into(), ACCENT.with_a(0.24), T1)),
+            Status::Staged(r, _) => Some((format!("v{} {}", ver_text(r.version), tx("bereit", "ready")), ACCENT.with_a(0.24), T1)),
             Status::Idle => None,
         };
         if let Some((t, bgc, fg)) = badge {
@@ -1532,6 +1533,7 @@ impl App {
         }
         let sub = match &status {
             Status::Failed(e) => e.clone(),
+            Status::Staged(..) => tx("Wird beim Schließen installiert", "Installs when you close the program").into(),
             _ if checked > 0 => format!("{} {}", tx("Zuletzt geprüft:", "Last checked:"), fmt_unix(checked)),
             _ => tx("Noch nicht geprüft", "Not checked yet").into(),
         };
@@ -1541,7 +1543,7 @@ impl App {
             Status::Loading { .. } => tx("Abbrechen", "Cancel"),
             _ => tx("Jetzt prüfen", "Check now"),
         };
-        let busy = matches!(status, Status::Checking | Status::Installing);
+        let busy = matches!(status, Status::Checking | Status::Installing | Status::Staged(..));
         let bw = g.measure(label, Font::Ui) + 28.0;
         let br = rect(x + cw - 18.0 - bw, y + 17.0, bw, 30.0);
         let hov = self.ui.hover == Hit::UpdateButton;
@@ -1602,20 +1604,41 @@ impl App {
             g.fill_round(rect(track.left, track.top, gfx::rw(&track) * f, 4.0), 2.0, ACCENT);
             yy += bar_h;
         }
-        // the daily look
+        // how updates come: automatically, as a hint, or not at all
         g.fill(rect(x + 1.0, yy, cw - 2.0, 1.0), hexa(0xFFFFFF, 0.06));
-        g.text(tx("Update-Hinweise", "Update hints"), Font::Ui, rect(x + 18.0, yy + 10.0, cw * 0.62, 20.0), T1, Align::Left);
+        g.text(tx("Updates", "Updates"), Font::Ui, rect(x + 18.0, yy + 10.0, cw * 0.5, 20.0), T1, Align::Left);
         g.text(
-            tx("Einmal am Tag nach einer neuen Version sehen", "Look for a new version once a day"),
+            match self.s.update_mode {
+                0 => tx("Signierte Updates laden und beim Schließen installieren", "Load signed updates, install when closing"),
+                1 => tx("Einmal am Tag nachsehen und Bescheid geben", "Look once a day and let you know"),
+                _ => tx("Nur mit „Jetzt prüfen“", "Only with “Check now”"),
+            },
             Font::Small,
-            rect(x + 18.0, yy + 30.0, cw * 0.62, 18.0),
+            rect(x + 18.0, yy + 30.0, cw * 0.5, 18.0),
             T2,
             Align::Left,
         );
-        toggle(g, x + cw - 58.0, yy + 30.0, self.s.update_hints, true);
-        let rr = rect(x, yy, cw, 60.0);
-        if visible(&rr) {
-            reg.push((rr, Hit::UpdateHints));
+        let opts = [tx("Automatisch", "Automatic"), tx("Nur Hinweis", "Hint only"), tx("Aus", "Off")];
+        let widths: Vec<f32> = opts.iter().map(|o| g.measure(o, Font::Small) + 18.0).collect();
+        let total: f32 = widths.iter().sum::<f32>() + 4.0;
+        let mut sx = x + cw - 18.0 - total;
+        let seg = rect(sx, yy + 16.0, total, 28.0);
+        g.fill_round(seg, 7.0, hexa(0xFFFFFF, 0.05));
+        g.stroke_round(seg, 7.0, STROKE, 1.0);
+        sx += 2.0;
+        for (k, o) in opts.iter().enumerate() {
+            let cr = rect(sx, yy + 18.0, widths[k], 24.0);
+            let on = k == self.s.update_mode as usize;
+            if on {
+                g.fill_round(cr, 5.5, hex(0x2A3142));
+            } else if self.ui.hover == Hit::UpdateMode(k) {
+                g.fill_round(cr, 5.5, HOVER);
+            }
+            g.text(o, if on { Font::SmallSemi } else { Font::Small }, cr, if on { T1 } else { T2 }, Align::Center);
+            if visible(&cr) {
+                reg.push((cr, Hit::UpdateMode(k)));
+            }
+            sx += widths[k];
         }
         y + box_h
     }
@@ -2108,9 +2131,13 @@ impl App {
             }
             Hit::ConfirmNo => self.ui.confirm = None,
             Hit::UpdateButton => self.update_click(),
-            Hit::UpdateHints => {
-                self.s.update_hints = !self.s.update_hints;
+            Hit::UpdateMode(m) => {
+                self.s.update_mode = m as u8;
                 self.s.save();
+                // switched to automatic with an update waiting: load it now
+                if m == 0 {
+                    self.on_update();
+                }
             }
             Hit::ChangelogEntry(i) => {
                 if !self.cl_open.remove(&i) {

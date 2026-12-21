@@ -501,6 +501,7 @@ impl App {
         let now = util::now();
         let more = self.tick(now);
         let Some(mut g) = self.gfx.take() else { return };
+        self.thumb_used.get_mut().clear();
         self.sync_preview();
         let video = (self.mode == Mode::Player && self.video_shown) || (self.mode == Mode::Doc && self.preview_shown);
         let busy = self.mode == Mode::Player && (!self.play.loaded || self.play.buffering);

@@ -442,6 +442,8 @@ pub struct App {
     thumb_rx: Receiver<ThumbResult>,
     pub thumb_cache: HashMap<(PathBuf, u32), Option<(ID2D1Bitmap1, u32, u32)>>,
     thumb_wanted: std::cell::RefCell<std::collections::HashSet<(PathBuf, u32)>>,
+    /// thumbnails the last frame showed: they stay when the cache is trimmed
+    pub thumb_used: std::cell::RefCell<std::collections::HashSet<(PathBuf, u32)>>,
     pub cover: Option<Cover>,
     // window
     pub ui: Ui,
@@ -607,6 +609,7 @@ impl App {
             thumb_rx,
             thumb_cache: HashMap::new(),
             thumb_wanted: Default::default(),
+            thumb_used: Default::default(),
             cover: None,
             ui: Ui {
                 mx: -1.0,
@@ -3007,6 +3010,7 @@ impl App {
     /// Cached thumbnail, or None while the shell makes it (asked for once).
     pub fn thumb(&self, path: &Path, size: u32) -> Option<(ID2D1Bitmap1, u32, u32)> {
         let key = (path.to_path_buf(), size);
+        self.thumb_used.borrow_mut().insert(key.clone());
         if let Some(t) = self.thumb_cache.get(&key) {
             return t.clone();
         }
@@ -3354,8 +3358,12 @@ impl App {
                 }
             }
         }
-        if self.thumb_cache.len() > 600 {
-            self.thumb_cache.clear();
+        // trimmed to what is on screen (a large grid may show more than the limit by itself)
+        let shown = self.thumb_used.borrow().len();
+        if self.thumb_cache.len() > 600.max(shown * 2) {
+            let used = self.thumb_used.borrow();
+            self.thumb_cache.retain(|k, _| used.contains(k));
+            drop(used);
             self.thumbs.clear();
             self.thumb_wanted.borrow_mut().clear();
         }

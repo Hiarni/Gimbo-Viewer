@@ -28,6 +28,22 @@ pub struct Settings {
     pub next_video: bool,
     /// even out loud and quiet passages (dynaudnorm)
     pub normalize: bool,
+    /// picture in the seek-bar bubble
+    pub seek_preview: bool,
+    /// progress and Back / Play / Next on the taskbar button
+    pub taskbar: bool,
+    /// audio and subtitle track per video
+    pub remember_tracks: bool,
+    /// saved video frames: 0 Pictures\\Gimbo Viewer, 1 desktop, 2 next to the video
+    pub frame_dir: u8,
+    /// picture in picture: 0 bottom right, 1 bottom left, 2 top right, 3 top left
+    pub pip_corner: u8,
+    /// picture in picture: 0 small, 1 medium, 2 large
+    pub pip_size: u8,
+    /// sleep timer steps: 0 15/30/60/90, 1 10/20/30/45, 2 30/60/120 min
+    pub sleep_steps: u8,
+    /// sleep timer: close the program instead of pausing
+    pub sleep_quit: bool,
     pub volume: f64,
     pub muted: bool,
     pub single_instance: bool,
@@ -63,6 +79,14 @@ impl Default for Settings {
             next_audio: true,
             next_video: false,
             normalize: false,
+            seek_preview: true,
+            taskbar: true,
+            remember_tracks: true,
+            frame_dir: 0,
+            pip_corner: 0,
+            pip_size: 1,
+            sleep_steps: 0,
+            sleep_quit: false,
             volume: 100.0,
             muted: false,
             single_instance: true,
@@ -130,6 +154,14 @@ impl Settings {
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
                 "normalize" => s.normalize = b(v),
+                "seek_preview" => s.seek_preview = b(v),
+                "taskbar" => s.taskbar = b(v),
+                "remember_tracks" => s.remember_tracks = b(v),
+                "frame_dir" => s.frame_dir = v.parse().unwrap_or(0).min(2),
+                "pip_corner" => s.pip_corner = v.parse().unwrap_or(0).min(3),
+                "pip_size" => s.pip_size = v.parse().unwrap_or(1).min(2),
+                "sleep_steps" => s.sleep_steps = v.parse().unwrap_or(0).min(2),
+                "sleep_quit" => s.sleep_quit = b(v),
                 "volume" => s.volume = v.parse().unwrap_or(100.0f64).clamp(0.0, 150.0),
                 "muted" => s.muted = b(v),
                 "single_instance" => s.single_instance = b(v),
@@ -188,6 +220,14 @@ impl Settings {
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
         kv("normalize", o(self.normalize).into());
+        kv("seek_preview", o(self.seek_preview).into());
+        kv("taskbar", o(self.taskbar).into());
+        kv("remember_tracks", o(self.remember_tracks).into());
+        kv("frame_dir", self.frame_dir.to_string());
+        kv("pip_corner", self.pip_corner.to_string());
+        kv("pip_size", self.pip_size.to_string());
+        kv("sleep_steps", self.sleep_steps.to_string());
+        kv("sleep_quit", o(self.sleep_quit).into());
         kv("volume", format!("{:.0}", self.volume));
         kv("muted", o(self.muted).into());
         kv("single_instance", o(self.single_instance).into());

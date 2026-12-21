@@ -209,6 +209,58 @@ pub fn rows() -> Vec<SRow> {
         },
         SRow {
             group: g_av,
+            label: ("Vorschaubild über der Suchleiste", "Picture above the seek bar"),
+            desc: ("Zeigt beim Überfahren das Bild an dieser Stelle", "Shows the picture at that spot when hovering"),
+            kind: Toggle(|s| s.seek_preview, |s, v| s.seek_preview = v),
+        },
+        SRow {
+            group: g_av,
+            label: ("Ton- und Untertitelspur merken", "Remember audio and subtitle track"),
+            desc: ("Jedes Video startet mit der zuletzt gewählten Spur (A, S)", "Each video starts with the track chosen last (A, S)"),
+            kind: Toggle(|s| s.remember_tracks, |s, v| s.remember_tracks = v),
+        },
+        SRow {
+            group: g_av,
+            label: ("Taskleiste", "Taskbar"),
+            desc: ("Fortschritt am Symbol, Zurück, Pause und Weiter in der Vorschau", "Progress on the button, back, pause and next in its preview"),
+            kind: Toggle(|s| s.taskbar, |s, v| s.taskbar = v),
+        },
+        SRow {
+            group: g_av,
+            label: ("Videobilder speichern in", "Save video frames to"),
+            desc: ("Strg+S speichert das aktuelle Bild als PNG", "Ctrl+S saves the current frame as PNG"),
+            kind: Choice(&[("Bilder", "Pictures"), ("Desktop", "Desktop"), ("Beim Video", "Next to video")], |s| s.frame_dir as usize, |s, v| s.frame_dir = v as u8),
+        },
+        SRow {
+            group: g_av,
+            label: ("Bild in Bild: Ecke", "Picture in picture: corner"),
+            desc: ("Wohin das kleine Fenster geht (Strg+P)", "Where the small window goes (Ctrl+P)"),
+            kind: Choice(
+                &[("Unten rechts", "Bottom right"), ("Unten links", "Bottom left"), ("Oben rechts", "Top right"), ("Oben links", "Top left")],
+                |s| s.pip_corner as usize,
+                |s, v| s.pip_corner = v as u8,
+            ),
+        },
+        SRow {
+            group: g_av,
+            label: ("Bild in Bild: Größe", "Picture in picture: size"),
+            desc: ("Breite des kleinen Fensters", "Width of the small window"),
+            kind: Choice(&[("Klein", "Small"), ("Mittel", "Medium"), ("Groß", "Large")], |s| s.pip_size as usize, |s, v| s.pip_size = v as u8),
+        },
+        SRow {
+            group: g_av,
+            label: ("Schlaf-Timer", "Sleep timer"),
+            desc: ("Zeiten, durch die Z der Reihe nach schaltet", "Times that Z steps through"),
+            kind: Choice(&[("15–90 min", "15–90 min"), ("10–45 min", "10–45 min"), ("30–120 min", "30–120 min")], |s| s.sleep_steps as usize, |s, v| s.sleep_steps = v as u8),
+        },
+        SRow {
+            group: g_av,
+            label: ("Nach dem Schlaf-Timer", "When the sleep timer ends"),
+            desc: ("Anhalten oder Gimbo Viewer ganz schließen", "Pause or close Gimbo Viewer entirely"),
+            kind: Choice(&[("Anhalten", "Pause"), ("Schließen", "Close")], |s| s.sleep_quit as usize, |s, v| s.sleep_quit = v == 1),
+        },
+        SRow {
+            group: g_av,
             label: ("Lautstärke angleichen", "Even out loudness"),
             desc: ("Leise Stellen lauter, laute leiser, etwa für Filme am Abend", "Quiet passages louder, loud ones softer, e.g. for films at night"),
             kind: Toggle(|s| s.normalize, |s, v| s.normalize = v),
@@ -2192,7 +2244,7 @@ impl App {
     }
 
     /// Previous/next video or song, skipping pictures.
-    fn go_av(&mut self, d: i64) {
+    pub fn go_av(&mut self, d: i64) {
         let n = self.list.len() as i64;
         let mut i = self.idx as i64;
         for _ in 0..n {
@@ -2233,6 +2285,9 @@ impl App {
         }
         if s.on_top != before.on_top {
             win::set_on_top(self.hwnd, s.on_top);
+        }
+        if s.taskbar != before.taskbar {
+            self.sync_taskbar();
         }
         if s.normalize != before.normalize {
             if let Some(m) = &self.mpv {
@@ -2302,6 +2357,12 @@ impl App {
             }
             if player && !self.play.still {
                 add(&mut items, '\u{E8ED}', "Wiederholen", "Repeat", "L", Action::LoopFile, true, Some(self.play.loop_file));
+                add(&mut items, '\u{E81C}', "A–B-Schleife", "A–B loop", "B", Action::AbLoop, true, Some(self.play.ab.0.is_some()));
+                add(&mut items, '\u{E708}', "Schlaf-Timer", "Sleep timer", "Z", Action::Sleep, true, Some(self.sleep.is_some()));
+                if self.play.has_video {
+                    add(&mut items, '\u{E74E}', "Videobild speichern", "Save frame", "Strg+S", Action::SaveFrame, true, None);
+                    add(&mut items, '\u{E944}', "Bild in Bild", "Picture in picture", "Strg+P", Action::Pip, true, Some(self.pip.is_some()));
+                }
             }
         }
         seps.push(items.len());
@@ -2330,6 +2391,8 @@ impl App {
                     "Umschalt+R" => "Shift+R",
                     "Entf" => "Del",
                     "Strg+," => "Ctrl+,",
+                    "Strg+S" => "Ctrl+S",
+                    "Strg+P" => "Ctrl+P",
                     k => k,
                 };
             }

@@ -117,6 +117,13 @@ fn d2c(c: Color, alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a: c.a * alpha }
 }
 
+static ICON_FLUENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Windows 11's icon font is there (otherwise the older Segoe MDL2 Assets of Windows 10).
+pub fn icon_font_is_fluent() -> bool {
+    ICON_FLUENT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn family_exists(dw: &IDWriteFactory, name: PCWSTR) -> bool {
     unsafe {
         let mut coll = None;
@@ -191,8 +198,9 @@ pub fn prepare(warp: bool) -> Result<Prepared> {
             if family_exists(&dw, w!("Segoe UI Variable Text")) { util::wide("Segoe UI Variable Text") } else { util::wide("Segoe UI") };
         let display: Vec<u16> =
             if family_exists(&dw, w!("Segoe UI Variable Display")) { util::wide("Segoe UI Variable Display") } else { util::wide("Segoe UI") };
-        let icons: Vec<u16> =
-            if family_exists(&dw, w!("Segoe Fluent Icons")) { util::wide("Segoe Fluent Icons") } else { util::wide("Segoe MDL2 Assets") };
+        let fluent = family_exists(&dw, w!("Segoe Fluent Icons"));
+        ICON_FLUENT.store(fluent, std::sync::atomic::Ordering::Relaxed);
+        let icons: Vec<u16> = if fluent { util::wide("Segoe Fluent Icons") } else { util::wide("Segoe MDL2 Assets") };
         let mk = |fam: &Vec<u16>, size: f32, weight: DWRITE_FONT_WEIGHT| -> Result<IDWriteTextFormat> {
             let f = dw.CreateTextFormat(PCWSTR(fam.as_ptr()), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;

@@ -11,6 +11,7 @@ mod mpv;
 mod net;
 mod seekprev;
 mod settings;
+mod taskbar;
 mod thumbs;
 mod ui;
 mod update;

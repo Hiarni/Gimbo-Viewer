@@ -166,6 +166,19 @@ pub fn pictures_dir() -> PathBuf {
     std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Pictures")).unwrap_or_else(std::env::temp_dir)
 }
 
+pub fn desktop_dir() -> PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) {
+            let path = PathBuf::from(String::from_utf16_lossy(p.as_wide()));
+            CoTaskMemFree(Some(p.0 as *const _));
+            return path;
+        }
+    }
+    std::env::temp_dir()
+}
+
 /// %LOCALAPPDATA%\Gimbo Viewer\cache (made on first use by whoever writes there).
 pub fn cache_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);

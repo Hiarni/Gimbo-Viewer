@@ -297,6 +297,40 @@ pub fn toggle_fullscreen(a: &mut App) {
     a.redraw();
 }
 
+/// Picture in picture: a small window in the corner, above everything; again to go back.
+pub fn toggle_pip(a: &mut App) {
+    if a.fullscreen {
+        toggle_fullscreen(a);
+    }
+    let hwnd = a.hwnd;
+    unsafe {
+        if let Some(wp) = a.pip.take() {
+            let _ = SetWindowPlacement(hwnd, &wp);
+            set_on_top(hwnd, a.s.on_top);
+            a.osd(tx("Bild in Bild aus", "Picture in picture off"), '\u{E944}');
+        } else {
+            let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            let _ = GetWindowPlacement(hwnd, &mut wp);
+            if IsZoomed(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            a.pip = Some(wp);
+            let wa = monitor_info(hwnd).rcWork;
+            let s = dpi_scale(hwnd);
+            let w = ([320.0, 480.0, 640.0][a.s.pip_size.min(2) as usize] * s) as i32;
+            let ratio = if a.play.dw > 0 && a.play.dh > 0 { a.play.dh as f32 / a.play.dw as f32 } else { 9.0 / 16.0 };
+            let h = ((w as f32 * ratio) as i32).clamp((200.0 * s) as i32, (480.0 * s) as i32);
+            let m = (16.0 * s) as i32;
+            let x = if a.s.pip_corner % 2 == 0 { wa.right - w - m } else { wa.left + m };
+            let y = if a.s.pip_corner < 2 { wa.bottom - h - m } else { wa.top + m };
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+            a.osd(tx("Bild in Bild · Strg+P zurück", "Picture in picture · Ctrl+P back"), '\u{E944}');
+        }
+    }
+    a.after_layout_change();
+    a.redraw();
+}
+
 pub fn set_on_top(hwnd: HWND, on: bool) {
     unsafe {
         let _ = SetWindowPos(hwnd, Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -542,8 +576,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let files = drop_files(hdrop);
                 DragFinish(hdrop);
                 if let Some(a) = app() {
-                    if let Some(f) = files.into_iter().next() {
-                        let _ = SetForegroundWindow(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    if files.len() == 1 && a.add_subtitle(&files[0]) {
+                        // a subtitle on the playing video
+                    } else if files.len() > 1 {
+                        a.open_many(files);
+                    } else if let Some(f) = files.into_iter().next() {
                         a.open_path(f);
                     }
                 }
@@ -632,6 +670,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_DESTROY => {
                 PostQuitMessage(0);
+                return LRESULT(0);
+            }
+            WM_COMMAND if (wp.0 >> 16) & 0xFFFF == crate::taskbar::THBN_CLICKED => {
+                if let Some(a) = app() {
+                    a.on_taskbar_button(wp.0 & 0xFFFF);
+                }
+                return LRESULT(0);
+            }
+            m if m == crate::taskbar::created_msg() => {
+                if let Some(a) = app() {
+                    a.on_taskbar_created();
+                }
                 return LRESULT(0);
             }
             _ => {}

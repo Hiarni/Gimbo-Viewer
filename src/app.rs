@@ -249,6 +249,10 @@ pub enum Action {
     AudioTrack(i64),
     Speed(f64),
     LoopFile,
+    SaveFrame,
+    AbLoop,
+    Sleep,
+    Pip,
 }
 
 pub struct Ui {
@@ -352,6 +356,9 @@ pub struct App {
     pub seek_bmp: Option<(PathBuf, f64, ID2D1Bitmap1)>,
     /// sleep timer: playback pauses at this time (minutes chosen, deadline)
     pub sleep: Option<(u32, f64)>,
+    pub taskbar: Option<crate::taskbar::Taskbar>,
+    /// picture-in-picture: where the window was before
+    pub pip: Option<WINDOWPLACEMENT>,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -487,6 +494,8 @@ impl App {
             seek_prev: None,
             seek_bmp: None,
             sleep: None,
+            taskbar: None,
+            pip: None,
         }
     }
 
@@ -668,7 +677,7 @@ impl App {
                 let key = cur.url.clone().unwrap_or_else(|| cur.path.to_string_lossy().into_owned());
                 let pos = if self.play.eof { 0.0 } else { self.play.time };
                 if self.play.duration >= 60.0 || cur.url.is_some() {
-                    let tracks = self.chosen_tracks();
+                    let tracks = if self.s.remember_tracks { self.chosen_tracks() } else { (0, 0) };
                     settings::touch_recent_tracks(&mut self.recent, &key, pos, self.play.duration, tracks);
                 }
             }
@@ -1292,6 +1301,7 @@ impl App {
                     '+' => _ = self.on_key(VK_ADD.0, false, false),
                     '$' => _ = self.on_key(VK_END.0, false, false),
                     '^' => _ = self.on_key(VK_PRIOR.0, false, false),
+                    '#' => _ = self.on_key(VK_NEXT.0, false, false),
                     '?' => self.update_click(),
                     // mouse over the seek bar at 40 % (waits until the video is there)
                     '%' => {
@@ -1530,7 +1540,7 @@ impl App {
         // animated pictures follow the picture rule: small ones stay at their size
         m.set_str("video-unscaled", if still && !self.s.upscale_small { "downscale-big" } else { "no" });
         // the tracks chosen for this file last time, otherwise mpv's choice by language
-        let (aid, sid) = if still { (0, 0) } else { settings::tracks_for(&self.recent, url) };
+        let (aid, sid) = if still || !self.s.remember_tracks { (0, 0) } else { settings::tracks_for(&self.recent, url) };
         let pick = |id: i64| match id {
             0 => "auto".to_string(),
             i if i < 0 => "no".to_string(),
@@ -1557,6 +1567,7 @@ impl App {
         for e in events {
             self.on_mpv_event(e);
         }
+        self.sync_taskbar();
     }
 
     fn on_mpv_event(&mut self, e: Event) {
@@ -1922,16 +1933,20 @@ impl App {
         self.osd_text(msg, '\u{E8ED}');
     }
 
-    /// Ctrl+S in a video: the frame as PNG in Pictures\Gimbo Viewer, at full size.
+    /// Ctrl+S in a video: the frame as PNG at full size, in the folder chosen in the settings.
     pub fn save_frame(&mut self) {
         if self.mode != Mode::Player || !self.play.has_video || self.play.still {
             return;
         }
         let Some(c) = &self.cur else { return };
         let Some(m) = &self.mpv else { return };
-        let dir = util::pictures_dir().join("Gimbo Viewer");
+        let dir = match self.s.frame_dir {
+            1 => util::desktop_dir(),
+            2 => c.path.parent().map(Path::to_path_buf).unwrap_or_else(util::desktop_dir),
+            _ => util::pictures_dir().join("Gimbo Viewer"),
+        };
         if std::fs::create_dir_all(&dir).is_err() {
-            self.osd(tx("Bilder-Ordner nicht beschreibbar", "Pictures folder is not writable"), '\u{E783}');
+            self.osd(tx("Zielordner nicht beschreibbar", "Target folder is not writable"), '\u{E783}');
             return;
         }
         let stem = Path::new(&c.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Video".into());
@@ -1943,17 +1958,19 @@ impl App {
             n += 1;
         }
         m.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]);
-        self.osd_text(format!("{} {}", tx("Gespeichert in Bilder\\Gimbo Viewer:", "Saved to Pictures\\Gimbo Viewer:"), util::file_name(&path)), '\u{E74E}');
+        self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), path.to_string_lossy()), '\u{E74E}');
     }
 
     /// Z: pause after 15, 30, 60 or 90 minutes, then off again.
     pub fn sleep_cycle(&mut self) {
+        let steps: &[u32] = match self.s.sleep_steps {
+            1 => &[10, 20, 30, 45],
+            2 => &[30, 60, 120],
+            _ => &[15, 30, 60, 90],
+        };
         let next = match self.sleep.map(|s| s.0) {
-            None => Some(15),
-            Some(15) => Some(30),
-            Some(30) => Some(60),
-            Some(60) => Some(90),
-            _ => None,
+            None => Some(steps[0]),
+            Some(m) => steps.iter().position(|&x| x == m).and_then(|i| steps.get(i + 1)).copied(),
         };
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_SLEEP);
@@ -1964,7 +1981,8 @@ impl App {
                 unsafe {
                     let _ = SetTimer(Some(self.hwnd), TIMER_SLEEP, 5000, None);
                 }
-                self.osd_text(format!("{} {min} min", tx("Schlaf-Timer: Pause in", "Sleep timer: pause in")), '\u{E708}');
+                let what = if self.s.sleep_quit { tx("Schlaf-Timer: Ende in", "Sleep timer: closes in") } else { tx("Schlaf-Timer: Pause in", "Sleep timer: pause in") };
+                self.osd_text(format!("{what} {min} min"), '\u{E708}');
             }
             None => {
                 self.sleep = None;
@@ -1986,6 +2004,12 @@ impl App {
         self.sleep = None;
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_SLEEP);
+        }
+        if self.s.sleep_quit {
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            return;
         }
         if self.mode == Mode::Player && !self.play.paused {
             self.toggle_pause();
@@ -2022,7 +2046,7 @@ impl App {
     }
 
     fn fit_allowed(&self) -> bool {
-        self.s.fit_window && !self.user_sized && !self.fullscreen && !unsafe { IsZoomed(self.hwnd).as_bool() }
+        self.s.fit_window && !self.user_sized && !self.fullscreen && self.pip.is_none() && !unsafe { IsZoomed(self.hwnd).as_bool() }
     }
 
     // ============================================================ thumbnails
@@ -2039,6 +2063,75 @@ impl App {
         None
     }
 
+    /// Several files at once (dropped together): they are the list, in the order given.
+    pub fn open_many(&mut self, paths: Vec<PathBuf>) {
+        let mut list: Vec<Entry> = Vec::new();
+        for p in paths {
+            if p.is_dir() {
+                list.extend(media::list_folder(&p, self.s.sort));
+            } else if p.is_file() {
+                list.push(media::entry_for(&p));
+            }
+        }
+        if list.is_empty() {
+            return;
+        }
+        if list.len() == 1 {
+            let p = list.remove(0).path;
+            self.open_path(p);
+            return;
+        }
+        let n = list.len();
+        let first = list[0].clone();
+        self.list = list;
+        self.list_dir = None;
+        self.idx = 0;
+        self.show_entry(first);
+        self.osd_text(format!("{} {n} {}", tx("Wiedergabeliste:", "Playlist:"), tx("Dateien", "files")), '\u{E90B}');
+    }
+
+    /// A subtitle file dropped on a playing video becomes its subtitle track.
+    pub fn add_subtitle(&mut self, p: &Path) -> bool {
+        let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if !matches!(ext.as_str(), "srt" | "ass" | "ssa" | "vtt" | "sub" | "sup" | "idx" | "smi" | "lrc") {
+            return false;
+        }
+        if self.mode != Mode::Player || self.play.still {
+            return false;
+        }
+        let Some(m) = &self.mpv else { return false };
+        m.command(&["sub-add", &p.to_string_lossy(), "select"]);
+        self.osd_text(format!("{} {}", tx("Untertitel:", "Subtitles:"), util::file_name(p)), '\u{E7F0}');
+        true
+    }
+
+    pub fn on_taskbar_created(&mut self) {
+        self.taskbar = crate::taskbar::Taskbar::new(self.hwnd);
+        self.sync_taskbar();
+    }
+
+    /// Progress and Play/Pause on the taskbar button (only does something when that changed).
+    pub fn sync_taskbar(&mut self) {
+        let player = self.s.taskbar && self.mode == Mode::Player && !self.play.still && self.play.loaded;
+        let progress = (player && self.play.duration > 0.0).then(|| self.play.time / self.play.duration);
+        let skip = self.list.iter().filter(|e| e.kind.is_av()).count() > 1;
+        let paused = self.play.paused || self.play.eof;
+        if let Some(t) = self.taskbar.as_mut() {
+            t.sync(player, paused, progress, skip);
+        }
+    }
+
+    pub fn on_taskbar_button(&mut self, id: usize) {
+        match id {
+            crate::taskbar::BTN_PREV => self.go_av(-1),
+            crate::taskbar::BTN_NEXT => self.go_av(1),
+            crate::taskbar::BTN_PLAY => self.toggle_pause(),
+            _ => return,
+        }
+        self.sync_taskbar();
+        self.redraw();
+    }
+
     pub fn on_seekprev(&mut self) {
         let f = self.seek_prev.as_ref().and_then(|p| p.done.lock().unwrap().take());
         if let Some(f) = f {
@@ -2052,7 +2145,7 @@ impl App {
     /// Asks for the picture at `t` of the playing file (local files with a video only).
     pub fn want_seek_picture(&mut self, t: f64) -> bool {
         let Some(c) = &self.cur else { return false };
-        if c.url.is_some() || !self.play.has_video || self.play.dw <= 0 || self.play.dh <= 0 || self.play.still {
+        if !self.s.seek_preview || c.url.is_some() || !self.play.has_video || self.play.dw <= 0 || self.play.dh <= 0 || self.play.still {
             return false;
         }
         let path = c.path.clone();
@@ -2300,6 +2393,10 @@ impl App {
             Action::AudioTrack(id) => self.set_track("audio", id),
             Action::Speed(s) => self.set_speed(s),
             Action::LoopFile => self.toggle_loop(),
+            Action::SaveFrame => self.save_frame(),
+            Action::AbLoop => self.ab_loop(),
+            Action::Sleep => self.sleep_cycle(),
+            Action::Pip => win::toggle_pip(self),
         }
         self.redraw();
     }
@@ -2425,7 +2522,11 @@ impl App {
                 VK_END => self.ui.settings_scroll = 1e6,
                 VK_HOME => self.ui.settings_scroll = 0.0,
                 VK_NEXT | VK_DOWN => self.ui.settings_scroll += if k == VK_NEXT { 400.0 } else { 60.0 },
-                VK_PRIOR | VK_UP => self.ui.settings_scroll = (self.ui.settings_scroll - if k == VK_PRIOR { 400.0 } else { 60.0 }).max(0.0),
+                VK_PRIOR | VK_UP => {
+                    // from where the page really stands (End sets a large value that the next frame limits)
+                    let at = self.ui.settings_scroll.min(self.ui.settings_max_scroll);
+                    self.ui.settings_scroll = (at - if k == VK_PRIOR { 400.0 } else { 60.0 }).max(0.0)
+                }
                 _ => return false,
             }
             self.redraw();
@@ -2488,6 +2589,7 @@ impl App {
             VK_M if player => self.toggle_mute(),
             VK_L if player => self.toggle_loop(),
             VK_S if ctrl && player => self.save_frame(),
+            VK_P if ctrl && player => win::toggle_pip(self),
             VK_S if ctrl => {}
             VK_B if player => self.ab_loop(),
             VK_Z if player => self.sleep_cycle(),

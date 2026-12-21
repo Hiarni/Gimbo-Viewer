@@ -514,8 +514,9 @@ fn set_display_version(v: &str) {
 }
 
 /// Removes what an update left behind (runs once after start).
-pub fn cleanup() {
-    std::thread::spawn(|| {
+pub fn cleanup(me: HWND) {
+    let me = me.0 as isize;
+    std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(3));
         if let Ok(rd) = std::fs::read_dir(util::exe_dir()) {
             for e in rd.flatten() {
@@ -524,7 +525,10 @@ pub fn cleanup() {
                 }
             }
         }
-        let _ = std::fs::remove_dir_all(util::cache_dir().join("update"));
+        // another window may have an update loaded or be loading one: it is its to keep
+        if !crate::win::other_running(HWND(me as *mut _)) {
+            let _ = std::fs::remove_dir_all(util::cache_dir().join("update"));
+        }
     });
 }
 

@@ -152,7 +152,7 @@ fn main() {
     let test_run = a.shot.is_some();
     app.shot = a.shot.map(|p| (p, util::now() + 2.5));
     if !test_run {
-        update::cleanup();
+        update::cleanup(hwnd);
         archive::cleanup();
     }
     if a.updated.is_some() {

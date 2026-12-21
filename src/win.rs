@@ -832,6 +832,11 @@ pub fn find_running() -> Option<HWND> {
     unsafe { FindWindowW(MAIN_CLASS, None).ok().filter(|h| !h.is_invalid()) }
 }
 
+/// Whether another Gimbo Viewer window than `me` is open.
+pub fn other_running(me: HWND) -> bool {
+    unsafe { FindWindowExW(None, None, MAIN_CLASS, None).is_ok_and(|h| h != me) || FindWindowExW(None, Some(me), MAIN_CLASS, None).is_ok_and(|h| !h.is_invalid()) }
+}
+
 pub fn send_open(hwnd: HWND, arg: &str) -> bool {
     let data: Vec<u16> = arg.encode_utf16().chain(std::iter::once(0)).collect();
     let cds = COPYDATASTRUCT { dwData: COPYDATA_OPEN, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };

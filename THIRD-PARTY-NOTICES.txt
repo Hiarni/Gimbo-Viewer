@@ -17,16 +17,19 @@ libmpv-2.dll  (playback of video, music, animated and exotic picture formats)
 
   The DLL is the "mpv-dev-x86_64-v3-20261210-git-afd386480c" build of
   mpv-winbuild-cmake (https://github.com/shinchiro/mpv-winbuild-cmake,
-  release 20261210). It is linked with FFmpeg (https://ffmpeg.org) and the
-  libraries that build includes, among them libplacebo, libass, FreeType,
-  HarfBuzz, FriBidi, dav1d, x264, zlib and others. Because it contains GPL
-  components (for example x264), the DLL as a whole is distributed under the
-  GNU General Public License. The exact versions and download addresses of
-  every component are listed in that build's recipe in the repository above
-  at the tag of the release.
+  release 20261210). It is linked with FFmpeg N-129782-ga08586ab6
+  (https://ffmpeg.org) and the libraries that build includes, among them
+  libplacebo, libass, FreeType, HarfBuzz, FriBidi, dav1d, x264, zlib and
+  others. Because it contains GPL components (for example x264), the DLL as a
+  whole is distributed under the GNU General Public License. The build recipe
+  names every component and where its source comes from; for most of them it
+  builds the current state and records no fixed version.
 
-  Source code: mpv at the commit above, the build recipe at release
-  20261210 of mpv-winbuild-cmake, and the upstream sources it names.
+  Source code: the release "libmpv" of this repository holds the DLL package
+  as used, the sources of mpv and FFmpeg at the states above and the build
+  recipe:
+  https://github.com/Hiarni/Gimbo-Viewer/releases/tag/libmpv
+  For the source of any other part, ask in an issue of this repository.
   The DLL is used unchanged.
 
 

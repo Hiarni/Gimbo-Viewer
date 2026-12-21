@@ -1157,6 +1157,9 @@ impl App {
                 return true;
             }
             VK_DELETE => {
+                if self.key_repeat {
+                    return true;
+                }
                 if let Some(e) = self.list.get(gr.sel) {
                     if self.s.confirm_delete {
                         self.ui.confirm = Some(e.path.clone());
@@ -4118,7 +4121,8 @@ impl App {
 
     fn ask_delete(&mut self) {
         let Some(c) = &self.cur else { return };
-        if c.url.is_some() || self.mode == Mode::Start {
+        // a held Del deletes one file, not one after the other
+        if c.url.is_some() || self.mode == Mode::Start || self.key_repeat {
             return;
         }
         if self.s.confirm_delete {
@@ -4280,6 +4284,8 @@ impl App {
         let k = VIRTUAL_KEY(vk);
         if self.ui.confirm.is_some() {
             match k {
+                // a held key must not answer the question it just asked
+                VK_RETURN | VK_DELETE if self.key_repeat => return true,
                 VK_RETURN | VK_DELETE => {
                     if let Some(p) = self.ui.confirm.clone() {
                         self.delete_now(&p);

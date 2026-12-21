@@ -397,6 +397,71 @@ fn to_srgb(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, src: &IWICBitm
     }
 }
 
+/// A JPEG with zune-jpeg as opaque BGRA, at scale 1, 1/2, 1/4 or 1/8.
+fn fast_jpeg(path: &Path, s: f64) -> Option<(Vec<u8>, u32, u32)> {
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::{DecoderOptions, JpegScale};
+    let data = std::fs::read(path).ok()?;
+    let scale = if s >= 0.999 {
+        None
+    } else if s >= 0.499 {
+        Some(JpegScale::Half)
+    } else if s >= 0.249 {
+        Some(JpegScale::Quarter)
+    } else {
+        Some(JpegScale::Eighth)
+    };
+    let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::BGRA).jpeg_set_scale(scale).set_strict_mode(false);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&data[..]), opts);
+    d.decode_headers().ok()?;
+    if d.input_colorspace()? != ColorSpace::YCbCr {
+        return None;
+    }
+    let (w, h) = d.output_dimensions()?;
+    let mut px = vec![0u8; d.output_buffer_size()?];
+    d.decode_into(&mut px).ok()?;
+    if px.len() != w * h * 4 {
+        return None;
+    }
+    Some((px, w as u32, h as u32))
+}
+
+/// Turns BGRA pixels upright for an EXIF orientation (2–8), in tiles so the memory reads stay close.
+fn rotate(px: &[u8], w: u32, h: u32, o: u16) -> (Vec<u8>, u32, u32) {
+    let (w, h) = (w as usize, h as usize);
+    let src: Vec<u32> = px.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let swap = (5..=8).contains(&o);
+    let (ow, oh) = if swap { (h, w) } else { (w, h) };
+    let mut out = vec![0u32; ow * oh];
+    // the source position of output pixel (x, y)
+    let at = |x: usize, y: usize| -> usize {
+        let (sx, sy) = match o {
+            2 => (w - 1 - x, y),
+            3 => (w - 1 - x, h - 1 - y),
+            4 => (x, h - 1 - y),
+            5 => (y, x),
+            6 => (y, h - 1 - x),
+            7 => (w - 1 - y, h - 1 - x),
+            8 => (w - 1 - y, x),
+            _ => (x, y),
+        };
+        sy * w + sx
+    };
+    const T: usize = 64;
+    for by in (0..oh).step_by(T) {
+        for bx in (0..ow).step_by(T) {
+            for y in by..(by + T).min(oh) {
+                let row = &mut out[y * ow..y * ow + ow];
+                for x in bx..(bx + T).min(ow) {
+                    row[x] = src[at(x, y)];
+                }
+            }
+        }
+    }
+    (out.into_iter().flat_map(u32::to_ne_bytes).collect(), ow as u32, oh as u32)
+}
+
 fn may_have_alpha(fmt: &GUID) -> bool {
     let opaque = [
         GUID_WICPixelFormat24bppBGR,
@@ -528,9 +593,11 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
 
         let mut src: IWICBitmapSource = frame.cast()?;
         let mut profile = String::new();
+        let mut converted = false;
         if job.color {
             if let Some(c) = to_srgb(f, &frame, &src, &mut profile) {
                 src = c;
+                converted = true;
             }
         }
 
@@ -551,6 +618,29 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
         let max_side = job.max_side.max(1024) as f64;
         s = s.min(max_side / full_w.max(full_h) as f64);
         let is_full = s >= 0.999;
+        // ordinary colour JPEGs (no colour conversion needed): zune-jpeg decodes them about twice
+        // as fast as Windows, also at 1/2, 1/4 and 1/8 inside the DCT; anything unusual stays with WIC
+        if container == GUID_ContainerFormatJpeg && !converted && pf == GUID_WICPixelFormat24bppBGR && _preview.is_empty() {
+            if let Some((px, pw, ph)) = fast_jpeg(&job.path, s) {
+                let (pixels, w, h) = if orient != 1 { rotate(&px, pw, ph, orient) } else { (px, pw, ph) };
+                let t_px = util::now();
+                let hist = job.meta.then(|| histogram(&pixels, true));
+                let ms = ((util::now() - t) * 1000.0) as f32;
+                util::trace(&format!(
+                    "dekodiert {} ({w}×{h}{}, zune) in {ms:.1} ms (öffnen {:.1}, Pixel {:.1}, Rest {:.1})",
+                    util::file_name(&job.path),
+                    if is_full { ", voll" } else { "" },
+                    (t_open - t) * 1000.0,
+                    (t_px - t_open) * 1000.0,
+                    (util::now() - t_px) * 1000.0
+                ));
+                emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride: w * 4, pixels, opaque: true, is_full, hist, ms }));
+                if job.meta {
+                    emit(Outcome::Meta(job.path.clone(), read_meta(f, &dec, &frame, &container, &pf, profile)));
+                }
+                return Ok(());
+            }
+        }
         if !is_full {
             let tw = ((w0 as f64 * s).round() as u32).max(1);
             let th = ((h0 as f64 * s).round() as u32).max(1);
@@ -693,6 +783,27 @@ fn histogram(px: &[u8], opaque: bool) -> Box<[[u32; 64]; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotate_all_orientations() {
+        // 3 × 2: pixel values are their index
+        let px: Vec<u8> = (0u8..6).flat_map(|i| [i, 0, 0, 255]).collect();
+        let get = |v: &[u8]| v.chunks(4).map(|c| c[0]).collect::<Vec<u8>>();
+        let want: [(u16, u32, Vec<u8>); 7] = [
+            (2, 3, vec![2, 1, 0, 5, 4, 3]),
+            (3, 3, vec![5, 4, 3, 2, 1, 0]),
+            (4, 3, vec![3, 4, 5, 0, 1, 2]),
+            (5, 2, vec![0, 3, 1, 4, 2, 5]),
+            (6, 2, vec![3, 0, 4, 1, 5, 2]),
+            (7, 2, vec![5, 2, 4, 1, 3, 0]),
+            (8, 2, vec![2, 5, 1, 4, 0, 3]),
+        ];
+        for (o, ow, v) in want {
+            let (r, w, _) = rotate(&px, 3, 2, o);
+            assert_eq!((w, get(&r)), (ow, v), "orientation {o}");
+        }
+    }
+
     #[test]
     fn icc_v2_desc() {
         let mut icc = vec![0u8; 300];

@@ -16,6 +16,8 @@ path = "src/main.rs"
 windows-core = "0.62.2"
 windows-numerics = "0.3.1"
 miniz_oxide = "0.8.9"
+zune-jpeg = { version = "0.5.17", default-features = false, features = ["x86", "std"] }
+zune-core = "0.5.5"
 
 [dependencies.windows]
 version = "0.62.2"

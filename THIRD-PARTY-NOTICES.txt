@@ -38,6 +38,18 @@ windows, windows-core, windows-numerics and their companion crates
   Copyright (c) Microsoft Corporation
   https://github.com/microsoft/windows-rs
 
+zune-jpeg and zune-core  -  MIT OR Apache-2.0 OR Zlib  (fast JPEG decoding)
+  Copyright (c) Caleb Etemesi
+  https://github.com/etemesi254/zune-image
+
+miniz_oxide  -  MIT OR Zlib OR Apache-2.0  (compressed text in PNG and SVGZ)
+  Copyright (c) Frommi and oyvindln
+  https://github.com/Frommi/miniz_oxide
+
+adler2  -  0BSD OR MIT OR Apache-2.0  (used by miniz_oxide)
+  Copyright (c) Jonas Schievink and oyvindln
+  https://github.com/oyvindln/adler2
+
 The Rust standard library  -  MIT OR Apache-2.0
   Copyright the Rust Project Developers
   https://github.com/rust-lang/rust

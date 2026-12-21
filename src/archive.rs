@@ -40,12 +40,26 @@ fn listed_size(list: &str) -> u64 {
     list.lines().filter_map(|l| l.split_whitespace().nth(4)?.parse::<u64>().ok()).fold(0, u64::saturating_add)
 }
 
+fn unreadable() -> String {
+    util::tx("Das Archiv lässt sich nicht lesen", "The archive cannot be read").to_string()
+}
+
 /// Why this archive is not unpacked, when it is too large for the cache or the drive.
 fn too_large(archive: &Path) -> Option<String> {
     // a tar stream (also packed with gzip, bzip2 or xz) lists only by reading all of it, which
     // would double the wait: its own size stands in (pictures and media hardly pack smaller)
     let stream = matches!(util::ext_lower(archive).as_str(), "tar" | "cbt" | "tgz" | "tbz" | "tbz2" | "txz");
-    let size = if stream { std::fs::metadata(archive).ok()?.len() } else { listed_size(&util::tar_list(archive)?) };
+    let size = if stream {
+        std::fs::metadata(archive).ok()?.len()
+    } else {
+        // a broken archive unpacks what comes before the damage: count that; one that lists
+        // nothing at all is not unpacked blind (it could be any size)
+        let Some((list, whole)) = util::tar_list(archive) else { return Some(unreadable()) };
+        if !whole && list.trim().is_empty() {
+            return Some(unreadable());
+        }
+        listed_size(&list)
+    };
     let free = util::free_bytes(&util::cache_dir()).unwrap_or(u64::MAX);
     if size <= MAX_UNPACKED && size.saturating_add(KEEP_FREE) <= free {
         return None;
@@ -186,6 +200,37 @@ mod tests {
         let list = "-rw-rw-r--  0 0      0           6 Dez 21 11:03 sub dir/a.txt\ndrwxr-xr-x  0 0      0           0 Dez 21 11:03 sub dir/\n-rw-rw-r--  0 0      0      123456 Dez 21 11:03 a b.bin\n";
         assert_eq!(listed_size(list), 123_462);
         assert_eq!(listed_size(""), 0);
+    }
+    #[test]
+    fn broken_archive_keeps_its_limit() {
+        // a big file first, then garbage: tar fails, but the list still names the big file
+        let d = std::env::temp_dir().join("gimbo-broken-archive");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut t = Vec::new();
+        let mut head = [0u8; 512];
+        head[..7].copy_from_slice(b"big.bin");
+        head[100..108].copy_from_slice(b"0000644\0");
+        // size 8 GB in octal (base-256 is not needed below 8^11)
+        head[124..136].copy_from_slice(b"77777777777\0");
+        head[156] = b'0';
+        head[257..263].copy_from_slice(b"ustar\0");
+        head[263..265].copy_from_slice(b"00");
+        head[148..156].copy_from_slice(b"        ");
+        let sum: u32 = head.iter().map(|&b| b as u32).sum();
+        head[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        t.extend_from_slice(&head);
+        t.extend_from_slice(&[0x55; 4096]);
+        let p = d.join("kaputt.zip.tar");
+        std::fs::write(&p, &t).unwrap();
+        let (list, whole) = util::tar_list(&p).unwrap();
+        assert!(!whole, "{list}");
+        assert!(listed_size(&list) > MAX_UNPACKED, "{list}");
+        // nothing readable at all: not unpacked
+        let junk = d.join("muell.zip");
+        std::fs::write(&junk, [0x13u8; 2048]).unwrap();
+        assert!(too_large(&junk).is_some());
+        let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
     fn same_archive_same_place() {

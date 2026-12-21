@@ -220,10 +220,11 @@ pub fn untar(archive: &Path, dest: &Path) -> bool {
     tar().arg("-xf").arg(archive).arg("-C").arg(dest).status().is_ok_and(|s| s.success())
 }
 
-/// The archive's own list of entries (`tar -tv`), without unpacking anything.
-pub fn tar_list(archive: &Path) -> Option<String> {
+/// The archive's own list of entries (`tar -tv`), without unpacking anything, and whether tar
+/// read it to the end. A broken archive still lists what comes before the damage.
+pub fn tar_list(archive: &Path) -> Option<(String, bool)> {
     let out = tar().arg("-tvf").arg(archive).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    Some((String::from_utf8_lossy(&out.stdout).into_owned(), out.status.success()))
 }
 
 /// Free bytes on the drive of `dir` (for the user, quotas included).

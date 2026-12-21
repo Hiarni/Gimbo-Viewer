@@ -373,7 +373,8 @@ fn ply(b: &[u8]) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
                 match list {
                     Some(ct) => {
                         let n = val(ct)? as usize;
-                        let mut f = Vec::with_capacity(n);
+                        // the count comes from the file: never reserve more than it can hold
+                        let mut f = Vec::with_capacity(n.min(b.len()));
                         for _ in 0..n {
                             f.push(val(ty)? as u32);
                         }
@@ -464,7 +465,8 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
         };
         let base = v.get("byteOffset").num() as usize + a.get("byteOffset").num() as usize;
         let count = a.get("count").num() as usize;
-        let mut out = Vec::with_capacity(count * comps);
+        // the count comes from the file: never reserve more than the buffer can hold
+        let mut out = Vec::with_capacity(count.saturating_mul(comps).min(buf.len()));
         for e in 0..count {
             for c in 0..comps {
                 let o = base + e * stride + c * cs;
@@ -967,6 +969,14 @@ mod tests {
         let (p, i) = ply(t).unwrap();
         assert_eq!(p.len(), 3);
         assert_eq!(i, vec![0, 1, 2]);
+    }
+    #[test]
+    fn huge_counts_fail_quietly() {
+        // a broken file must give "cannot be read", not end the program
+        let t = b"ply\nformat ascii 1.0\nelement face 1\nproperty list double int vertex_indices\nend_header\n1e18 0 1 2\n";
+        assert!(ply(t).is_none());
+        let g = br#"{"buffers":[{"uri":"data:application/octet-stream;base64,AAAA"}],"bufferViews":[{"buffer":0}],"accessors":[{"bufferView":0,"componentType":5126,"count":1e18}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+        assert!(gltf(g, Path::new("x.gltf")).is_err());
     }
     #[test]
     fn base64_plain() {

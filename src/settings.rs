@@ -186,7 +186,7 @@ impl Default for Settings {
             sleep_steps: 0,
             sleep_quit: false,
             volume: 100.0,
-            vol_max: 150,
+            vol_max: 200,
             muted: false,
             single_instance: true,
             start_size: 1,
@@ -295,7 +295,8 @@ impl Settings {
                 "sleep_steps" => s.sleep_steps = v.parse().unwrap_or(0).min(2),
                 "sleep_quit" => s.sleep_quit = b(v),
                 "volume" => s.volume = v.parse().unwrap_or(100.0f64).clamp(0.0, 200.0),
-                "vol_max" => s.vol_max = [100, 125, 150, 200].into_iter().find(|m| v.trim() == m.to_string()).unwrap_or(150),
+                // 1.3.0 wrote "vol_max" with the old default 150: that one is left behind
+                "volume_max" => s.vol_max = [100, 125, 150, 200].into_iter().find(|m| v.trim() == m.to_string()).unwrap_or(200),
                 "muted" => s.muted = b(v),
                 "single_instance" => s.single_instance = b(v),
                 "fit_window" => old_fit = Some(b(v)),
@@ -413,7 +414,7 @@ impl Settings {
         kv("sleep_steps", self.sleep_steps.to_string());
         kv("sleep_quit", o(self.sleep_quit).into());
         kv("volume", format!("{:.0}", self.volume));
-        kv("vol_max", self.vol_max.to_string());
+        kv("volume_max", self.vol_max.to_string());
         kv("muted", o(self.muted).into());
         kv("single_instance", o(self.single_instance).into());
         kv("start_size", self.start_size.to_string());

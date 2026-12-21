@@ -51,6 +51,25 @@ pub const TIMER_TIP: usize = 5;
 /// mpv audio filter for "Lautstärke angleichen": evens out quiet and loud passages as it plays
 pub const NORMALIZE: &str = "lavfi=[dynaudnorm=f=250:g=15:p=0.9]";
 
+/// Gain above 100 % in dB, on mpv's own curve (cubic), so 150 % is as loud as mpv would make it.
+pub fn boost_db(v: f64) -> f64 {
+    if v > 100.0 { 60.0 * (v / 100.0).log10() } else { 0.0 }
+}
+
+/// The audio filters. Above 100 % we amplify ourselves instead of mpv: mpv hands samples over
+/// full scale to Windows, whose limiter pulls them back down, so it hardly got louder. A soft
+/// clipper (quintic: almost linear up to half scale) keeps every peak at 0.98 and stays loud.
+pub fn af_chain(normalize: bool, volume: f64) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if normalize {
+        parts.push(NORMALIZE.into());
+    }
+    if volume > 100.0 {
+        parts.push(format!("@boost:lavfi=[volume={:.2}dB,asoftclip=type=quintic:output=0.98]", boost_db(volume)));
+    }
+    parts.join(",")
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Start,
@@ -495,6 +514,8 @@ pub struct App {
     // player
     pub mpv: Option<Mpv>,
     pub mpv_state: MpvState,
+    /// the volume the boost filter is set to (0: no boost filter in the chain)
+    pub boost: f64,
     mpv_rx: Receiver<Result<Mpv, String>>,
     mpv_tx: Sender<Result<Mpv, String>>,
     pending_av: Option<(String, bool, f64)>,
@@ -666,6 +687,7 @@ impl App {
             flip: false,
             mpv: None,
             mpv_state: MpvState::Off,
+            boost: 0.0,
             mpv_rx,
             mpv_tx,
             pending_av: None,
@@ -2411,6 +2433,7 @@ impl App {
                     '>' => _ = self.on_key(VK_RIGHT.0, false, false),
                     '_' => _ = self.on_key(VK_SPACE.0, false, false),
                     '+' => _ = self.on_key(VK_ADD.0, false, false),
+                    '-' => _ = self.on_key(VK_SUBTRACT.0, false, false),
                     '$' => _ = self.on_key(VK_END.0, false, false),
                     '^' => _ = self.on_key(VK_PRIOR.0, false, false),
                     '#' => _ = self.on_key(VK_NEXT.0, false, false),
@@ -2551,8 +2574,13 @@ impl App {
 
     // ============================================================ player
 
+    /// the volume the player starts with
+    fn start_volume(&self) -> f64 {
+        if self.s.volume > 0.0 { self.s.volume.min(self.s.vol_max as f64) } else { 100.0 }
+    }
+
     pub fn mpv_options(&self) -> Vec<(&'static str, String)> {
-        let vol = if self.s.volume > 0.0 { self.s.volume.min(self.s.vol_max as f64) } else { 100.0 };
+        let vol = self.start_volume();
         // compiled shaders are kept: gpu-next builds them only once instead of on every start
         let cache = util::cache_dir().join("mpv");
         let mut v = vec![
@@ -2583,9 +2611,9 @@ impl App {
             ("osd-bar", "no".into()),
             ("audio-display", "no".into()),
             ("image-display-duration", "inf".into()),
-            ("volume", format!("{vol:.0}")),
+            ("volume", format!("{:.0}", vol.min(100.0))),
             ("mute", if self.s.muted { "yes".into() } else { "no".into() }),
-            ("volume-max", self.s.vol_max.to_string()),
+            ("volume-max", "100".into()),
             ("sub-auto", "fuzzy".into()),
             ("audio-file-auto", "fuzzy".into()),
             ("sub-font", "Segoe UI Semibold".into()),
@@ -2599,7 +2627,7 @@ impl App {
             ("hr-seek", "yes".into()),
             // HDR videos in full brightness on an HDR screen, tone-mapped on all others
             ("target-colorspace-hint", "auto".into()),
-            ("af", if self.s.normalize { NORMALIZE.into() } else { String::new() }),
+            ("af", af_chain(self.s.normalize, vol)),
             ("demuxer-max-back-bytes", "64MiB".into()),
             ("alang", if util::german() { "de,deu,ger,en,eng".into() } else { "en,eng".into() }),
             ("slang", if util::german() { "de,deu,ger".into() } else { "en,eng".into() }),
@@ -2630,6 +2658,8 @@ impl App {
         self.mpv_state = MpvState::Loading;
         let wid = self.video_hwnd.0 as isize;
         let opts = self.mpv_options();
+        let v = self.start_volume();
+        self.boost = if v > 100.0 { v } else { 0.0 };
         let tx = self.mpv_tx.clone();
         let hwnd = self.hwnd.0 as isize;
         std::thread::Builder::new()
@@ -2778,7 +2808,9 @@ impl App {
                 PROP_DURATION => p.duration = v.f64().unwrap_or(0.0),
                 PROP_PAUSE => p.paused = v.flag(),
                 PROP_VOLUME => {
-                    p.volume = v.f64().unwrap_or(100.0);
+                    // mpv stays at 100 % while our filter amplifies
+                    let mv = v.f64().unwrap_or(100.0);
+                    p.volume = if self.boost > 100.0 && mv >= 99.5 { self.boost } else { mv };
                     self.s.volume = p.volume;
                 }
                 PROP_MUTE => {
@@ -2883,6 +2915,7 @@ impl App {
             Event::Seek => {}
             Event::Shutdown => {
                 self.mpv = None;
+                self.boost = 0.0;
                 self.mpv_state = MpvState::Off;
             }
         }
@@ -3061,7 +3094,17 @@ impl App {
     pub fn set_volume(&mut self, v: f64) {
         let Some(m) = &self.mpv else { return };
         let v = v.round().clamp(0.0, self.s.vol_max as f64);
-        m.set_f64("volume", v);
+        // set the boost before mpv reports the new volume back
+        let was = self.boost;
+        self.boost = if v > 100.0 { v } else { 0.0 };
+        if v > 100.0 && was > 100.0 {
+            // only the gain changes: the filter stays, no gap in the sound (mpv keeps the order)
+            m.command(&["af-command", "boost", "volume", &format!("{:.2}dB", boost_db(v))]);
+        } else if (v > 100.0) != (was > 100.0) {
+            m.set_str("af", &af_chain(self.s.normalize, v));
+        }
+        m.set_f64("volume", v.min(100.0));
+        util::trace(&format!("Lautstärke {v:.0} %: mpv {:.0} %, Verstärkung {:+.2} dB, Filter {}", v.min(100.0), boost_db(v), af_chain(self.s.normalize, v)));
         if self.play.muted {
             m.set_flag("mute", false);
         }
@@ -4397,4 +4440,28 @@ pub fn strip_verbatim(p: &Path) -> PathBuf {
 
 fn trim_secs(v: f32) -> String {
     if v.fract().abs() < 0.01 { format!("{v:.0}") } else { format!("{v:.1}").replace('.', if util::german() { "," } else { "." }) }
+}
+
+#[cfg(test)]
+mod boost_tests {
+    use super::*;
+
+    #[test]
+    fn boost_only_above_100() {
+        assert_eq!(af_chain(false, 100.0), "");
+        assert_eq!(af_chain(true, 80.0), NORMALIZE);
+        assert_eq!(boost_db(100.0), 0.0);
+        // 200 % is as loud as mpv's cubic curve: 2^3 = +18 dB
+        assert!((boost_db(200.0) - 18.06).abs() < 0.01);
+        let chain = af_chain(true, 150.0);
+        assert!(chain.starts_with(NORMALIZE));
+        assert!(chain.ends_with("@boost:lavfi=[volume=10.57dB,asoftclip=type=quintic:output=0.98]"));
+        // louder for every step
+        let mut last = 0.0;
+        for v in (101..=200).step_by(5) {
+            let d = boost_db(v as f64);
+            assert!(d > last);
+            last = d;
+        }
+    }
 }

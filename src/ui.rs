@@ -222,7 +222,7 @@ pub fn rows() -> Vec<SRow> {
         // ---- video and music
         row(3, play, ("Hardware-Dekodierung", "Hardware decoding"), ("Die Grafikkarte entlastet den Prozessor (empfohlen)", "The graphics card relieves the processor (recommended)"), NOKEY,
             Toggle(|s| s.hwdec, |s, v| s.hwdec = v)),
-        row(3, play, ("Höchste Lautstärke", "Highest volume"), ("Über 100 % verstärkt der Player den Ton wie VLC; laute Stellen können übersteuern", "Above 100 % the player amplifies the sound like VLC; loud parts may distort"), NOKEY,
+        row(3, play, ("Höchste Lautstärke", "Highest volume"), ("Über 100 % verstärkt der Player den Ton wie VLC; Spitzen werden weich abgerundet statt hart abgeschnitten", "Above 100 % the player amplifies the sound like VLC; peaks are rounded off softly instead of cut hard"), NOKEY,
             Choice(&[("100 %", "100 %"), ("125 %", "125 %"), ("150 %", "150 %"), ("200 %", "200 %")], |s| [100, 125, 150, 200].iter().position(|m| *m == s.vol_max).unwrap_or(2), |s, v| s.vol_max = [100, 125, 150, 200][v.min(3)])),
         row(3, play, ("Dort weitermachen, wo ich war", "Resume where I left off"), ("Videos ab einer Minute merken sich die Stelle", "Videos of a minute or more remember the spot"), NOKEY,
             Toggle(|s| s.resume, |s, v| s.resume = v)),
@@ -1682,16 +1682,16 @@ impl App {
         rx -= 32.0;
         icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), if self.fullscreen { '\u{E73F}' } else { '\u{E740}' }, Hit::Fullscreen, hv, false, true);
         // volume
-        rx -= 76.0;
-        let vr = rect(rx + 6.0, by + 12.0, 64.0, 14.0);
+        rx -= 96.0;
+        let vr = rect(rx + 6.0, by + 12.0, 84.0, 14.0);
         self.ui.vol_rect = vr;
         let vcy = (vr.top + vr.bottom) / 2.0;
         // the bar goes to the highest volume; past 100 % it turns amber (amplified, like VLC)
         let vmax = self.s.vol_max.max(100) as f32;
-        let at100 = 64.0 * 100.0 / vmax;
-        g.fill_round(rect(vr.left, vcy - 2.0, 64.0, 4.0), 2.0, hexa(0xFFFFFF, 0.18));
+        let at100 = 84.0 * 100.0 / vmax;
+        g.fill_round(rect(vr.left, vcy - 2.0, 84.0, 4.0), 2.0, hexa(0xFFFFFF, 0.18));
         let vf = ((if p.muted { 0.0 } else { p.volume }) as f32 / vmax).clamp(0.0, 1.0);
-        let vfw = (64.0 * vf).max(0.0);
+        let vfw = (84.0 * vf).max(0.0);
         g.fill_round(rect(vr.left, vcy - 2.0, vfw.min(at100).max(4.0), 4.0), 2.0, T1);
         if vfw > at100 {
             g.fill_round(rect(vr.left + at100 - 2.0, vcy - 2.0, vfw - at100 + 2.0, 4.0), 2.0, AMP);
@@ -1702,7 +1702,7 @@ impl App {
         if hv == Hit::Volume || self.ui.drag == Drag::Volume {
             g.circle(vr.left + vfw, vcy, 5.5, hex(0xFFFFFF));
         }
-        reg.push((rect(vr.left - 4.0, by + 4.0, 72.0, 30.0), Hit::Volume));
+        reg.push((rect(vr.left - 4.0, by + 4.0, 92.0, 30.0), Hit::Volume));
         rx -= 32.0;
         icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), vol_icon(p.volume, p.muted), Hit::Mute, hv, false, true);
         let audio_tracks = p.tracks.iter().filter(|t| t.kind == "audio").count();
@@ -4188,9 +4188,6 @@ impl App {
             });
         }
         if s.vol_max != before.vol_max {
-            if let Some(m) = &self.mpv {
-                m.set_f64("volume-max", s.vol_max as f64);
-            }
             if self.play.volume > s.vol_max as f64 {
                 self.set_volume(s.vol_max as f64);
             }
@@ -4212,7 +4209,7 @@ impl App {
         }
         if s.normalize != before.normalize {
             if let Some(m) = &self.mpv {
-                m.set_str("af", if s.normalize { crate::app::NORMALIZE } else { "" });
+                m.set_str("af", &crate::app::af_chain(s.normalize, self.boost));
             }
         }
         if s.hwdec != before.hwdec {

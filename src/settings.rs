@@ -26,6 +26,8 @@ pub struct Settings {
     pub resume: bool,
     pub next_audio: bool,
     pub next_video: bool,
+    /// even out loud and quiet passages (dynaudnorm)
+    pub normalize: bool,
     pub volume: f64,
     pub muted: bool,
     pub single_instance: bool,
@@ -60,6 +62,7 @@ impl Default for Settings {
             resume: true,
             next_audio: true,
             next_video: false,
+            normalize: false,
             volume: 100.0,
             muted: false,
             single_instance: true,
@@ -126,6 +129,7 @@ impl Settings {
                 "resume" => s.resume = b(v),
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
+                "normalize" => s.normalize = b(v),
                 "volume" => s.volume = v.parse().unwrap_or(100.0f64).clamp(0.0, 150.0),
                 "muted" => s.muted = b(v),
                 "single_instance" => s.single_instance = b(v),
@@ -183,6 +187,7 @@ impl Settings {
         kv("resume", o(self.resume).into());
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
+        kv("normalize", o(self.normalize).into());
         kv("volume", format!("{:.0}", self.volume));
         kv("muted", o(self.muted).into());
         kv("single_instance", o(self.single_instance).into());
@@ -218,6 +223,9 @@ pub struct Recent {
     /// playback position in seconds (0 for images)
     pub pos: f64,
     pub duration: f64,
+    /// chosen audio and subtitle track (0 = mpv decides, -1 = off)
+    pub aid: i64,
+    pub sid: i64,
     /// unix seconds
     pub when: u64,
 }
@@ -235,12 +243,14 @@ pub fn load_recent() -> Vec<Recent> {
     let Ok(text) = std::fs::read_to_string(recent_path()) else { return Vec::new() };
     text.lines()
         .filter_map(|l| {
-            let mut it = l.splitn(4, '\t');
-            let when = it.next()?.parse().ok()?;
-            let pos = it.next()?.parse().ok()?;
-            let duration = it.next()?.parse().ok()?;
-            let path = it.next()?.to_string();
-            Some(Recent { path, pos, duration, when })
+            // when, pos, duration[, aid, sid], path (the path is last: it may hold anything but a tab)
+            let f: Vec<&str> = l.split('\t').collect();
+            let (aid, sid, path) = match f.len() {
+                4 => (0, 0, f[3]),
+                6 => (f[3].parse().unwrap_or(0), f[4].parse().unwrap_or(0), f[5]),
+                _ => return None,
+            };
+            Some(Recent { path: path.to_string(), pos: f[1].parse().ok()?, duration: f[2].parse().ok()?, aid, sid, when: f[0].parse().ok()? })
         })
         .take(RECENT_MAX)
         .collect()
@@ -252,7 +262,7 @@ pub fn save_recent(list: &[Recent]) {
     }
     let mut t = String::new();
     for r in list.iter().take(RECENT_MAX) {
-        t.push_str(&format!("{}\t{:.1}\t{:.1}\t{}\n", r.when, r.pos, r.duration, r.path));
+        t.push_str(&format!("{}\t{:.1}\t{:.1}\t{}\t{}\t{}\n", r.when, r.pos, r.duration, r.aid, r.sid, r.path));
     }
     write_atomic(&recent_path(), t.as_bytes());
 }
@@ -263,9 +273,19 @@ pub fn unix_now() -> u64 {
 
 /// Moves `path` to the front, with its position.
 pub fn touch_recent(list: &mut Vec<Recent>, path: &str, pos: f64, duration: f64) {
+    touch_recent_tracks(list, path, pos, duration, (0, 0));
+}
+
+/// Like `touch_recent`, with the audio and subtitle track that were chosen.
+pub fn touch_recent_tracks(list: &mut Vec<Recent>, path: &str, pos: f64, duration: f64, tracks: (i64, i64)) {
     list.retain(|r| !r.path.eq_ignore_ascii_case(path));
-    list.insert(0, Recent { path: path.to_string(), pos, duration, when: unix_now() });
+    list.insert(0, Recent { path: path.to_string(), pos, duration, aid: tracks.0, sid: tracks.1, when: unix_now() });
     list.truncate(RECENT_MAX);
+}
+
+/// The audio and subtitle track chosen last time (0 = let mpv decide).
+pub fn tracks_for(list: &[Recent], path: &str) -> (i64, i64) {
+    list.iter().find(|r| r.path.eq_ignore_ascii_case(path)).map(|r| (r.aid, r.sid)).unwrap_or((0, 0))
 }
 
 pub fn resume_pos(list: &[Recent], path: &str) -> Option<f64> {

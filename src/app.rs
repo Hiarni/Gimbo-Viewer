@@ -32,6 +32,10 @@ pub const WM_SEEKPREV: u32 = WM_APP + 9;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
+pub const TIMER_SLEEP: usize = 3;
+
+/// mpv audio filter for "Lautstärke angleichen": evens out quiet and loud passages as it plays
+pub const NORMALIZE: &str = "lavfi=[dynaudnorm=f=250:g=15:p=0.9]";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -130,6 +134,8 @@ pub struct Play {
     pub fitted: bool,
     /// the size it was fitted to (mpv first reports a provisional size, then the real one)
     pub fitted_to: Option<(u32, u32)>,
+    /// A–B loop: start and end, as set with B
+    pub ab: (Option<f64>, Option<f64>),
 }
 
 #[derive(PartialEq)]
@@ -344,6 +350,8 @@ pub struct App {
     /// pictures for the seek-bar bubble (started on the first hover)
     pub seek_prev: Option<crate::seekprev::Preview>,
     pub seek_bmp: Option<(PathBuf, f64, ID2D1Bitmap1)>,
+    /// sleep timer: playback pauses at this time (minutes chosen, deadline)
+    pub sleep: Option<(u32, f64)>,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -478,6 +486,7 @@ impl App {
             upd_told: false,
             seek_prev: None,
             seek_bmp: None,
+            sleep: None,
         }
     }
 
@@ -659,7 +668,8 @@ impl App {
                 let key = cur.url.clone().unwrap_or_else(|| cur.path.to_string_lossy().into_owned());
                 let pos = if self.play.eof { 0.0 } else { self.play.time };
                 if self.play.duration >= 60.0 || cur.url.is_some() {
-                    settings::touch_recent(&mut self.recent, &key, pos, self.play.duration);
+                    let tracks = self.chosen_tracks();
+                    settings::touch_recent_tracks(&mut self.recent, &key, pos, self.play.duration, tracks);
                 }
             }
         }
@@ -1390,6 +1400,9 @@ impl App {
             // web pages (YouTube …) need yt-dlp; without it the hook only costs time
             ("ytdl", if util::ytdlp_installed() { "yes".into() } else { "no".into() }),
             ("hr-seek", "yes".into()),
+            // HDR videos in full brightness on an HDR screen, tone-mapped on all others
+            ("target-colorspace-hint", "auto".into()),
+            ("af", if self.s.normalize { NORMALIZE.into() } else { String::new() }),
             ("demuxer-max-back-bytes", "64MiB".into()),
             ("alang", if util::german() { "de,deu,ger,en,eng".into() } else { "en,eng".into() }),
             ("slang", if util::german() { "de,deu,ger".into() } else { "en,eng".into() }),
@@ -1516,6 +1529,17 @@ impl App {
         m.set_str("loop-file", if still { "inf" } else { "no" });
         // animated pictures follow the picture rule: small ones stay at their size
         m.set_str("video-unscaled", if still && !self.s.upscale_small { "downscale-big" } else { "no" });
+        // the tracks chosen for this file last time, otherwise mpv's choice by language
+        let (aid, sid) = if still { (0, 0) } else { settings::tracks_for(&self.recent, url) };
+        let pick = |id: i64| match id {
+            0 => "auto".to_string(),
+            i if i < 0 => "no".to_string(),
+            i => i.to_string(),
+        };
+        m.set_str("aid", &pick(aid));
+        m.set_str("sid", &pick(sid));
+        m.set_str("ab-loop-a", "no");
+        m.set_str("ab-loop-b", "no");
         m.set_flag("pause", false);
         m.command(&["loadfile", url, "replace"]);
         if start > 0.0 {
@@ -1859,6 +1883,114 @@ impl App {
         if let Some(m) = &self.mpv {
             m.command(&[if back { "frame-back-step" } else { "frame-step" }]);
         }
+    }
+
+    /// Audio and subtitle track as chosen now, for the next time (0 = nothing special).
+    fn chosen_tracks(&self) -> (i64, i64) {
+        let t = &self.play.tracks;
+        let audio: Vec<&Track> = t.iter().filter(|t| t.kind == "audio").collect();
+        let subs: Vec<&Track> = t.iter().filter(|t| t.kind == "sub").collect();
+        let aid = if audio.len() > 1 { audio.iter().find(|t| t.selected).map(|t| t.id).unwrap_or(0) } else { 0 };
+        let sid = if subs.is_empty() { 0 } else { subs.iter().find(|t| t.selected).map(|t| t.id).unwrap_or(-1) };
+        (aid, sid)
+    }
+
+    /// B: start of the loop, then its end, then off.
+    pub fn ab_loop(&mut self) {
+        let Some(m) = &self.mpv else { return };
+        let t = self.play.time;
+        let msg = match self.play.ab {
+            (None, _) => {
+                self.play.ab = (Some(t), None);
+                m.set_str("ab-loop-a", &format!("{t:.3}"));
+                format!("{} {} · {}", tx("Schleife ab", "Loop from"), util::fmt_time(t), tx("B setzt das Ende", "B sets the end"))
+            }
+            (Some(a), None) if t > a + 0.3 => {
+                self.play.ab.1 = Some(t);
+                m.set_str("ab-loop-b", &format!("{t:.3}"));
+                m.command(&["seek", &format!("{a:.3}"), "absolute+exact"]);
+                format!("{} {} – {}", tx("Schleife", "Loop"), util::fmt_time(a), util::fmt_time(t))
+            }
+            (Some(_), None) => tx("Das Ende muss nach dem Anfang liegen", "The end must come after the start").to_string(),
+            _ => {
+                self.play.ab = (None, None);
+                m.set_str("ab-loop-a", "no");
+                m.set_str("ab-loop-b", "no");
+                tx("Schleife aus", "Loop off").to_string()
+            }
+        };
+        self.osd_text(msg, '\u{E8ED}');
+    }
+
+    /// Ctrl+S in a video: the frame as PNG in Pictures\Gimbo Viewer, at full size.
+    pub fn save_frame(&mut self) {
+        if self.mode != Mode::Player || !self.play.has_video || self.play.still {
+            return;
+        }
+        let Some(c) = &self.cur else { return };
+        let Some(m) = &self.mpv else { return };
+        let dir = util::pictures_dir().join("Gimbo Viewer");
+        if std::fs::create_dir_all(&dir).is_err() {
+            self.osd(tx("Bilder-Ordner nicht beschreibbar", "Pictures folder is not writable"), '\u{E783}');
+            return;
+        }
+        let stem = Path::new(&c.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Video".into());
+        let at = util::fmt_time(self.play.time).replace(':', "-");
+        let mut path = dir.join(format!("{stem} {at}.png"));
+        let mut n = 2;
+        while path.exists() {
+            path = dir.join(format!("{stem} {at} ({n}).png"));
+            n += 1;
+        }
+        m.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]);
+        self.osd_text(format!("{} {}", tx("Gespeichert in Bilder\\Gimbo Viewer:", "Saved to Pictures\\Gimbo Viewer:"), util::file_name(&path)), '\u{E74E}');
+    }
+
+    /// Z: pause after 15, 30, 60 or 90 minutes, then off again.
+    pub fn sleep_cycle(&mut self) {
+        let next = match self.sleep.map(|s| s.0) {
+            None => Some(15),
+            Some(15) => Some(30),
+            Some(30) => Some(60),
+            Some(60) => Some(90),
+            _ => None,
+        };
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_SLEEP);
+        }
+        match next {
+            Some(min) => {
+                self.sleep = Some((min, util::now() + min as f64 * 60.0));
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_SLEEP, 5000, None);
+                }
+                self.osd_text(format!("{} {min} min", tx("Schlaf-Timer: Pause in", "Sleep timer: pause in")), '\u{E708}');
+            }
+            None => {
+                self.sleep = None;
+                self.osd(tx("Schlaf-Timer aus", "Sleep timer off"), '\u{E708}');
+            }
+        }
+    }
+
+    pub fn on_sleep_timer(&mut self) {
+        let Some((_, at)) = self.sleep else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SLEEP);
+            }
+            return;
+        };
+        if util::now() < at {
+            return;
+        }
+        self.sleep = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_SLEEP);
+        }
+        if self.mode == Mode::Player && !self.play.paused {
+            self.toggle_pause();
+        }
+        self.osd(tx("Schlaf-Timer: angehalten", "Sleep timer: paused"), '\u{E708}');
     }
 
     pub fn toggle_loop(&mut self) {
@@ -2355,7 +2487,10 @@ impl App {
             VK_T => self.do_action(Action::Filmstrip),
             VK_M if player => self.toggle_mute(),
             VK_L if player => self.toggle_loop(),
+            VK_S if ctrl && player => self.save_frame(),
             VK_S if ctrl => {}
+            VK_B if player => self.ab_loop(),
+            VK_Z if player => self.sleep_cycle(),
             VK_S if player => self.cycle_track("sub"),
             VK_A if player => self.cycle_track("audio"),
             // Ctrl+, before the plain comma, which steps a frame back in a video

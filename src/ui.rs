@@ -208,6 +208,12 @@ pub fn rows() -> Vec<SRow> {
             kind: Toggle(|s| s.next_video, |s, v| s.next_video = v),
         },
         SRow {
+            group: g_av,
+            label: ("Lautstärke angleichen", "Even out loudness"),
+            desc: ("Leise Stellen lauter, laute leiser, etwa für Filme am Abend", "Quiet passages louder, loud ones softer, e.g. for films at night"),
+            kind: Toggle(|s| s.normalize, |s, v| s.normalize = v),
+        },
+        SRow {
             group: g_win,
             label: ("Fenster an das Medium anpassen", "Fit the window to the media"),
             desc: ("Beim Start so groß wie Bild oder Video, höchstens 90 % des Bildschirms", "At start as large as the picture or video, at most 90 % of the screen"),
@@ -753,6 +759,17 @@ impl App {
                 g.fill_round(rect(seek.left, rail.top, gfx::rw(&seek) * buf, th), th / 2.0, hexa(0xFFFFFF, 0.26));
             }
             g.fill_round(rect(seek.left, rail.top, (gfx::rw(&seek) * done).max(th), th), th / 2.0, ACCENT);
+            // A–B loop: the stretch that repeats, with its two ends
+            if let (Some(a), b) = p.ab {
+                let xa = seek.left + gfx::rw(&seek) * frac(a);
+                let xb = b.map(|b| seek.left + gfx::rw(&seek) * frac(b)).unwrap_or(xa);
+                if xb > xa {
+                    g.fill(rect(xa, rail.top - 1.0, xb - xa, th + 2.0), hexa(0xFFFFFF, 0.22));
+                }
+                for x in [Some(xa), b.map(|_| xb)].into_iter().flatten() {
+                    g.fill_round(rect(x - 1.5, cy - 7.0, 3.0, 14.0), 1.5, T1);
+                }
+            }
             for (t, _) in &p.chapters {
                 if *t > 0.5 {
                     let cxp = seek.left + gfx::rw(&seek) * frac(*t);
@@ -2216,6 +2233,11 @@ impl App {
         }
         if s.on_top != before.on_top {
             win::set_on_top(self.hwnd, s.on_top);
+        }
+        if s.normalize != before.normalize {
+            if let Some(m) = &self.mpv {
+                m.set_str("af", if s.normalize { crate::app::NORMALIZE } else { "" });
+            }
         }
         if s.hwdec != before.hwdec {
             if let Some(m) = &self.mpv {

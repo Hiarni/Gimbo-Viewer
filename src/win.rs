@@ -531,6 +531,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     match wp.0 {
                         app::TIMER_TICK => a.on_timer(),
                         app::TIMER_CLICK => a.on_click_timer(),
+                        app::TIMER_SLEEP => a.on_sleep_timer(),
                         _ => {}
                     }
                 }

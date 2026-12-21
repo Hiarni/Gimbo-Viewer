@@ -351,6 +351,13 @@ fn ply(b: &[u8]) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
             _ => f32::from_le_bytes([a[0], a[1], a[2], a[3]]) as f64,
         }
     };
+    // every item needs at least a byte per property: a count the file cannot hold is broken
+    // (an element without properties would loop and fill memory for nothing)
+    for (name, count, props) in &elems {
+        if *count > 0 && (props.is_empty() || count.saturating_mul(props.len()) > b.len() - body.min(b.len()) || (name == "vertex" && *count > 3 * MAX_TRIS)) {
+            return None;
+        }
+    }
     let mut pos = Vec::new();
     let mut idx = Vec::new();
     let mut words = if format == "a" { Some(std::str::from_utf8(&b[body..]).ok()?.split_ascii_whitespace()) } else { None };
@@ -524,6 +531,10 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
                     }
                 }
             }
+            // stop while collecting: a mesh used by many nodes could fill memory first
+            if idx.len() / 3 > MAX_TRIS || pos.len() > 3 * MAX_TRIS {
+                return None;
+            }
         }
         Some(())
     };
@@ -535,9 +546,11 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
         }
     } else {
         let mut stack: Vec<(usize, [f64; 16], u32)> = roots.into_iter().map(|n| (n, IDENT, 0)).collect();
+        // a node has one parent: each is visited once (a node that is its own child would loop)
+        let mut seen = std::collections::HashSet::new();
         while let Some((ni, parent, depth)) = stack.pop() {
             let Some(n) = nodes.get(ni) else { continue };
-            if depth > 64 {
+            if depth > 64 || !seen.insert(ni) {
                 continue;
             }
             let m = mul(&local(n), &parent);
@@ -990,6 +1003,14 @@ mod tests {
         assert!(ply(t).is_none());
         let g = br#"{"buffers":[{"uri":"data:application/octet-stream;base64,AAAA"}],"bufferViews":[{"buffer":0}],"accessors":[{"bufferView":0,"componentType":5126,"count":1e18}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
         assert!(gltf(g, Path::new("x.gltf")).is_err());
+        // an element without properties asking for 4 billion items
+        assert!(ply(b"ply\nformat ascii 1.0\nelement vertex 4000000000\nend_header\n").is_none());
+        assert!(ply(b"ply\nformat binary_little_endian 1.0\nelement vertex 4000000000\nproperty float x\nend_header\n\0\0\0\0").is_none());
+        // a node that is its own child twice: once, not 2^64 times
+        let tri = "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA";
+        let g = format!(r#"{{"buffers":[{{"uri":"data:application/octet-stream;base64,{tri}"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"nodes":[{{"mesh":0,"children":[0,0]}}],"scenes":[{{"nodes":[0]}}]}}"#);
+        let (p, i) = gltf(g.as_bytes(), Path::new("x.gltf")).unwrap();
+        assert_eq!((p.len(), i.len()), (3, 3));
     }
     #[test]
     fn model_files_stay_beside_the_model() {

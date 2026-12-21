@@ -734,6 +734,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return LRESULT(0);
             }
+            // logging off or shutting down sends no WM_CLOSE: save here, the process ends after
+            WM_ENDSESSION if wp.0 != 0 => {
+                if let Some(a) = app() {
+                    a.save_all();
+                }
+                return LRESULT(0);
+            }
             WM_CLOSE => {
                 // gone from the screen at once, the cleanup happens unseen
                 let _ = ShowWindow(hwnd, SW_HIDE);

@@ -47,7 +47,6 @@ pub struct Meta {
     pub focal: String,
     pub iso: String,
     pub taken: String,
-    pub frames: u32,
 }
 
 pub struct Decoded {
@@ -70,10 +69,10 @@ pub struct Decoded {
 pub enum Outcome {
     Done(Decoded),
     /// format and camera details, sent after the pixels (they are not needed for the first frame)
-    Meta(u64, PathBuf, Meta),
+    Meta(PathBuf, Meta),
     /// more than one frame: plays through mpv
-    Animated(u64, PathBuf),
-    Failed(u64, PathBuf, String),
+    Animated(PathBuf),
+    Failed(PathBuf, String),
 }
 
 struct Queue {
@@ -428,7 +427,7 @@ fn is_apng(path: &Path) -> bool {
 
 fn decode(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)) {
     if let Err(e) = decode_inner(f, job, emit) {
-        emit(Outcome::Failed(job.id, job.path.clone(), e.message().to_string()));
+        emit(Outcome::Failed(job.path.clone(), e.message().to_string()));
     }
 }
 
@@ -442,7 +441,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
         if frames > 1 && (container == GUID_ContainerFormatGif || container == GUID_ContainerFormatWebp)
             || container == GUID_ContainerFormatPng && is_apng(&job.path)
         {
-            emit(Outcome::Animated(job.id, job.path.clone()));
+            emit(Outcome::Animated(job.path.clone()));
             return Ok(());
         }
         let frame = dec.GetFrame(0)?;
@@ -520,7 +519,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
         emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride, pixels, opaque, is_full, hist, ms }));
 
         if job.meta {
-            let mut m = Meta { profile, frames, ..Default::default() };
+            let mut m = Meta { profile, ..Default::default() };
             m.format = container_name(&container).map(str::to_string).unwrap_or_else(|| {
                 dec.GetDecoderInfo()
                     .ok()
@@ -555,7 +554,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
             m.focal = q_f64(&frame, "System.Photo.FocalLength").filter(|v| *v > 0.0).map(|v| format!("{:.0} mm", v)).unwrap_or_default();
             m.iso = q_u32(&frame, "System.Photo.ISOSpeed").filter(|v| *v > 0).map(|v| format!("ISO {v}")).unwrap_or_default();
             m.taken = q_date(&frame, "System.Photo.DateTaken").unwrap_or_default();
-            emit(Outcome::Meta(job.id, job.path.clone(), m));
+            emit(Outcome::Meta(job.path.clone(), m));
         }
         Ok(())
     }

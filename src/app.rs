@@ -71,7 +71,6 @@ pub struct Pic {
 }
 
 pub struct SvgPic {
-    pub path: PathBuf,
     pub doc: ID2D1SvgDocument,
     pub w: f32,
     pub h: f32,
@@ -87,8 +86,6 @@ pub struct Track {
     pub selected: bool,
     pub albumart: bool,
     pub external: bool,
-    pub w: i64,
-    pub h: i64,
     pub channels: i64,
     pub samplerate: i64,
 }
@@ -149,7 +146,6 @@ pub enum Hit {
     Close,
     Info,
     Settings,
-    More,
     Prev,
     Next,
     PlayPause,
@@ -195,7 +191,6 @@ pub enum Drag {
     Pan { x: f32, y: f32, moved: bool },
     Seek,
     Volume,
-    Window,
     Scroll { y: f32, start: f32 },
 }
 
@@ -239,8 +234,6 @@ pub enum Action {
     AudioTrack(i64),
     Speed(f64),
     LoopFile,
-    Prev,
-    Next,
 }
 
 pub struct Ui {
@@ -262,7 +255,6 @@ pub struct Ui {
     pub confirm: Option<PathBuf>,
     pub seek_rect: Rect,
     pub vol_rect: Rect,
-    pub strip_first: usize,
     pub click_pending: bool,
     pub last_frame: f64,
     pub tracking: bool,
@@ -337,7 +329,6 @@ pub struct App {
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
 pub struct Cover {
-    pub path: PathBuf,
     pub bmp: Option<ID2D1Bitmap1>,
     pub w: u32,
     pub h: u32,
@@ -441,7 +432,6 @@ impl App {
                 confirm: None,
                 seek_rect: gfx::rect(0.0, 0.0, 0.0, 0.0),
                 vol_rect: gfx::rect(0.0, 0.0, 0.0, 0.0),
-                strip_first: 0,
                 click_pending: false,
                 last_frame: util::now(),
                 tracking: false,
@@ -824,18 +814,18 @@ impl App {
         while let Ok(out) = self.dec_rx.try_recv() {
             match out {
                 Outcome::Done(d) => self.take_decoded(d),
-                Outcome::Meta(_, path, m) => {
+                Outcome::Meta(path, m) => {
                     if let Some(p) = self.pics.iter_mut().find(|p| p.path == path) {
                         p.meta = Some(m);
                     }
                 }
-                Outcome::Animated(_, path) => {
+                Outcome::Animated(path) => {
                     self.pics.retain(|p| p.path != path);
                     if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
                         self.play_av(path.to_string_lossy().into_owned(), true);
                     }
                 }
-                Outcome::Failed(_, path, msg) => {
+                Outcome::Failed(path, msg) => {
                     self.pics.retain(|p| p.path != path);
                     if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
                         // Windows has no codec for it: ffmpeg (inside mpv) might
@@ -901,7 +891,7 @@ impl App {
         let doc = self.gfx.as_ref().and_then(|g| g.svg(&data, w, h));
         match doc {
             Some(doc) => {
-                self.svg = Some(SvgPic { path: path.to_path_buf(), doc, w, h });
+                self.svg = Some(SvgPic { doc, w, h });
                 self.fit_window_to(w as u32, h as u32);
                 self.reset_view(true);
             }
@@ -1636,8 +1626,6 @@ impl App {
                 selected: t.get("selected").flag(),
                 albumart: t.get("albumart").flag(),
                 external: t.get("external").flag(),
-                w: t.get("demux-w").i64(),
-                h: t.get("demux-h").i64(),
                 channels: t.get("demux-channel-count").i64(),
                 samplerate: t.get("demux-samplerate").i64(),
             })
@@ -1691,7 +1679,7 @@ impl App {
             g?.bitmap(12, 12, 48, &px, true)
         });
         let (w, h) = t.map(|t| (t.w, t.h)).unwrap_or((0, 0));
-        self.cover = Some(Cover { path, bmp, w, h, blur });
+        self.cover = Some(Cover { bmp, w, h, blur });
     }
 
     fn on_eof(&mut self) {
@@ -2038,8 +2026,6 @@ impl App {
             Action::AudioTrack(id) => self.set_track("audio", id),
             Action::Speed(s) => self.set_speed(s),
             Action::LoopFile => self.toggle_loop(),
-            Action::Prev => self.go(-1),
-            Action::Next => self.go(1),
         }
         self.redraw();
     }

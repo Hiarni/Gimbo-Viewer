@@ -162,11 +162,6 @@ fn monitor_info(hwnd: HWND) -> MONITORINFO {
     mi
 }
 
-pub fn monitor_px(hwnd: HWND) -> (u32, u32) {
-    let r = monitor_info(hwnd).rcMonitor;
-    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
-}
-
 /// Window to the media size (pixels, 100 %), at most 90 % of the work area, centred there.
 pub fn fit_window(hwnd: HWND, w: u32, h: u32) {
     let wa = monitor_info(hwnd).rcWork;

@@ -61,7 +61,6 @@ pub fn draw_logo(g: &Gfx, r: Rect) {
 pub const RED: Color = hex(0xE5484D);
 pub const CLOSE_RED: Color = hex(0xC42B1C);
 pub const HOVER: Color = hexa(0xFFFFFF, 0.08);
-pub const PRESS: Color = hexa(0xFFFFFF, 0.14);
 pub const CARD: Color = hex(0x1A1D24);
 
 const TOP_H: f32 = 40.0;
@@ -83,8 +82,6 @@ pub struct SRow {
     pub label: (&'static str, &'static str),
     pub desc: (&'static str, &'static str),
     pub kind: SKind,
-    /// greyed out while the row above is off
-    pub sub: bool,
 }
 
 pub fn rows() -> Vec<SRow> {
@@ -99,14 +96,12 @@ pub fn rows() -> Vec<SRow> {
             label: ("Sprache", "Language"),
             desc: ("Sprache der Oberfläche", "Language of the interface"),
             kind: Choice(&[("System", "System"), ("Deutsch", "Deutsch"), ("English", "English")], |s| s.lang as usize, |s, v| s.lang = v as u8),
-            sub: false,
         },
         SRow {
             group: g_gen,
             label: ("Hintergrund", "Background"),
             desc: ("Fläche hinter Bildern und Videos", "Surface behind pictures and videos"),
             kind: Choice(&[("Dunkel", "Dark"), ("Schwarz", "Black"), ("Grau", "Grey")], |s| s.background as usize, |s, v| s.background = v as u8),
-            sub: false,
         },
         SRow {
             group: g_gen,
@@ -117,42 +112,36 @@ pub fn rows() -> Vec<SRow> {
                 |s| [1.0, 1.5, 3.0, 5.0].iter().position(|v| (*v - s.hide_after).abs() < 0.01).unwrap_or(1),
                 |s, v| s.hide_after = [1.0, 1.5, 3.0, 5.0][v],
             ),
-            sub: false,
         },
         SRow {
             group: g_gen,
             label: ("Dateien im selben Fenster öffnen", "Open files in the same window"),
             desc: ("Ein Doppelklick im Explorer nutzt das offene Fenster, das ist schneller", "A double click in Explorer reuses the open window, which is faster"),
             kind: Toggle(|s| s.single_instance, |s, v| s.single_instance = v),
-            sub: false,
         },
         SRow {
             group: g_pic,
             label: ("Filmstreifen", "Film strip"),
             desc: ("Nachbarbilder unten im Fenster (T)", "Neighbouring pictures at the bottom (T)"),
             kind: Toggle(|s| s.filmstrip, |s, v| s.filmstrip = v),
-            sub: false,
         },
         SRow {
             group: g_pic,
             label: ("Info-Leiste", "Info panel"),
             desc: ("Größe, Aufnahmedaten und Histogramm rechts (I)", "Size, capture data and histogram on the right (I)"),
             kind: Toggle(|s| s.info_panel, |s, v| s.info_panel = v),
-            sub: false,
         },
         SRow {
             group: g_pic,
             label: ("Kleine Bilder vergrößern", "Enlarge small pictures"),
             desc: ("Sonst erscheinen sie in Originalgröße", "Otherwise they show at their original size"),
             kind: Toggle(|s| s.upscale_small, |s, v| s.upscale_small = v),
-            sub: false,
         },
         SRow {
             group: g_pic,
             label: ("Mausrad", "Mouse wheel"),
             desc: ("Mit Strg jeweils das andere", "With Ctrl, the other one"),
             kind: Choice(&[("Zoomen", "Zoom"), ("Blättern", "Browse")], |s| s.wheel_navigates as usize, |s, v| s.wheel_navigates = v == 1),
-            sub: false,
         },
         SRow {
             group: g_pic,
@@ -163,91 +152,78 @@ pub fn rows() -> Vec<SRow> {
                 |s| s.sort as usize,
                 |s, v| s.sort = [crate::media::Sort::Name, crate::media::Sort::Date, crate::media::Sort::Size][v],
             ),
-            sub: false,
         },
         SRow {
             group: g_pic,
             label: ("Am Ende von vorn beginnen", "Start over at the end"),
             desc: ("Nach der letzten Datei kommt die erste", "After the last file comes the first"),
             kind: Toggle(|s| s.wrap_around, |s, v| s.wrap_around = v),
-            sub: false,
         },
         SRow {
             group: g_pic,
             label: ("Schachbrett hinter Transparenz", "Checkerboard behind transparency"),
             desc: ("Zeigt durchsichtige Stellen von PNG, WebP und Co.", "Shows see-through parts of PNG, WebP and the like"),
             kind: Toggle(|s| s.checkerboard, |s, v| s.checkerboard = v),
-            sub: false,
         },
         SRow {
             group: g_pic,
             label: ("Farbmanagement", "Colour management"),
             desc: ("Fotos mit eigenem Farbprofil (Display P3, Adobe RGB) richtig zeigen", "Show photos with their own profile (Display P3, Adobe RGB) correctly"),
             kind: Toggle(|s| s.color_manage, |s, v| s.color_manage = v),
-            sub: false,
         },
         SRow {
             group: g_pic,
             label: ("Weicher Zoom", "Smooth zoom"),
             desc: ("Zoomen und Einpassen gleiten statt zu springen", "Zooming and fitting glide instead of jumping"),
             kind: Toggle(|s| s.smooth, |s, v| s.smooth = v),
-            sub: false,
         },
         SRow {
             group: g_pic,
             label: ("Vor dem Löschen fragen", "Ask before deleting"),
             desc: ("Entf verschiebt in den Papierkorb", "Del moves to the recycle bin"),
             kind: Toggle(|s| s.confirm_delete, |s, v| s.confirm_delete = v),
-            sub: false,
         },
         SRow {
             group: g_av,
             label: ("Hardware-Dekodierung", "Hardware decoding"),
             desc: ("Die Grafikkarte entlastet den Prozessor (empfohlen)", "The graphics card relieves the processor (recommended)"),
             kind: Toggle(|s| s.hwdec, |s, v| s.hwdec = v),
-            sub: false,
         },
         SRow {
             group: g_av,
             label: ("Dort weitermachen, wo ich war", "Resume where I left off"),
             desc: ("Videos ab einer Minute merken sich die Stelle", "Videos of a minute or more remember the spot"),
             kind: Toggle(|s| s.resume, |s, v| s.resume = v),
-            sub: false,
         },
         SRow {
             group: g_av,
             label: ("Nächsten Titel abspielen", "Play the next song"),
             desc: ("Musik läuft im Ordner weiter", "Music continues through the folder"),
             kind: Toggle(|s| s.next_audio, |s, v| s.next_audio = v),
-            sub: false,
         },
         SRow {
             group: g_av,
             label: ("Nächstes Video abspielen", "Play the next video"),
             desc: ("Nach dem Ende startet das folgende Video im Ordner", "After the end, the following video of the folder starts"),
             kind: Toggle(|s| s.next_video, |s, v| s.next_video = v),
-            sub: false,
         },
         SRow {
             group: g_win,
             label: ("Fenster an das Medium anpassen", "Fit the window to the media"),
             desc: ("Beim Start so groß wie Bild oder Video, höchstens 90 % des Bildschirms", "At start as large as the picture or video, at most 90 % of the screen"),
             kind: Toggle(|s| s.fit_window, |s, v| s.fit_window = v),
-            sub: false,
         },
         SRow {
             group: g_win,
             label: ("Immer im Vordergrund", "Always on top"),
             desc: ("Das Fenster bleibt über allen anderen", "The window stays above all others"),
             kind: Toggle(|s| s.on_top, |s, v| s.on_top = v),
-            sub: false,
         },
         SRow {
             group: g_win,
             label: ("Fenstergröße", "Window size"),
             desc: ("Ursprüngliche Größe, mittig auf diesem Bildschirm", "Original size, centred on this screen"),
             kind: Button("Zurücksetzen", "Reset"),
-            sub: false,
         },
     ]
 }
@@ -1769,10 +1745,6 @@ impl App {
             Hit::Settings => self.do_action(Action::Settings),
             Hit::Open => self.do_action(Action::Open),
             Hit::Paste => self.do_action(Action::Paste),
-            Hit::More => {
-                let (x, y) = (self.ui.mx, self.ui.my);
-                self.open_context_menu(x, y);
-            }
             Hit::Prev => {
                 if self.mode == Mode::Player && !self.play.still {
                     self.go_av(-1)

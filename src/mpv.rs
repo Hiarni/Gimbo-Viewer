@@ -13,7 +13,6 @@ use windows::core::PCSTR;
 
 use crate::util::{self, WStr};
 
-pub const FMT_NONE: c_int = 0;
 pub const FMT_STRING: c_int = 1;
 pub const FMT_FLAG: c_int = 3;
 pub const FMT_INT64: c_int = 4;
@@ -32,7 +31,6 @@ const EV_SEEK: c_int = 20;
 const EV_PLAYBACK_RESTART: c_int = 21;
 const EV_PROPERTY_CHANGE: c_int = 22;
 
-pub const END_EOF: c_int = 0;
 pub const END_ERROR: c_int = 4;
 
 type H = *mut c_void;
@@ -170,19 +168,13 @@ struct RawEndFile {
 struct Api {
     create: unsafe extern "C" fn() -> H,
     initialize: unsafe extern "C" fn(H) -> c_int,
-    terminate_destroy: unsafe extern "C" fn(H),
     set_option_string: unsafe extern "C" fn(H, *const c_char, *const c_char) -> c_int,
     command: unsafe extern "C" fn(H, *const *const c_char) -> c_int,
     command_async: unsafe extern "C" fn(H, u64, *const *const c_char) -> c_int,
-    set_property: unsafe extern "C" fn(H, *const c_char, c_int, *mut c_void) -> c_int,
     set_property_async: unsafe extern "C" fn(H, u64, *const c_char, c_int, *mut c_void) -> c_int,
-    set_property_string: unsafe extern "C" fn(H, *const c_char, *const c_char) -> c_int,
-    get_property: unsafe extern "C" fn(H, *const c_char, c_int, *mut c_void) -> c_int,
-    get_property_string: unsafe extern "C" fn(H, *const c_char) -> *mut c_char,
     observe_property: unsafe extern "C" fn(H, u64, *const c_char, c_int) -> c_int,
     wait_event: unsafe extern "C" fn(H, f64) -> *mut RawEvent,
     set_wakeup_callback: unsafe extern "C" fn(H, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
-    free: unsafe extern "C" fn(*mut c_void),
 }
 
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
@@ -214,19 +206,13 @@ fn load() -> Result<Api, String> {
     let api = Api {
         create: f!("mpv_create"),
         initialize: f!("mpv_initialize"),
-        terminate_destroy: f!("mpv_terminate_destroy"),
         set_option_string: f!("mpv_set_option_string"),
         command: f!("mpv_command"),
         command_async: f!("mpv_command_async"),
-        set_property: f!("mpv_set_property"),
         set_property_async: f!("mpv_set_property_async"),
-        set_property_string: f!("mpv_set_property_string"),
-        get_property: f!("mpv_get_property"),
-        get_property_string: f!("mpv_get_property_string"),
         observe_property: f!("mpv_observe_property"),
         wait_event: f!("mpv_wait_event"),
         set_wakeup_callback: f!("mpv_set_wakeup_callback"),
-        free: f!("mpv_free"),
     };
     util::trace(&format!("libmpv geladen in {:.1} ms", (util::now() - t) * 1000.0));
     Ok(api)
@@ -388,38 +374,6 @@ impl Mpv {
         }
     }
 
-    pub fn get_f64(&self, name: &str) -> Option<f64> {
-        let n = cs(name);
-        let mut v = 0f64;
-        let r = unsafe { (self.api.get_property)(self.h, n.as_ptr(), FMT_DOUBLE, &mut v as *mut f64 as *mut c_void) };
-        (r >= 0).then_some(v)
-    }
-
-    pub fn get_i64(&self, name: &str) -> Option<i64> {
-        let n = cs(name);
-        let mut v = 0i64;
-        let r = unsafe { (self.api.get_property)(self.h, n.as_ptr(), FMT_INT64, &mut v as *mut i64 as *mut c_void) };
-        (r >= 0).then_some(v)
-    }
-
-    pub fn get_flag(&self, name: &str) -> Option<bool> {
-        let n = cs(name);
-        let mut v: c_int = 0;
-        let r = unsafe { (self.api.get_property)(self.h, n.as_ptr(), FMT_FLAG, &mut v as *mut c_int as *mut c_void) };
-        (r >= 0).then_some(v != 0)
-    }
-
-    pub fn get_str(&self, name: &str) -> Option<String> {
-        let n = cs(name);
-        let p = unsafe { (self.api.get_property_string)(self.h, n.as_ptr()) };
-        if p.is_null() {
-            return None;
-        }
-        let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
-        unsafe { (self.api.free)(p as *mut c_void) };
-        Some(s)
-    }
-
     pub fn observe(&self, id: u64, name: &str, format: c_int) {
         let n = cs(name);
         unsafe {
@@ -469,10 +423,5 @@ impl Mpv {
             };
             return Some(ev);
         }
-    }
-
-    /// Ends playback and frees the player. Blocks until mpv's threads are done.
-    pub fn destroy(self) {
-        unsafe { (self.api.terminate_destroy)(self.h) }
     }
 }

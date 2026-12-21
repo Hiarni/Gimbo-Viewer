@@ -75,9 +75,8 @@ pub enum Font {
     Icon,
     IconBig,
     IconSmall,
-    Mono,
 }
-const FONT_COUNT: usize = 11;
+const FONT_COUNT: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Align {
@@ -87,7 +86,6 @@ pub enum Align {
 }
 
 pub struct Gfx {
-    hwnd: HWND,
     pub d3d: ID3D11Device,
     swap: IDXGISwapChain1,
     dcomp: IDCompositionDevice,
@@ -109,7 +107,6 @@ pub struct Gfx {
     /// multiplies every alpha (fading the controls)
     pub alpha: f32,
     pub lost: bool,
-    pub ui_family: Vec<u16>,
     /// drawing on the processor until the GPU is ready
     pub warp: bool,
     /// new swap chain whose first frame is not on screen yet
@@ -145,7 +142,6 @@ pub struct Prepared {
     brush: ID2D1SolidColorBrush,
     dw: IDWriteFactory,
     fonts: Vec<IDWriteTextFormat>,
-    ui_family: Vec<u16>,
     warp: bool,
 }
 
@@ -197,7 +193,6 @@ pub fn prepare(warp: bool) -> Result<Prepared> {
             if family_exists(&dw, w!("Segoe UI Variable Display")) { util::wide("Segoe UI Variable Display") } else { util::wide("Segoe UI") };
         let icons: Vec<u16> =
             if family_exists(&dw, w!("Segoe Fluent Icons")) { util::wide("Segoe Fluent Icons") } else { util::wide("Segoe MDL2 Assets") };
-        let mono = util::wide("Consolas");
         let mk = |fam: &Vec<u16>, size: f32, weight: DWRITE_FONT_WEIGHT| -> Result<IDWriteTextFormat> {
             let f = dw.CreateTextFormat(PCWSTR(fam.as_ptr()), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -214,11 +209,10 @@ pub fn prepare(warp: bool) -> Result<Prepared> {
             mk(&icons, 16.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             mk(&icons, 20.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             mk(&icons, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-            mk(&mono, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
         ];
         debug_assert_eq!(fonts.len(), FONT_COUNT);
         util::trace(&format!("Grafik vorbereitet in {:.1} ms", (util::now() - t) * 1000.0));
-        Ok(Prepared { d3d, dxgi, factory2, dcomp, factory, ctx, brush, dw, fonts, ui_family, warp })
+        Ok(Prepared { d3d, dxgi, factory2, dcomp, factory, ctx, brush, dw, fonts, warp })
     }
 }
 
@@ -230,7 +224,7 @@ impl Gfx {
     /// Finishes what `prepare` began on another thread: the swap chain and the window target.
     pub fn with(p: Prepared, hwnd: HWND, px_w: u32, px_h: u32, scale: f32) -> Result<Gfx> {
         let t = util::now();
-        let Prepared { d3d, dxgi, factory2, dcomp, factory, ctx, brush, dw, fonts, ui_family, warp } = p;
+        let Prepared { d3d, dxgi, factory2, dcomp, factory, ctx, brush, dw, fonts, warp } = p;
         unsafe {
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: px_w.max(1),
@@ -254,7 +248,6 @@ impl Gfx {
             dcomp.Commit()?;
 
             let mut g = Gfx {
-                hwnd,
                 d3d,
                 swap,
                 dcomp,
@@ -274,7 +267,6 @@ impl Gfx {
                 scale,
                 alpha: 1.0,
                 lost: false,
-                ui_family,
                 warp,
                 switch_pending: false,
             };
@@ -408,14 +400,6 @@ impl Gfx {
         }
     }
 
-    pub fn overlay_shown(&self) -> bool {
-        self.overlay_shown
-    }
-
-    pub fn hwnd(&self) -> HWND {
-        self.hwnd
-    }
-
     // ------------------------------------------------------------ primitives
 
     fn b(&self, c: Color) -> &ID2D1SolidColorBrush {
@@ -446,18 +430,7 @@ impl Gfx {
         let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
         unsafe { self.ctx.FillEllipse(&e, self.b(c)) }
     }
-    pub fn ring(&self, cx: f32, cy: f32, r: f32, c: Color, w: f32) {
-        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
-        unsafe { self.ctx.DrawEllipse(&e, self.b(c), w, None) }
-    }
-    pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: Color, w: f32) {
-        unsafe { self.ctx.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, self.b(c), w, None) }
-    }
 
-    pub fn ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, c: Color) {
-        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: rx, radiusY: ry };
-        unsafe { self.ctx.FillEllipse(&e, self.b(c)) }
-    }
 
     /// Filled polygon (closed).
     pub fn poly(&self, pts: &[(f32, f32)], c: Color) {

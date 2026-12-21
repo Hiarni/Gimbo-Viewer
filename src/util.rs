@@ -144,20 +144,6 @@ pub fn fmt_bytes(b: u64) -> String {
     }
 }
 
-/// Thousands separated: 12.345 / 12,345
-pub fn thousands(v: u64) -> String {
-    let s = v.to_string();
-    let sep = if german() { '.' } else { ',' };
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(sep);
-        }
-        out.push(c);
-    }
-    out
-}
-
 // ---------------------------------------------------------------- paths
 
 /// %APPDATA%\Gimbo Viewer

@@ -57,8 +57,8 @@ fn replace_with(target: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 /// Saves the view's turn (quarter turns clockwise, then mirror) into the file itself.
-/// JPEG keeps every pixel (only the orientation tag changes); PNG, BMP, TIFF and JPEG XR are
-/// written again without loss. Returns whether it was the JPEG way.
+/// JPEG keeps every pixel (only the orientation tag changes); PNG, BMP and JPEG XR are written
+/// again without loss when they are plain (see `plain_picture`). Returns whether it was the JPEG way.
 pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     if jpeg::is_jpeg(&data) {
@@ -68,7 +68,8 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
         return Ok(true);
     }
     let ext = ext_of(path);
-    if !matches!(ext.as_str(), "png" | "bmp" | "dib" | "tif" | "tiff" | "jxr" | "wdp" | "hdp") {
+    // TIFF often has pages, 16 bit, CMYK or EXIF: written again it would lose them
+    if !matches!(ext.as_str(), "png" | "bmp" | "dib" | "jxr" | "wdp" | "hdp") || !plain_picture(path) {
         return Err(tx(
             "Dieses Format lässt sich nicht ohne Verlust drehen: „Speichern unter“ nutzen (Strg+Umschalt+S)",
             "This format cannot be turned without loss: use “Save as” (Ctrl+Shift+S)",
@@ -77,6 +78,41 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
     }
     save_as(path, path, None, rot, flip)?;
     Ok(false)
+}
+
+/// Whether writing the picture again (one frame, 8 bit BGRA, no metadata) keeps all of it:
+/// one page, at most 8 bit per channel, no CMYK, no colour profile.
+fn plain_picture(path: &Path) -> bool {
+    unsafe {
+        let Ok(f) = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) else { return false };
+        let w = WStr::new(path);
+        let Ok(dec) = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand) else { return false };
+        if dec.GetFrameCount().unwrap_or(0) != 1 {
+            return false;
+        }
+        let Ok(frame) = dec.GetFrame(0) else { return false };
+        let Ok(pf) = frame.GetPixelFormat() else { return false };
+        let ok = [
+            GUID_WICPixelFormat24bppBGR,
+            GUID_WICPixelFormat24bppRGB,
+            GUID_WICPixelFormat32bppBGR,
+            GUID_WICPixelFormat32bppBGRA,
+            GUID_WICPixelFormat32bppPBGRA,
+            GUID_WICPixelFormat32bppRGBA,
+            GUID_WICPixelFormat8bppGray,
+            GUID_WICPixelFormat8bppIndexed,
+            GUID_WICPixelFormat4bppIndexed,
+            GUID_WICPixelFormat2bppIndexed,
+            GUID_WICPixelFormat1bppIndexed,
+            GUID_WICPixelFormatBlackWhite,
+        ];
+        if !ok.contains(&pf) {
+            return false;
+        }
+        // a colour profile would be dropped: the colours would change
+        let mut n = 0u32;
+        frame.GetColorContexts(&mut [], &mut n).is_ok() && n == 0
+    }
 }
 
 /// WIC transform for an EXIF orientation (WIC turns first, then mirrors).
@@ -226,6 +262,49 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    #[test]
+    fn deep_pictures_are_not_turned_in_place() {
+        use windows::Win32::Graphics::Imaging::*;
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let d = std::env::temp_dir().join("gimbo-turn-deep");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // a 16 bit grey PNG and an 8 bit one, written by Windows itself
+        let write = |name: &str, pf: windows::core::GUID, bpp: u32| -> std::path::PathBuf {
+            let p = d.join(name);
+            unsafe {
+                let f: IWICImagingFactory = windows::Win32::System::Com::CoCreateInstance(&CLSID_WICImagingFactory, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER).unwrap();
+                let s = f.CreateStream().unwrap();
+                let w = crate::util::WStr::new(&p);
+                s.InitializeFromFilename(w.p(), windows::Win32::Foundation::GENERIC_WRITE.0).unwrap();
+                let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).unwrap();
+                enc.Initialize(&s, WICBitmapEncoderNoCache).unwrap();
+                let (mut fe, mut props) = (None, None);
+                enc.CreateNewFrame(&mut fe, &mut props).unwrap();
+                let fe = fe.unwrap();
+                fe.Initialize(props.as_ref()).unwrap();
+                fe.SetSize(4, 2).unwrap();
+                let mut want = pf;
+                fe.SetPixelFormat(&mut want).unwrap();
+                assert_eq!(want, pf);
+                let px = vec![0x55u8; (4 * bpp / 8 * 2) as usize];
+                fe.WritePixels(2, 4 * bpp / 8, &px).unwrap();
+                fe.Commit().unwrap();
+                enc.Commit().unwrap();
+            }
+            p
+        };
+        let deep = write("tief.png", GUID_WICPixelFormat16bppGray, 16);
+        let before = std::fs::read(&deep).unwrap();
+        assert!(super::save_rotation(&deep, 1, false).is_err());
+        assert_eq!(std::fs::read(&deep).unwrap(), before, "the 16 bit picture stays as it was");
+        let flat = write("flach.png", GUID_WICPixelFormat8bppGray, 8);
+        assert_eq!(super::save_rotation(&flat, 1, false), Ok(false));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

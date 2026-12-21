@@ -42,7 +42,7 @@ zune-jpeg and zune-core  -  MIT OR Apache-2.0 OR Zlib  (fast JPEG decoding)
   Copyright (c) Caleb Etemesi
   https://github.com/etemesi254/zune-image
 
-miniz_oxide  -  MIT OR Zlib OR Apache-2.0  (compressed text in PNG and SVGZ)
+miniz_oxide  -  MIT OR Zlib OR Apache-2.0  (opening SVGZ)
   Copyright (c) Frommi and oyvindln
   https://github.com/Frommi/miniz_oxide
 

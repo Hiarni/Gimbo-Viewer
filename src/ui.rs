@@ -830,23 +830,46 @@ impl App {
         g.text(&sp, Font::SmallSemi, sr, if changed { T1 } else { T2 }, Align::Center);
         reg.push((sr, Hit::Speed));
 
-        // hover bubble over the seek bar: time and chapter
+        // hover bubble over the seek bar: picture, time and chapter
         if !live && (hv == Hit::Seek || self.ui.drag == Drag::Seek) {
             let frac = ((self.ui.mx - seek.left) / gfx::rw(&seek)).clamp(0.0, 1.0);
-            let t = frac as f64 * p.duration;
+            let t = frac as f64 * self.play.duration;
+            let pictures = self.want_seek_picture(t);
+            let p = &self.play;
             let ts = util::fmt_time(t);
             let ch = self.chapter_at(t).map(str::to_string);
             let w1 = g.measure(&ts, Font::UiSemi);
             let w2 = ch.as_ref().map(|c| g.measure(c, Font::Small)).unwrap_or(0.0);
-            let bw = w1.max(w2) + 20.0;
-            let bh = if ch.is_some() { 44.0 } else { 28.0 };
+            // the picture of this file, even while the next one is on its way
+            let pic = pictures
+                .then(|| self.seek_bmp.as_ref().filter(|(path, _, _)| self.cur.as_ref().is_some_and(|c| &c.path == path)))
+                .flatten();
+            let (pw, ph) = if pictures {
+                let pw = 192.0f32;
+                (pw, (pw * p.dh as f32 / p.dw as f32).clamp(48.0, 192.0))
+            } else {
+                (0.0, 0.0)
+            };
+            let bw = w1.max(w2).max(pw) + if pictures { 8.0 } else { 20.0 };
+            let text_h = if ch.is_some() { 44.0 } else { 28.0 };
+            let bh = text_h + if pictures { ph + 4.0 } else { 0.0 };
             let bx = util::clamp(self.ui.mx - bw / 2.0, area.left + 8.0, area.right - bw - 8.0);
             let br = rect(bx, y - bh - 10.0, bw, bh);
+            g.shadow(br, 8.0, 0.8);
             g.fill_round(br, 8.0, GLASS2);
+            let mut ty = br.top;
+            if pictures {
+                let pr = rect(bx + (bw - pw) / 2.0, br.top + 4.0, pw, ph);
+                g.fill_round(pr, 5.0, hexa(0, 0.5));
+                if let Some((_, _, b)) = pic {
+                    g.draw_bitmap(b, pr, 1.0, D2D1_INTERPOLATION_MODE_LINEAR);
+                }
+                ty = pr.bottom;
+            }
             g.stroke_round(br, 8.0, STROKE, 1.0);
-            g.text(&ts, Font::UiSemi, rect(bx, br.top + 4.0, bw, 20.0), T1, Align::Center);
+            g.text(&ts, Font::UiSemi, rect(bx, ty + 4.0, bw, 20.0), T1, Align::Center);
             if let Some(c) = ch {
-                g.text(&c, Font::Small, rect(bx + 6.0, br.top + 22.0, bw - 12.0, 18.0), T2, Align::Center);
+                g.text(&c, Font::Small, rect(bx + 6.0, ty + 22.0, bw - 12.0, 18.0), T2, Align::Center);
             }
         }
     }

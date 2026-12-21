@@ -9,6 +9,7 @@ mod json;
 mod media;
 mod mpv;
 mod net;
+mod seekprev;
 mod settings;
 mod thumbs;
 mod ui;

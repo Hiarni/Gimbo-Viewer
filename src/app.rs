@@ -28,6 +28,7 @@ pub const WM_MPV_READY: u32 = WM_APP + 5;
 pub const WM_FRAME: u32 = WM_APP + 6;
 pub const WM_GPU: u32 = WM_APP + 7;
 pub const WM_UPDATE: u32 = WM_APP + 8;
+pub const WM_SEEKPREV: u32 = WM_APP + 9;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
@@ -340,6 +341,9 @@ pub struct App {
     pub cl_earlier: bool,
     pub cl_all: bool,
     pub upd_told: bool,
+    /// pictures for the seek-bar bubble (started on the first hover)
+    pub seek_prev: Option<crate::seekprev::Preview>,
+    pub seek_bmp: Option<(PathBuf, f64, ID2D1Bitmap1)>,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -472,6 +476,8 @@ impl App {
             cl_earlier: false,
             cl_all: false,
             upd_told: false,
+            seek_prev: None,
+            seek_bmp: None,
         }
     }
 
@@ -1277,6 +1283,19 @@ impl App {
                     '$' => _ = self.on_key(VK_END.0, false, false),
                     '^' => _ = self.on_key(VK_PRIOR.0, false, false),
                     '?' => self.update_click(),
+                    // mouse over the seek bar at 40 % (waits until the video is there)
+                    '%' => {
+                        let r = self.ui.seek_rect;
+                        if r.right > r.left && self.play.dw > 0 {
+                            self.ui.mx = r.left + (r.right - r.left) * 0.4;
+                            self.ui.my = (r.top + r.bottom) / 2.0;
+                            self.ui.inside = true;
+                            self.ui.hover = Hit::Seek;
+                            self.redraw();
+                        } else {
+                            self.keys.push('%');
+                        }
+                    }
                     '*' => {
                         for i in 0..self.changelog.len() {
                             self.cl_open.insert(i);
@@ -1886,6 +1905,32 @@ impl App {
             self.thumbs.request(key.0, size);
         }
         None
+    }
+
+    pub fn on_seekprev(&mut self) {
+        let f = self.seek_prev.as_ref().and_then(|p| p.done.lock().unwrap().take());
+        if let Some(f) = f {
+            if let Some(b) = self.gfx.as_ref().and_then(|g| g.bitmap(f.w, f.h, f.w * 4, &f.px, true)) {
+                self.seek_bmp = Some((f.path, f.t, b));
+                self.redraw();
+            }
+        }
+    }
+
+    /// Asks for the picture at `t` of the playing file (local files with a video only).
+    pub fn want_seek_picture(&mut self, t: f64) -> bool {
+        let Some(c) = &self.cur else { return false };
+        if c.url.is_some() || !self.play.has_video || self.play.dw <= 0 || self.play.dh <= 0 || self.play.still {
+            return false;
+        }
+        let path = c.path.clone();
+        let w = 192u32;
+        let h = ((w as f64 * self.play.dh as f64 / self.play.dw as f64).round() as u32).clamp(48, 192) & !1;
+        // about 300 pictures over the whole length, never closer than a second
+        let bucket = (t / (self.play.duration / 300.0).max(1.0)) as i64;
+        let hwnd = self.hwnd;
+        self.seek_prev.get_or_insert_with(|| crate::seekprev::Preview::start(hwnd, WM_SEEKPREV)).want(&path, t, bucket, w, h);
+        true
     }
 
     pub fn on_thumb(&mut self) {

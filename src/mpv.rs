@@ -175,6 +175,15 @@ struct Api {
     observe_property: unsafe extern "C" fn(H, u64, *const c_char, c_int) -> c_int,
     wait_event: unsafe extern "C" fn(H, f64) -> *mut RawEvent,
     set_wakeup_callback: unsafe extern "C" fn(H, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
+    render_create: unsafe extern "C" fn(*mut H, H, *mut RenderParam) -> c_int,
+    render_render: unsafe extern "C" fn(H, *mut RenderParam) -> c_int,
+    render_set_update: unsafe extern "C" fn(H, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
+}
+
+#[repr(C)]
+struct RenderParam {
+    kind: c_int,
+    data: *mut c_void,
 }
 
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
@@ -213,6 +222,9 @@ fn load() -> Result<Api, String> {
         observe_property: f!("mpv_observe_property"),
         wait_event: f!("mpv_wait_event"),
         set_wakeup_callback: f!("mpv_set_wakeup_callback"),
+        render_create: f!("mpv_render_context_create"),
+        render_render: f!("mpv_render_context_render"),
+        render_set_update: f!("mpv_render_context_set_update_callback"),
     };
     util::trace(&format!("libmpv geladen in {:.1} ms", (util::now() - t) * 1000.0));
     Ok(api)
@@ -287,6 +299,15 @@ unsafe extern "C" fn wakeup(ctx: *mut c_void) {
 impl Mpv {
     /// Loads the DLL (once), creates and initialises a player drawing into `wid`.
     pub fn create(wid: isize, options: &[(&str, String)]) -> Result<Mpv, String> {
+        Self::create_with(Some(wid), options)
+    }
+
+    /// A player without a window (for the seek-bar pictures: vo=libmpv with the software renderer).
+    pub fn create_headless(options: &[(&str, String)]) -> Result<Mpv, String> {
+        Self::create_with(None, options)
+    }
+
+    fn create_with(wid: Option<isize>, options: &[(&str, String)]) -> Result<Mpv, String> {
         let api = api()?;
         let t = util::now();
         let h = unsafe { (api.create)() };
@@ -294,7 +315,9 @@ impl Mpv {
             return Err("mpv_create".into());
         }
         let m = Mpv { api, h };
-        m.set_option("wid", &wid.to_string());
+        if let Some(wid) = wid {
+            m.set_option("wid", &wid.to_string());
+        }
         for (k, v) in options {
             if !m.set_option(k, v) {
                 util::trace(&format!("mpv-Option abgelehnt: {k}={v}"));
@@ -383,8 +406,13 @@ impl Mpv {
 
     /// The next waiting event, without blocking.
     pub fn next_event(&self) -> Option<Event> {
+        self.wait_event(0.0)
+    }
+
+    /// The next event, waiting at most `timeout` seconds (only off the window thread).
+    pub fn wait_event(&self, timeout: f64) -> Option<Event> {
         loop {
-            let e = unsafe { &*(self.api.wait_event)(self.h, 0.0) };
+            let e = unsafe { &*(self.api.wait_event)(self.h, timeout) };
             let ev = match e.event_id {
                 0 => return None,
                 EV_SHUTDOWN => Event::Shutdown,
@@ -423,5 +451,65 @@ impl Mpv {
             };
             return Some(ev);
         }
+    }
+}
+
+/// mpv's software renderer: draws the current video frame into memory.
+pub struct SwRender {
+    api: &'static Api,
+    ctx: H,
+}
+unsafe impl Send for SwRender {}
+
+static FRAME_READY: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn frame_ready(_: *mut c_void) {
+    FRAME_READY.store(true, Ordering::Release);
+}
+
+impl Mpv {
+    /// Must come before the first file is loaded (vo=libmpv waits for it).
+    pub fn sw_render(&self) -> Option<SwRender> {
+        let ty = cs("sw");
+        let mut params = [RenderParam { kind: 1, data: ty.as_ptr() as *mut c_void }, RenderParam { kind: 0, data: std::ptr::null_mut() }];
+        let mut ctx: H = std::ptr::null_mut();
+        let r = unsafe { (self.api.render_create)(&mut ctx, self.h, params.as_mut_ptr()) };
+        if r < 0 || ctx.is_null() {
+            return None;
+        }
+        unsafe { (self.api.render_set_update)(ctx, Some(frame_ready), std::ptr::null_mut()) };
+        Some(SwRender { api: self.api, ctx })
+    }
+}
+
+impl SwRender {
+    pub fn reset_ready(&self) {
+        FRAME_READY.store(false, Ordering::Release);
+    }
+    pub fn ready(&self) -> bool {
+        FRAME_READY.load(Ordering::Acquire)
+    }
+
+    /// The current frame scaled into w × h BGRA (alpha set to opaque).
+    pub fn render(&self, w: u32, h: u32) -> Option<Vec<u8>> {
+        let mut size: [c_int; 2] = [w as c_int, h as c_int];
+        let fmt = cs("bgr0");
+        let mut stride: usize = w as usize * 4;
+        let mut buf = vec![0u8; stride * h as usize];
+        let mut params = [
+            RenderParam { kind: 17, data: size.as_mut_ptr() as *mut c_void },
+            RenderParam { kind: 18, data: fmt.as_ptr() as *mut c_void },
+            RenderParam { kind: 19, data: &mut stride as *mut usize as *mut c_void },
+            RenderParam { kind: 20, data: buf.as_mut_ptr() as *mut c_void },
+            RenderParam { kind: 0, data: std::ptr::null_mut() },
+        ];
+        let r = unsafe { (self.api.render_render)(self.ctx, params.as_mut_ptr()) };
+        if r < 0 {
+            return None;
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        Some(buf)
     }
 }

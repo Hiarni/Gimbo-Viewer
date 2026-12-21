@@ -75,16 +75,7 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
         )
         .into());
     }
-    // the temporary file keeps the extension: it decides the format
-    let tmp = path.with_extension(format!("gimbo-tmp.{ext}"));
-    // a failure half way leaves no half file next to the picture
-    save_as(path, &tmp, None, rot, flip).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })?;
+    save_as(path, path, None, rot, flip)?;
     Ok(false)
 }
 
@@ -106,7 +97,22 @@ fn wic_transform(o: u16) -> WICBitmapTransformOptions {
 /// The picture as it is on screen (EXIF orientation, turn, mirror), optionally cut to
 /// `crop` (x, y, w, h in those on-screen picture pixels), written as the type of `dest`.
 pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool) -> Result<(), String> {
-    let container = container_for(&ext_of(dest)).ok_or_else(|| tx("Dieses Zielformat kann Windows nicht schreiben", "Windows cannot write this format").to_string())?;
+    let ext = ext_of(dest);
+    let container = container_for(&ext).ok_or_else(|| tx("Dieses Zielformat kann Windows nicht schreiben", "Windows cannot write this format").to_string())?;
+    // written beside the target first (the extension decides the format): a failure half way
+    // leaves an existing file whole and no half one; `dest` may also be `src` itself
+    let tmp = dest.with_extension(format!("gimbo-tmp.{ext}"));
+    let r = encode(src, &tmp, container, crop, rot, flip).and_then(|()| std::fs::rename(&tmp, dest).map_err(|e| e.to_string()));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r?;
+    util::trace(&format!("Gespeichert: {}", dest.display()));
+    Ok(())
+}
+
+/// The WIC part of `save_as`; its objects (which hold `src` open) are gone when it returns.
+fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool) -> Result<(), String> {
     let e = |e: windows::core::Error| e.message();
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e)?;
@@ -160,7 +166,6 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
         enc.Commit().map_err(e)?;
         stream.Commit(windows::Win32::System::Com::STGC_DEFAULT).map_err(e)?;
     }
-    util::trace(&format!("Gespeichert: {}", dest.display()));
     Ok(())
 }
 
@@ -213,9 +218,14 @@ mod tests {
         let p = d.join("kaputt.tif");
         std::fs::write(&p, &t).unwrap();
         assert!(super::save_rotation(&p, 1, false).is_err());
+        // "Save as" over an existing file: it stays as it was
+        let over = d.join("vorhanden.png");
+        std::fs::write(&over, b"alt").unwrap();
+        assert!(super::save_as(&p, &over, None, 0, false).is_err());
+        assert_eq!(std::fs::read(&over).unwrap(), b"alt");
         let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
         let _ = std::fs::remove_dir_all(&d);
-        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left.len(), 2, "{left:?}");
     }
 
     #[test]

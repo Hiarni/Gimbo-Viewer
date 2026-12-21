@@ -11,6 +11,7 @@ mod edit;
 mod gfx;
 mod jpeg;
 mod json;
+mod keys;
 mod media;
 mod model;
 mod mpv;

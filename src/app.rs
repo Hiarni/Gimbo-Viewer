@@ -403,6 +403,10 @@ pub struct Ui {
     /// text field with the keyboard: 0 none, 1 search, 2 width, 3 height
     pub edit: u8,
     pub edit_buf: String,
+    /// a key being recorded in the settings: action and which of its keys
+    pub key_rec: Option<(usize, usize)>,
+    /// the recorded key belongs to another action: (action, slot, key, owner) until Enter or Esc
+    pub key_conflict: Option<(usize, usize, crate::keys::Combo, usize)>,
     /// scroll bars: free track length and the most it scrolls, per bar
     pub sb: [(f32, f32); 4],
     /// the right-click menu scrolls when the window is too low for it
@@ -662,6 +666,8 @@ impl App {
                 search: String::new(),
                 edit: 0,
                 edit_buf: String::new(),
+                key_rec: None,
+                key_conflict: None,
                 sb: [(0.0, 0.0); 4],
                 menu_scroll: 0.0,
                 hover_at: 0.0,
@@ -2297,7 +2303,9 @@ impl App {
                     '&' => self.save_rotation(),
                     '~' => self.toggle_info_all(),
                     '?' => self.update_click(),
-                    '1'..='7' if self.ui.settings => self.settings_tab(c as usize - '1' as usize),
+                    '1'..='8' if self.ui.settings && self.ui.key_rec.is_none() => self.settings_tab(c as usize - '1' as usize),
+                    // record a new key for the info panel (the next letter is the key)
+                    '@' if self.ui.settings => self.ui.key_rec = crate::keys::index("info").map(|i| (i, 0)),
                     '/' if self.ui.settings => self.begin_edit(1),
                     c if self.ui.settings && self.ui.edit != 0 && c.is_alphanumeric() => self.on_char(c),
                     // the hint of a button: the first one found of these
@@ -2342,7 +2350,7 @@ impl App {
                         }
                         self.cl_earlier = true;
                     }
-                    c => _ = self.on_key(c.to_ascii_uppercase() as u16, false, false),
+                    c => _ = self.on_key_pressed(c.to_ascii_uppercase() as u16, false, false),
                 }
             }
         }
@@ -3821,6 +3829,95 @@ impl App {
     }
 
     // ============================================================ keyboard
+
+    /// A key from Windows: taken while one is recorded, else turned into the key the program knows.
+    pub fn on_key_pressed(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
+        let k = crate::keys::Combo { vk, ctrl, shift };
+        if let Some((ci, slot)) = self.ui.key_rec {
+            self.record_key(ci, slot, k);
+            return true;
+        }
+        if self.ui.settings || self.ui.confirm.is_some() {
+            return self.on_key(vk, ctrl, shift);
+        }
+        match crate::keys::translate(&self.s, k) {
+            crate::keys::Turn::Key(t) => self.on_key(t.vk, t.ctrl, t.shift),
+            crate::keys::Turn::Nothing => true,
+        }
+    }
+
+    fn record_key(&mut self, ci: usize, slot: usize, k: crate::keys::Combo) {
+        use crate::keys;
+        // a modifier alone: wait for the key that comes with it
+        if matches!(k.vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5) {
+            return;
+        }
+        if let Some((cc, cs, ck, owner)) = self.ui.key_conflict.take() {
+            if k.vk == VK_RETURN.0 {
+                self.set_key(cc, cs, Some(ck), Some(owner));
+            }
+            self.ui.key_rec = None;
+            self.redraw();
+            return;
+        }
+        if k.vk == VK_ESCAPE.0 {
+            self.ui.key_rec = None;
+            self.redraw();
+            return;
+        }
+        if !keys::assignable(k.vk) {
+            return;
+        }
+        match keys::owner(&self.s, k) {
+            Some(o) if o != ci => {
+                self.ui.key_conflict = Some((ci, slot, k, o));
+                self.redraw();
+                return;
+            }
+            _ => self.set_key(ci, slot, Some(k), None),
+        }
+        self.ui.key_rec = None;
+        self.redraw();
+    }
+
+    /// Puts a key in an action's place `slot` (None takes it away); `take_from` gives the
+    /// other action the key that was there before, or drops the key there.
+    pub fn set_key(&mut self, ci: usize, slot: usize, new: Option<crate::keys::Combo>, take_from: Option<usize>) {
+        use crate::keys;
+        let before = self.s.clone();
+        let mut list = keys::keys_of(&self.s, ci);
+        let old = list.get(slot).copied();
+        match new {
+            Some(k) if slot < list.len() => list[slot] = k,
+            Some(k) => list.push(k),
+            None if slot < list.len() => _ = list.remove(slot),
+            None => {}
+        }
+        let mut seen = Vec::new();
+        list.retain(|k| if seen.contains(k) { false } else { seen.push(*k); true });
+        list.truncate(2);
+        if let (Some(o), Some(k)) = (take_from, new) {
+            let mut other = keys::keys_of(&self.s, o);
+            if let Some(p) = other.iter().position(|x| *x == k) {
+                match old {
+                    Some(x) if !other.contains(&x) => other[p] = x,
+                    _ => _ = other.remove(p),
+                }
+            }
+            self.store_keys(o, other);
+        }
+        self.store_keys(ci, list);
+        self.apply_settings(&before);
+    }
+
+    fn store_keys(&mut self, ci: usize, list: Vec<crate::keys::Combo>) {
+        let c = &crate::keys::CMDS[ci];
+        if list == c.defaults {
+            self.s.keys.remove(c.id);
+        } else {
+            self.s.keys.insert(c.id.to_string(), list);
+        }
+    }
 
     pub fn on_key(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
         let k = VIRTUAL_KEY(vk);

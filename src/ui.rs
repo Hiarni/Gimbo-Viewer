@@ -76,7 +76,10 @@ type Reg = Vec<(Rect, Hit)>;
 pub enum SKind {
     Toggle(fn(&Settings) -> bool, fn(&mut Settings, bool)),
     Choice(&'static [(&'static str, &'static str)], fn(&Settings) -> usize, fn(&mut Settings, usize)),
-    Button(&'static str, &'static str),
+    /// a button: its text and what it does (0 window size, 1 keys and mouse back as delivered)
+    Button(&'static str, &'static str, u8),
+    /// an action's keys (index in keys::CMDS): caps to click and record, + for a second, a switch
+    Keys(usize),
     /// own window size: width × height and "use the current size"
     Size,
 }
@@ -97,16 +100,18 @@ pub struct SRow {
 
 /// Tabs of the settings: name and Segoe Fluent glyph. Rows name theirs by index; the last two
 /// (update, about) are drawn apart.
-pub const TABS: [(L, char); 7] = [
+pub const TABS: [(L, char); 8] = [
     (("Allgemein", "General"), '\u{E80F}'),
     (("Bilder", "Pictures"), '\u{EB9F}'),
     (("Werkzeuge", "Tools"), '\u{E8FD}'),
     (("Video & Musik", "Video & music"), '\u{E8B2}'),
     (("Dokumente & 3D", "Documents & 3D"), '\u{E8A5}'),
+    (("Tasten & Maus", "Keys & mouse"), '\u{E765}'),
     (("Update", "Update"), '\u{E895}'),
     (("Über", "About"), '\u{E946}'),
 ];
-pub const TAB_UPDATE: usize = 5;
+pub const TAB_KEYS: usize = 5;
+pub const TAB_UPDATE: usize = 6;
 
 const NOKEY: L = ("", "");
 
@@ -129,7 +134,7 @@ pub fn rows() -> Vec<SRow> {
     let docs = ("Dokumente", "Documents");
     let text = ("Text", "Text");
     let model = ("3D-Modelle", "3D models");
-    vec![
+    let mut v = vec![
         // ---- general
         row(0, ui, ("Sprache", "Language"), ("Sprache der Oberfläche", "Language of the interface"), NOKEY,
             Choice(&[("System", "System"), ("Deutsch", "Deutsch"), ("English", "English")], |s| s.lang as usize, |s, v| s.lang = v as u8)),
@@ -152,7 +157,7 @@ pub fn rows() -> Vec<SRow> {
         row(0, win, ("Immer im Vordergrund", "Always on top"), ("Das Fenster bleibt über allen anderen", "The window stays above all others"), NOKEY,
             Toggle(|s| s.on_top, |s, v| s.on_top = v)),
         row(0, win, ("Fenstergröße zurücksetzen", "Reset window size"), ("Startgröße, mittig auf diesem Bildschirm", "Start size, centred on this screen"), NOKEY,
-            Button("Zurücksetzen", "Reset")),
+            Button("Zurücksetzen", "Reset", 0)),
         // ---- pictures
         row(1, show, ("Filmstreifen", "Film strip"), ("Nachbarbilder unten im Fenster", "Neighbouring pictures at the bottom"), ("T", "T"),
             Toggle(|s| s.filmstrip, |s, v| s.filmstrip = v)),
@@ -175,8 +180,6 @@ pub fn rows() -> Vec<SRow> {
             Toggle(|s| s.color_manage, |s, v| s.color_manage = v)),
         row(1, show, ("Weicher Zoom", "Smooth zoom"), ("Zoomen und Einpassen gleiten statt zu springen", "Zooming and fitting glide instead of jumping"), NOKEY,
             Toggle(|s| s.smooth, |s, v| s.smooth = v)),
-        row(1, browse, ("Mausrad", "Mouse wheel"), ("Mit Strg jeweils das andere", "With Ctrl, the other one"), NOKEY,
-            Choice(&[("Zoomen", "Zoom"), ("Blättern", "Browse")], |s| s.wheel_navigates as usize, |s, v| s.wheel_navigates = v == 1)),
         row(1, browse, ("Reihenfolge", "Order"), ("Wie die Dateien eines Ordners aufeinander folgen", "How the files of a folder follow each other"), NOKEY,
             Choice(
                 &[("Name", "Name"), ("Datum", "Date"), ("Größe", "Size")],
@@ -263,11 +266,48 @@ pub fn rows() -> Vec<SRow> {
             ..row(4, model, ("Langsam drehen", "Turn slowly"), ("Das Modell dreht sich von selbst, Leertaste hält es an", "The model turns by itself, Space stops it"), NOKEY,
                 Toggle(|s| s.model_spin, |s, v| s.model_spin = v))
         },
-    ]
+    ];
+    key_rows(&mut v);
+    v
 }
 
 /// Rows of a tab, or the rows that match a search (name, text, key and group, any case).
-pub fn visible_rows(rows: &[SRow], tab: usize, query: &str) -> Vec<usize> {
+/// The mouse and every action with its keys: the tab "Keys & mouse".
+fn key_rows(out: &mut Vec<SRow>) {
+    use SKind::*;
+    let mouse = ("Maus", "Mouse");
+    let t = TAB_KEYS;
+    out.push(row(t, mouse, ("Mausrad bei Bildern", "Wheel on pictures"), ("Mit Strg jeweils das andere", "With Ctrl, the other one"), NOKEY,
+        Choice(&[("Zoomen", "Zoom"), ("Blättern", "Browse")], |s| s.wheel_navigates as usize, |s, v| s.wheel_navigates = v == 1)));
+    out.push(row(t, mouse, ("Mausrad bei Video und Musik", "Wheel on video and music"), ("Spulen: 5 s je Raste", "Seek: 5 s a notch"), NOKEY,
+        Choice(&[("Lautstärke", "Volume"), ("Spulen", "Seek")], |s| s.wheel_video as usize, |s, v| s.wheel_video = v as u8)));
+    out.push(row(t, mouse, ("Klick aufs Video", "Click on a video"), ("Ohne Doppelklick reagiert er sofort", "Without double click it acts at once"), NOKEY,
+        Choice(&[("Pause", "Pause"), ("Nichts", "Nothing")], |s| s.click_video as usize, |s, v| s.click_video = v as u8)));
+    out.push(row(t, mouse, ("Doppelklick", "Double click"), ("Einpassen · 1:1 gilt für Bilder, sonst Vollbild; in Text markiert er ein Wort", "Fit · 1:1 is for pictures, else full screen; in text it selects a word"), NOKEY,
+        Choice(&[("Vollbild", "Full screen"), ("Einpassen · 1:1", "Fit · 1:1"), ("Nichts", "Nothing")], |s| s.dbl_click as usize, |s, v| s.dbl_click = v as u8)));
+    out.push(row(t, mouse, ("Mittlere Maustaste", "Middle button"), NOKEY, NOKEY,
+        Choice(&[("Vollbild", "Full screen"), ("Schließen", "Close"), ("Nichts", "Nothing")], |s| s.middle_click as usize, |s, v| s.middle_click = v as u8)));
+    out.push(row(t, mouse, ("Seitentasten", "Side buttons"), ("Die Daumentasten der Maus", "The thumb buttons of the mouse"), NOKEY,
+        Choice(&[("Blättern", "Browse"), ("Nichts", "Nothing")], |s| s.side_buttons as usize, |s, v| s.side_buttons = v as u8)));
+    for (i, c) in crate::keys::CMDS.iter().enumerate() {
+        out.push(row(t, crate::keys::GROUPS[c.group], c.name, NOKEY, NOKEY, Keys(i)));
+    }
+    out.push(row(t, ("Zurücksetzen", "Reset"), ("Tasten und Maus wie ausgeliefert", "Keys and mouse as delivered"), ("Alle Belegungen und Schalter dieses Reiters", "Every key and switch of this tab"), NOKEY,
+        Button("Zurücksetzen", "Reset", 1)));
+}
+
+/// Height of a row: rows under another are lower, key rows lower still.
+pub fn row_h(r: &SRow) -> f32 {
+    if matches!(r.kind, SKind::Keys(_)) {
+        44.0
+    } else if r.sub.is_some() {
+        48.0
+    } else {
+        54.0
+    }
+}
+
+pub fn visible_rows(rows: &[SRow], tab: usize, query: &str, s: &Settings) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return (0..rows.len()).filter(|&i| rows[i].tab == tab).collect();
@@ -276,7 +316,12 @@ pub fn visible_rows(rows: &[SRow], tab: usize, query: &str) -> Vec<usize> {
     (0..rows.len())
         .filter(|&i| {
             let r = &rows[i];
-            let hay = [r.label, r.desc, r.group, r.key, TABS[r.tab].0].iter().flat_map(|(de, en)| [*de, *en]).collect::<Vec<_>>().join(" ").to_lowercase();
+            let mut hay = [r.label, r.desc, r.group, r.key, TABS[r.tab].0].iter().flat_map(|(de, en)| [*de, *en]).collect::<Vec<_>>().join(" ");
+            if let SKind::Keys(ci) = r.kind {
+                hay.push(' ');
+                hay.push_str(&crate::keys::line(s, ci));
+            }
+            let hay = hay.to_lowercase();
             words.iter().all(|w| hay.contains(w))
         })
         .collect()
@@ -2488,6 +2533,7 @@ impl App {
             return;
         }
         let Some((title, body, key)) = self.tip_for(hit) else { return };
+        let key = crate::keys::shown(&self.s, &key);
         let pad = 10.0;
         let kw = if key.is_empty() { 0.0 } else { g.measure(&key, Font::Caps) + 10.0 };
         let tw = g.measure(&title, Font::SmallSemi);
@@ -2604,8 +2650,9 @@ impl App {
                 g.icon(glyph, Font::Icon, ir.left + 18.0, cy, if it.checked == Some(true) { ACCENT } else if it.enabled { T2 } else { T3 });
             }
             g.text(&it.label, Font::Ui, rect(ir.left + 40.0, ir.top, gfx::rw(ir) - 120.0, gfx::rh(ir)), c, Align::Left);
-            if !it.key.is_empty() {
-                g.text(it.key, Font::Small, rect(ir.right - 112.0, ir.top, 102.0, gfx::rh(ir)), T3, Align::Right);
+            let key = crate::keys::shown(&self.s, it.key);
+            if !key.is_empty() {
+                g.text(&key, Font::Small, rect(ir.right - 112.0, ir.top, 102.0, gfx::rh(ir)), T3, Align::Right);
             }
             if it.enabled && ir.bottom > inner.top + 4.0 && ir.top < inner.bottom - 4.0 {
                 reg.push((*ir, Hit::MenuItem(i)));
@@ -2701,7 +2748,7 @@ impl App {
         let mut y = body.top + 6.0 - self.ui.settings_scroll;
         let tab = self.ui.settings_tab;
         if searching || tab < TAB_UPDATE {
-            let shown = visible_rows(&rows, tab, &self.ui.search);
+            let shown = visible_rows(&rows, tab, &self.ui.search, &self.s);
             if shown.is_empty() {
                 g.text(tx("Keine Einstellung gefunden", "No setting found"), Font::Ui, rect(x, y + 40.0, cw, 22.0), T2, Align::Center);
                 y += 80.0;
@@ -2715,7 +2762,7 @@ impl App {
                 let head = if searching { format!("{} · {}", pick(TABS[first.tab].0), pick(first.group)) } else { pick(first.group).to_string() };
                 g.text(&head, Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);
                 y += 28.0;
-                let bh: f32 = shown[k..k + n].iter().map(|&i| if rows[i].sub.is_some() { 48.0 } else { 54.0 }).sum();
+                let bh: f32 = shown[k..k + n].iter().map(|&i| row_h(&rows[i])).sum();
                 g.fill_round(rect(x, y, cw, bh), 8.0, hex(0x1C1F27));
                 g.stroke_round(rect(x, y, cw, bh), 8.0, STROKE, 1.0);
                 for (j, &i) in shown[k..k + n].iter().enumerate() {
@@ -2747,12 +2794,36 @@ impl App {
         self.scrollbar(g, reg, 0, body.right, body.top, view, content_h, scroll);
     }
 
+    /// The caps of an action's keys: text, width, click code (0/1 its keys, 2 a new one,
+    /// 4 take the recorded one away) and whether it is being recorded.
+    fn key_caps(&self, g: &Gfx, ci: usize) -> Vec<(String, f32, usize, bool)> {
+        let list = crate::keys::keys_of(&self.s, ci);
+        let rec = self.ui.key_rec.filter(|r| r.0 == ci).map(|r| r.1);
+        let press = tx("Taste drücken … Esc bricht ab", "Press a key … Esc cancels");
+        let mut out: Vec<(String, usize, bool)> = Vec::new();
+        for (k, c) in list.iter().enumerate() {
+            let on = rec == Some(k);
+            out.push((if on { press.to_string() } else { crate::keys::label(*c) }, k, on));
+        }
+        if list.len() < 2 {
+            let on = rec == Some(list.len());
+            out.push((if on { press.to_string() } else { "+".to_string() }, 2, on));
+        }
+        if rec.is_some_and(|r| r < list.len()) {
+            out.push(("\u{00D7}".to_string(), 4, false));
+        }
+        out.into_iter().map(|(t, code, on)| {
+            let w = (g.measure(&t, Font::Small) + 16.0).max(30.0);
+            (t, w, code, on)
+        }).collect()
+    }
+
     /// One row of the settings at `y`; returns the y below it.
     #[allow(clippy::too_many_arguments)]
     fn draw_setting_row(&mut self, g: &mut Gfx, reg: &mut Reg, row: &SRow, i: usize, x: f32, y: f32, cw: f32, body: &Rect) -> f32 {
         let s = self.s.clone();
         let hv = self.ui.hover;
-        let rh = if row.sub.is_some() { 48.0 } else { 54.0 };
+        let rh = row_h(row);
         let rr = rect(x, y, cw, rh);
         let visible = rr.bottom > body.top && rr.top < body.bottom;
         let enabled = row.sub.is_none_or(|f| f(&s));
@@ -2765,24 +2836,42 @@ impl App {
         let ctrl_w = match &row.kind {
             SKind::Toggle(..) => 40.0,
             SKind::Choice(opts, ..) => opts.iter().map(|o| g.measure(pick(*o), Font::Small) + 18.0).sum::<f32>() + 4.0,
-            SKind::Button(de, en) => g.measure(tx(de, en), Font::Ui) + 28.0,
+            SKind::Button(de, en, _) => g.measure(tx(de, en), Font::Ui) + 28.0,
+            SKind::Keys(ci) => self.key_caps(g, *ci).iter().map(|c| c.1 + 6.0).sum::<f32>() + 40.0 + 14.0,
             SKind::Size => 64.0 * 2.0 + 20.0 + 10.0 + g.measure(tx("Aktuelle Größe", "Current size"), Font::Small) + 24.0,
         };
         let text_w = (rr.right - 18.0 - ctrl_w - 16.0 - tx0).max(40.0);
-        let (ly, dy) = if row.sub.is_some() { (y + 6.0, y + 25.0) } else { (y + 8.0, y + 28.0) };
+        // a key that belongs to another action: say so under the name
+        let conflict = match row.kind {
+            SKind::Keys(ci) => self.ui.key_conflict.filter(|c| c.0 == ci).map(|c| {
+                let owner = pick(crate::keys::CMDS[c.3].name);
+                format!(
+                    "{} {} „{}“ · {}",
+                    crate::keys::label(c.2),
+                    tx("gehört zu", "belongs to"),
+                    owner,
+                    tx("Eingabe tauscht, Esc bricht ab", "Enter swaps, Esc cancels")
+                )
+            }),
+            _ => None,
+        };
+        let empty = pick(row.desc).is_empty() && conflict.is_none();
+        let (ly, dy) = if empty { (y + rh / 2.0 - 10.0, 0.0) } else if row.sub.is_some() || matches!(row.kind, SKind::Keys(_)) { (y + 4.0, y + 23.0) } else { (y + 8.0, y + 28.0) };
         let label = pick(row.label);
         let lw = g.measure(label, Font::Ui).min(text_w);
         g.text(label, Font::Ui, rect(tx0, ly, lw + 2.0, 20.0), T1.with_a(a), Align::Left);
-        let key = pick(row.key);
+        let key = crate::keys::shown(&s, pick(row.key));
         if !key.is_empty() && lw + 60.0 < text_w {
-            let kw = g.measure(key, Font::Caps) + 10.0;
+            let kw = g.measure(&key, Font::Caps) + 10.0;
             let kr = rect(tx0 + lw + 8.0, ly + 1.0, kw, 18.0);
             g.fill_round(kr, 4.0, hexa(0xFFFFFF, 0.08 * a));
             g.stroke_round(kr, 4.0, hexa(0xFFFFFF, 0.08 * a), 1.0);
-            g.text(key, Font::Caps, kr, T2.with_a(a), Align::Center);
+            g.text(&key, Font::Caps, kr, T2.with_a(a), Align::Center);
         }
-        let desc = pick(row.desc);
-        g.text(desc, Font::Small, rect(tx0, dy, text_w, 18.0), T2.with_a(a), Align::Left);
+        let desc = conflict.as_deref().unwrap_or(pick(row.desc));
+        if !empty {
+            g.text(desc, Font::Small, rect(tx0, dy, text_w, 18.0), if conflict.is_some() { hex(0xF0B45A) } else { T2.with_a(a) }, Align::Left);
+        }
         if visible && g.measure(desc, Font::Small) > text_w {
             self.ui.cut.push(Hit::SettingRow(i));
             self.ui.cut.push(Hit::Setting(i * 16));
@@ -2818,7 +2907,31 @@ impl App {
                     cx += widths[k];
                 }
             }
-            SKind::Button(de, en) => {
+            SKind::Keys(ci) => {
+                let caps = self.key_caps(g, *ci);
+                let off = crate::keys::is_off(&s, *ci);
+                let mut cx = rr.right - 18.0 - ctrl_w;
+                for (text, w, code, rec) in caps {
+                    let cr = rect(cx, cy - 12.0, w, 24.0);
+                    let hov = hv == Hit::Setting(i * 16 + code);
+                    let plus = code == 2 && !rec;
+                    let fill = if rec { ACCENT.with_a(0.22) } else if hov { hexa(0xFFFFFF, 0.13) } else if plus { hexa(0xFFFFFF, 0.0) } else { hexa(0xFFFFFF, 0.06) };
+                    g.fill_round(cr, 6.0, fill);
+                    g.stroke_round(cr, 6.0, if rec { ACCENT } else if plus { hexa(0xFFFFFF, 0.16) } else { hexa(0xFFFFFF, 0.14) }, 1.0);
+                    let tc = if plus || code == 4 { T3 } else if off { T2.with_a(0.45) } else { T1 };
+                    g.text(&text, Font::Small, cr, tc, Align::Center);
+                    if visible {
+                        reg.push((cr, Hit::Setting(i * 16 + code)));
+                    }
+                    cx += w + 6.0;
+                }
+                let tr = rect(rr.right - 58.0 - 20.0, cy - 12.0, 44.0, 24.0);
+                toggle(g, rr.right - 58.0, cy, !off, true);
+                if visible {
+                    reg.push((tr, Hit::Setting(i * 16 + 3)));
+                }
+            }
+            SKind::Button(de, en, _) => {
                 let t = tx(de, en);
                 let br = rect(rr.right - 18.0 - ctrl_w, cy - 15.0, ctrl_w, 30.0);
                 let hov = hv == Hit::Setting(i * 16);
@@ -3449,7 +3562,12 @@ impl App {
         if h == Hit::None {
             // a click on the video pauses, once it is clear it is no double click: as long as Windows
             // itself waits for the second click (shorter and a quick double click paused as well)
-            if self.mode == Mode::Player && !self.play.still && self.ui.menu.is_none() {
+            if self.mode == Mode::Player && !self.play.still && self.ui.menu.is_none() && self.s.click_video == 0 {
+                // without a double click there is nothing to wait for
+                if self.s.dbl_click == 2 {
+                    self.toggle_pause();
+                    return;
+                }
                 self.ui.click_pending = true;
                 let t = unsafe { GetDoubleClickTime() }.clamp(200, 900);
                 unsafe {
@@ -3478,7 +3596,17 @@ impl App {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CLICK);
             }
-            win::toggle_fullscreen(self);
+            match self.s.dbl_click {
+                1 if matches!(self.mode, Mode::Picture | Mode::Svg) => {
+                    if self.fit {
+                        self.actual_size()
+                    } else {
+                        self.reset_view(false)
+                    }
+                }
+                0 | 1 => win::toggle_fullscreen(self),
+                _ => {}
+            }
         } else if h.is_button() {
             // a fast second click on a button is a second click
             self.on_lbutton_down(x, y);
@@ -3493,6 +3621,9 @@ impl App {
     }
 
     pub fn on_xbutton(&mut self, back: bool) {
+        if self.s.side_buttons == 1 {
+            return;
+        }
         self.go(if back { -1 } else { 1 });
     }
 
@@ -3543,6 +3674,7 @@ impl App {
                     self.zoom_at(1.2f32.powf(notches), x, y);
                 }
             }
+            Mode::Player if !self.play.still && (self.s.wheel_video == 1) != ctrl => self.seek_rel(notches as f64 * 5.0),
             Mode::Player if !self.play.still => self.change_volume(notches as f64 * 5.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) && ctrl => self.change_text_size(if notches > 0.0 { 1 } else { -1 }),
             Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) => self.doc_scroll_by(-notches * 3.0),
@@ -3747,6 +3879,8 @@ impl App {
     }
 
     pub fn close_settings(&mut self) {
+        self.ui.key_rec = None;
+        self.ui.key_conflict = None;
         self.commit_edit();
         self.ui.settings = false;
         self.ui.search.clear();
@@ -3833,11 +3967,52 @@ impl App {
                 set(&mut self.s, !v);
             }
             SKind::Choice(_, _, set) => set(&mut self.s, chip),
-            SKind::Button(..) => {
+            SKind::Button(_, _, 0) => {
                 win::reset_window(self);
                 return;
             }
+            SKind::Button(..) => {
+                let d = Settings::default();
+                self.s.keys.clear();
+                self.s.keys_off.clear();
+                self.s.wheel_navigates = d.wheel_navigates;
+                self.s.wheel_video = d.wheel_video;
+                self.s.click_video = d.click_video;
+                self.s.dbl_click = d.dbl_click;
+                self.s.middle_click = d.middle_click;
+                self.s.side_buttons = d.side_buttons;
+                self.ui.key_rec = None;
+                self.ui.key_conflict = None;
+            }
+            SKind::Keys(ci) => {
+                let ci = *ci;
+                self.ui.key_conflict = None;
+                match chip {
+                    3 => {
+                        self.ui.key_rec = None;
+                        let id = crate::keys::CMDS[ci].id.to_string();
+                        if !self.s.keys_off.remove(&id) {
+                            self.s.keys_off.insert(id);
+                        }
+                    }
+                    4 => {
+                        if let Some((_, slot)) = self.ui.key_rec.take() {
+                            self.set_key(ci, slot, None, None);
+                        }
+                        return;
+                    }
+                    _ => {
+                        let slot = if chip == 2 { crate::keys::keys_of(&self.s, ci).len() } else { chip };
+                        self.ui.key_rec = if self.ui.key_rec == Some((ci, slot)) { None } else { Some((ci, slot)) };
+                        self.redraw();
+                        return;
+                    }
+                }
+            }
             SKind::Size => return,
+        }
+        if !matches!(r.kind, SKind::Keys(_)) {
+            self.ui.key_rec = None;
         }
         self.apply_settings(&before);
     }

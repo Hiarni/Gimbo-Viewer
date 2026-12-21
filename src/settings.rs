@@ -1,5 +1,6 @@
 //! Settings and the list of recently opened files, as plain `key=value` text in %APPDATA%\Gimbo Viewer.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::media::Sort;
@@ -25,6 +26,20 @@ pub struct Settings {
     pub smooth: bool,
     /// mouse wheel on images: false zoom, true previous/next
     pub wheel_navigates: bool,
+    /// mouse wheel on videos: 0 volume, 1 seek
+    pub wheel_video: u8,
+    /// a click on a video: 0 pause, 1 nothing
+    pub click_video: u8,
+    /// a double click: 0 full screen, 1 fit or 1:1, 2 nothing
+    pub dbl_click: u8,
+    /// the middle button: 0 full screen, 1 close, 2 nothing
+    pub middle_click: u8,
+    /// the side buttons of the mouse: 0 previous/next file, 1 nothing
+    pub side_buttons: u8,
+    /// keys the user set for an action (only the changed ones; empty = no key)
+    pub keys: BTreeMap<String, Vec<crate::keys::Combo>>,
+    /// actions switched off
+    pub keys_off: BTreeSet<String>,
     pub wrap_around: bool,
     pub confirm_delete: bool,
     pub sort: Sort,
@@ -120,6 +135,13 @@ impl Default for Settings {
             color_manage: true,
             smooth: true,
             wheel_navigates: false,
+            wheel_video: 0,
+            click_video: 0,
+            dbl_click: 0,
+            middle_click: 0,
+            side_buttons: 0,
+            keys: BTreeMap::new(),
+            keys_off: BTreeSet::new(),
             wrap_around: true,
             confirm_delete: true,
             sort: Sort::Name,
@@ -277,6 +299,16 @@ impl Settings {
                 }
                 "on_top" => s.on_top = b(v),
                 "hide_after" => s.hide_after = v.parse().unwrap_or(1.5f32).clamp(0.5, 10.0),
+                "wheel_video" => s.wheel_video = v.parse().unwrap_or(0).min(1),
+                "click_video" => s.click_video = v.parse().unwrap_or(0).min(1),
+                "dbl_click" => s.dbl_click = v.parse().unwrap_or(0).min(2),
+                "middle_click" => s.middle_click = v.parse().unwrap_or(0).min(2),
+                "side_buttons" => s.side_buttons = v.parse().unwrap_or(0).min(1),
+                "keys_off" => s.keys_off = v.split(',').map(str::trim).filter(|x| crate::keys::index(x).is_some()).map(String::from).collect(),
+                k if k.starts_with("key.") && crate::keys::index(&k[4..]).is_some() => {
+                    let list: Vec<_> = v.split(',').filter_map(crate::keys::decode).take(2).collect();
+                    s.keys.insert(k[4..].to_string(), list);
+                }
                 "maximized" => s.maximized = b(v),
                 "update_mode" => s.update_mode = v.parse().unwrap_or(1).min(2),
                 "update_checked" => s.update_checked = v.parse().unwrap_or(0),
@@ -301,6 +333,10 @@ impl Settings {
         if test_run() {
             return;
         }
+        write_atomic(&path(), self.to_text().as_bytes());
+    }
+
+    fn to_text(&self) -> String {
         let o = |v: bool| if v { "1" } else { "0" };
         let mut t = String::from("# Gimbo Viewer\n");
         let mut kv = |k: &str, v: String| {
@@ -369,13 +405,22 @@ impl Settings {
         kv("own_size", format!("{}x{}", self.own_w, self.own_h));
         kv("on_top", o(self.on_top).into());
         kv("hide_after", format!("{:.1}", self.hide_after));
+        kv("wheel_video", self.wheel_video.to_string());
+        kv("click_video", self.click_video.to_string());
+        kv("dbl_click", self.dbl_click.to_string());
+        kv("middle_click", self.middle_click.to_string());
+        kv("side_buttons", self.side_buttons.to_string());
+        kv("keys_off", self.keys_off.iter().cloned().collect::<Vec<_>>().join(","));
+        for (id, list) in &self.keys {
+            kv(&format!("key.{id}"), list.iter().map(|k| crate::keys::encode(*k)).collect::<Vec<_>>().join(","));
+        }
         kv("maximized", o(self.maximized).into());
         kv("update_mode", self.update_mode.to_string());
         kv("update_checked", self.update_checked.to_string());
         if let Some((x, y, w, h)) = self.win {
             kv("window", format!("{x},{y},{w},{h}"));
         }
-        write_atomic(&path(), t.as_bytes());
+        t
     }
 }
 
@@ -480,6 +525,19 @@ mod tests {
         assert_eq!(Settings::parse("fit_window=1\n").start_size, 1);
         // the new key wins, wherever it stands
         assert_eq!(Settings::parse("start_size=2\nfit_window=1\n").start_size, 2);
+    }
+
+    #[test]
+    fn keys_are_kept() {
+        let mut s = Settings::default();
+        s.keys.insert("rotate".into(), vec![crate::keys::decode("51").unwrap()]);
+        s.keys.insert("flip".into(), vec![]);
+        s.keys_off.insert("mute".into());
+        let back = Settings::parse(&s.to_text());
+        assert_eq!(back.keys, s.keys);
+        assert_eq!(back.keys_off, s.keys_off);
+        // unknown actions are dropped
+        assert!(Settings::parse("key.gibtsnicht=51\nkeys_off=gibtsnicht\n").keys.is_empty());
     }
 
     #[test]

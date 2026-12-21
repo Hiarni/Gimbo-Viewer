@@ -595,7 +595,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_MBUTTONUP => {
                 if let Some(a) = app() {
-                    toggle_fullscreen(a);
+                    match a.s.middle_click {
+                        0 => toggle_fullscreen(a),
+                        1 => _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)),
+                        _ => {}
+                    }
                 }
                 return LRESULT(0);
             }
@@ -635,7 +639,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     // bit 30: the key was already down (auto-repeat while held)
                     a.key_repeat = lp.0 & (1 << 30) != 0;
-                    let done = !alt && a.on_key(wp.0 as u16, ctrl, shift);
+                    let done = !alt && a.on_key_pressed(wp.0 as u16, ctrl, shift);
                     a.key_repeat = false;
                     if done {
                         return LRESULT(0);

@@ -1128,23 +1128,22 @@ impl App {
                 }
             }
         } else if self.s.grid_group {
-            let mut idx: Vec<usize> = (0..self.list.len()).collect();
-            idx.sort_by_key(|&i| std::cmp::Reverse(self.list[i].mtime));
-            let mut last: Option<(u16, u16)> = None;
-            for i in idx {
-                let ym = year_month(self.list[i].mtime);
-                if last != Some(ym) {
-                    last = Some(ym);
-                    groups.push((month_name(ym), String::new(), Vec::new()));
+            // sorting and local months for every file each frame stutters with 10,000 files:
+            // made again only when a file's place or time changed
+            let key = month_key(self.list.iter().map(|e| e.mtime));
+            match &gr.months {
+                Some((k, m)) if *k == key => groups = m.clone(),
+                _ => {
+                    groups = month_groups(&self.list.iter().map(|e| e.mtime).collect::<Vec<_>>());
+                    if let Some(gr) = &mut self.grid {
+                        gr.months = Some((key, groups.clone()));
+                    }
                 }
-                groups.last_mut().unwrap().2.push(i);
-            }
-            for gp in &mut groups {
-                gp.1 = format!("{} {}", gp.2.len(), if gp.2.len() == 1 { tx("Datei", "file") } else { tx("Dateien", "files") });
             }
         } else {
             groups.push((String::new(), String::new(), (0..self.list.len()).collect()));
         }
+        let Some(gr) = &self.grid else { return false };
         let scanning = gr.scanning;
         let head_h = 46.0;
         // layout: where each tile is (in content coordinates)
@@ -4458,6 +4457,31 @@ fn thumb_shown(cache: &std::collections::HashMap<(std::path::PathBuf, u32), Opti
 }
 
 /// Year and month (local time) of a file time.
+/// Fingerprint of the files' times in list order: the month groups depend on nothing else.
+fn month_key(times: impl Iterator<Item = u64>) -> u64 {
+    times.fold(0xcbf2_9ce4_8422_2325u64, |h, t| (h ^ t).wrapping_mul(0x100_0000_01b3)).wrapping_add(1)
+}
+
+/// The files by month, newest first: (month, how many, list indices).
+fn month_groups(times: &[u64]) -> Vec<(String, String, Vec<usize>)> {
+    let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
+    let mut idx: Vec<usize> = (0..times.len()).collect();
+    idx.sort_by_key(|&i| std::cmp::Reverse(times[i]));
+    let mut last: Option<(u16, u16)> = None;
+    for i in idx {
+        let ym = year_month(times[i]);
+        if last != Some(ym) {
+            last = Some(ym);
+            groups.push((month_name(ym), String::new(), Vec::new()));
+        }
+        groups.last_mut().unwrap().2.push(i);
+    }
+    for gp in &mut groups {
+        gp.1 = format!("{} {}", gp.2.len(), if gp.2.len() == 1 { tx("Datei", "file") } else { tx("Dateien", "files") });
+    }
+    groups
+}
+
 fn year_month(ft: u64) -> (u16, u16) {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
@@ -4479,4 +4503,21 @@ fn month_name((y, m): (u16, u16)) -> String {
     const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let names = if util::german() { DE } else { EN };
     format!("{} {y}", names[(m.clamp(1, 12) - 1) as usize])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn month_groups_follow_their_files() {
+        // two months, newest first; the fingerprint changes when a file moves or gets a new time
+        let jan = 133_800_000_000_000_000u64;
+        let feb = jan + 31 * 24 * 3600 * 10_000_000;
+        let g = month_groups(&[jan, feb, jan]);
+        assert_eq!(g.iter().map(|x| x.2.clone()).collect::<Vec<_>>(), vec![vec![1], vec![0, 2]]);
+        let k = month_key([jan, feb, jan].into_iter());
+        assert_eq!(k, month_key([jan, feb, jan].into_iter()));
+        assert_ne!(k, month_key([feb, jan, jan].into_iter()));
+        assert_ne!(k, month_key([jan, feb].into_iter()));
+    }
 }

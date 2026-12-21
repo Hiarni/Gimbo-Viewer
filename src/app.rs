@@ -182,6 +182,8 @@ pub struct Grid {
     pub order: Vec<usize>,
     pub cols: usize,
     pub rows_visible: usize,
+    /// the month groups of the last frame, with the list's fingerprint they were made from
+    pub months: Option<(u64, Vec<(String, String, Vec<usize>)>)>,
 }
 
 pub const MODEL_YAW: f32 = 0.6;
@@ -1077,7 +1079,7 @@ impl App {
         if self.mode == Mode::Player && !self.play.paused && !self.play.still {
             self.toggle_pause();
         }
-        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, scanning: false, order: Vec::new(), cols: 1, rows_visible: 1 });
+        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, scanning: false, order: Vec::new(), cols: 1, rows_visible: 1, months: None });
         self.redraw();
     }
 

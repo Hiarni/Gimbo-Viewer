@@ -42,7 +42,10 @@ fn listed_size(list: &str) -> u64 {
 
 /// Why this archive is not unpacked, when it is too large for the cache or the drive.
 fn too_large(archive: &Path) -> Option<String> {
-    let size = listed_size(&util::tar_list(archive)?);
+    // a tar stream (also packed with gzip, bzip2 or xz) lists only by reading all of it, which
+    // would double the wait: its own size stands in (pictures and media hardly pack smaller)
+    let stream = matches!(util::ext_lower(archive).as_str(), "tar" | "cbt" | "tgz" | "tbz" | "tbz2" | "txz");
+    let size = if stream { std::fs::metadata(archive).ok()?.len() } else { listed_size(&util::tar_list(archive)?) };
     let free = util::free_bytes(&util::cache_dir()).unwrap_or(u64::MAX);
     if size <= MAX_UNPACKED && size.saturating_add(KEEP_FREE) <= free {
         return None;

@@ -22,11 +22,35 @@ pub struct Page {
     pub pixels: Vec<u8>,
     /// instead of pixels: the text recognised on the page (empty when Windows has no recogniser)
     pub ocr: Option<Vec<crate::ocr::Line>>,
+    /// the wish was dropped for newer ones (no pixels, no text): ask again if still wanted
+    pub skipped: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Ask {
     Render { doc: u64, index: u32, width: u32 },
     Ocr { doc: u64, index: u32 },
+}
+
+/// The wishes to do now, newest first (at most 6 pictures, then 4 texts), and the dropped ones.
+fn sort_asks(asks: Vec<Ask>) -> (Vec<Ask>, Vec<Ask>) {
+    let (mut now, mut dropped) = (Vec::new(), Vec::new());
+    let (mut renders, mut reads) = (0, 0);
+    for a in asks.into_iter().rev() {
+        let n = match a {
+            Ask::Render { .. } => &mut renders,
+            Ask::Ocr { .. } => &mut reads,
+        };
+        *n += 1;
+        let keep = match a {
+            Ask::Render { .. } => *n <= 6,
+            Ask::Ocr { .. } => *n <= 4,
+        };
+        if keep { now.push(a) } else { dropped.push(a) }
+    }
+    // pictures first: they are what one sees
+    now.sort_by_key(|a| matches!(a, Ask::Ocr { .. }));
+    (now, dropped)
 }
 
 pub struct Pdf {
@@ -109,29 +133,38 @@ fn worker(path: PathBuf, rx: Receiver<Ask>, ready: Sender<Result<(u32, Vec<(f32,
         while let Ok(a) = rx.try_recv() {
             asks.push(a);
         }
-        let mut renders = Vec::new();
-        let mut reads = Vec::new();
-        for a in asks.into_iter().rev() {
-            match a {
-                Ask::Render { doc, index, width } => renders.push((doc, index, width)),
-                Ask::Ocr { doc, index } => reads.push((doc, index)),
+        let (now, dropped) = sort_asks(asks);
+        // the window forgets the dropped wishes, so it asks again for the pages still on screen
+        if !dropped.is_empty() {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
             }
         }
-        // pictures first: they are what one sees
-        for (id, index, width) in renders.into_iter().take(6) {
-            if let Some((h, pixels)) = render(&doc, &wic, index, width) {
-                if !send(Page { doc: id, index, width, h, pixels, ocr: None }) {
-                    return;
-                }
-            }
-        }
-        for (id, index) in reads.into_iter().take(4) {
-            let e = engine.get_or_insert_with(crate::ocr::engine);
-            let lines = match e {
-                Some(e) => read_page(&doc, e, index),
-                None => Vec::new(),
+        for a in dropped {
+            let p = match a {
+                Ask::Render { doc, index, width } => Page { doc, index, width, h: 0, pixels: Vec::new(), ocr: None, skipped: true },
+                Ask::Ocr { doc, index } => Page { doc, index, width: 0, h: 0, pixels: Vec::new(), ocr: Some(Vec::new()), skipped: true },
             };
-            if !send(Page { doc: id, index, width: 0, h: 0, pixels: Vec::new(), ocr: Some(lines) }) {
+            if out.send(p).is_err() {
+                return;
+            }
+        }
+        for a in now {
+            let page = match a {
+                Ask::Render { doc: id, index, width } => match render(&doc, &wic, index, width) {
+                    Some((h, pixels)) => Page { doc: id, index, width, h, pixels, ocr: None, skipped: false },
+                    None => continue,
+                },
+                Ask::Ocr { doc: id, index } => {
+                    let e = engine.get_or_insert_with(crate::ocr::engine);
+                    let lines = match e {
+                        Some(e) => read_page(&doc, e, index),
+                        None => Vec::new(),
+                    };
+                    Page { doc: id, index, width: 0, h: 0, pixels: Vec::new(), ocr: Some(lines), skipped: false }
+                }
+            };
+            if !send(page) {
                 return;
             }
         }
@@ -183,5 +216,26 @@ fn render(doc: &PdfDocument, wic: &IWICImagingFactory, index: u32, width: u32) -
             p[3] = 255;
         }
         Some((h, px))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_wishes_are_told() {
+        let r = |index| Ask::Render { doc: 1, index, width: 1024 };
+        let o = |index| Ask::Ocr { doc: 1, index };
+        // scrolled fast: 10 pictures and 6 texts were asked for, the newest last
+        let mut asks: Vec<Ask> = (0..10).map(r).collect();
+        asks.extend((0..6).map(o));
+        let (now, dropped) = sort_asks(asks);
+        // the newest 6 pictures first, then the newest 4 texts
+        assert_eq!(now, vec![r(9), r(8), r(7), r(6), r(5), r(4), o(5), o(4), o(3), o(2)]);
+        // nothing gets lost: what is not done now comes back to the window
+        assert_eq!(dropped.len(), 6);
+        assert!(dropped.contains(&r(0)) && dropped.contains(&r(3)) && dropped.contains(&o(0)) && dropped.contains(&o(1)));
+        assert_eq!(sort_asks(vec![r(2)]), (vec![r(2)], vec![]));
     }
 }

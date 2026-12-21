@@ -1286,6 +1286,16 @@ impl App {
             if v.pdf.id != p.doc {
                 continue;
             }
+            if p.skipped {
+                // the worker had newer wishes: the next frame asks again if the page is still in view
+                if p.ocr.is_some() {
+                    v.ocr_asked.remove(&p.index);
+                } else {
+                    v.asked.remove(&(p.index, p.width));
+                }
+                any = true;
+                continue;
+            }
             if let Some(lines) = p.ocr {
                 let words = lines.iter().map(|l| l.words.len()).sum::<usize>();
                 v.ocr.insert(p.index, lines);

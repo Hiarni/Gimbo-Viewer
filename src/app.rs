@@ -799,7 +799,7 @@ impl App {
             && self.ui.menu.is_none()
             && self.ui.confirm.is_none()
             && self.grid.is_none()
-            && !matches!(self.ui.drag, Drag::Seek | Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. });
+            && !matches!(self.ui.drag, Drag::Seek | Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. } | Drag::Pan { .. });
         let (w, _) = self.size();
         let pw = self.info_w().min(w * 0.5);
         let want = able && if self.ui.info_peek { x >= w - pw - 24.0 } else { x >= w - 14.0 && y > crate::ui::TOP_H };

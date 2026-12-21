@@ -430,6 +430,11 @@ impl App {
         self.frame_done();
         let now = util::now();
         let more = self.tick(now);
+        // minimised, the window has no size: a layout for it would scroll the overview to the
+        // top; restoring paints again
+        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            return;
+        }
         let Some(mut g) = self.gfx.take() else { return };
         self.thumb_used.get_mut().clear();
         self.ui.cut.clear();

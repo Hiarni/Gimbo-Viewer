@@ -467,6 +467,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.ui.hover = Hit::None;
                         a.redraw();
                     }
+                    // out over the resize border: no mouse-leave of the inside follows
+                    a.peek_off_window();
                 }
             }
             WM_NCLBUTTONDOWN if wp.0 as u32 == HTMAXBUTTON => {

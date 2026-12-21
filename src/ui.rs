@@ -3357,15 +3357,22 @@ impl App {
     pub fn on_mouse_leave(&mut self) {
         self.ui.tracking = false;
         self.ui.inside = false;
-        // off the window (not only onto its resize border): the panel at the edge goes too
-        if self.ui.info_peek && !win::cursor_in_window(self.hwnd) {
-            self.ui.info_peek = false;
-        }
+        self.peek_off_window();
         if self.ui.hover != Hit::None {
             self.ui.hover = Hit::None;
         }
         self.arm_timer();
         self.redraw();
+    }
+
+    /// Off the window (not only onto its resize border): the panel at the edge goes too. Called
+    /// when the mouse leaves the inside and when it leaves the border.
+    pub fn peek_off_window(&mut self) {
+        if self.ui.info_peek && !win::cursor_in_window(self.hwnd) {
+            self.ui.info_peek = false;
+            self.arm_timer();
+            self.redraw();
+        }
     }
 
     pub fn on_lbutton_down(&mut self, x: f32, y: f32) {

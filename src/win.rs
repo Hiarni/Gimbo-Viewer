@@ -835,14 +835,25 @@ fn nc_hit(hwnd: HWND, lp: LPARAM) -> u32 {
     let Some(a) = app() else { return HTCLIENT };
     let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
     if !zoomed && !a.fullscreen {
-        let b = (6.0 * s) as i32;
+        let b = (8.0 * s) as i32;
+        // the corners reach further along the border strips, so they are easy to catch
+        let c = (20.0 * s) as i32;
         let (x, y, w, h) = (pt.x, pt.y, pw as i32, ph as i32);
         let (l, r, t, bo) = (x < b, x >= w - b, y < b, y >= h - b);
+        let (cl, cr, ct, cb) = (x < c, x >= w - c, y < c, y >= h - c);
+        if (l && ct) || (t && cl) {
+            return HTTOPLEFT;
+        }
+        if (r && ct) || (t && cr) {
+            return HTTOPRIGHT;
+        }
+        if (l && cb) || (bo && cl) {
+            return HTBOTTOMLEFT;
+        }
+        if (r && cb) || (bo && cr) {
+            return HTBOTTOMRIGHT;
+        }
         match (l, r, t, bo) {
-            (true, _, true, _) => return HTTOPLEFT,
-            (_, true, true, _) => return HTTOPRIGHT,
-            (true, _, _, true) => return HTBOTTOMLEFT,
-            (_, true, _, true) => return HTBOTTOMRIGHT,
             (true, ..) => return HTLEFT,
             (_, true, ..) => return HTRIGHT,
             (_, _, true, _) => return HTTOP,

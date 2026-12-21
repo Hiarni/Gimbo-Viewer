@@ -802,7 +802,7 @@ impl App {
             && !matches!(self.ui.drag, Drag::Seek | Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. } | Drag::Pan { .. });
         let (w, _) = self.size();
         let pw = self.info_w().min(w * 0.5);
-        let want = able && if self.ui.info_peek { x >= w - pw - 24.0 } else { x >= w - 14.0 && y > crate::ui::TOP_H };
+        let want = able && if self.ui.info_peek { x >= w - pw - 24.0 } else { x >= w - 18.0 && y > crate::ui::TOP_H };
         if want != self.ui.info_peek {
             self.ui.info_peek = want;
             self.arm_timer();
@@ -2278,7 +2278,10 @@ impl App {
                 let _ = KillTimer(Some(self.hwnd), TIMER_TICK);
             }
         }
-        self.update_cursor();
+        // only inside: on the resize border Windows shows its arrows, setting ours there flickers
+        if self.ui.inside || self.ui.drag != Drag::None {
+            self.update_cursor();
+        }
         if !self.keys.is_empty() && self.shown && now - self.shown_at > 0.4 {
             // letters and digits are their keys; < > left/right, ! settings, _ space, ~ info hover
             for c in std::mem::take(&mut self.keys) {

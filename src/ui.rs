@@ -207,6 +207,12 @@ pub fn rows() -> Vec<SRow> {
         },
         SRow {
             group: g_pic,
+            label: ("Vergleichen: Zoom koppeln", "Compare: link the zoom"),
+            desc: ("Beim Vergleich (K) zoomt und verschiebt sich das zweite Bild mit", "When comparing (K), the second picture zooms and moves along"),
+            kind: Toggle(|s| s.compare_sync, |s, v| s.compare_sync = v),
+        },
+        SRow {
+            group: g_pic,
             label: ("Ordner beobachten", "Watch the folder"),
             desc: ("Neue, geänderte und gelöschte Dateien erscheinen sofort", "New, changed and deleted files show up at once"),
             kind: Toggle(|s| s.watch_folder, |s, v| s.watch_folder = v),
@@ -428,6 +434,7 @@ impl App {
             g.begin(if video { hexa(0, 0.0) } else { self.bg() });
             let (w, h) = g.size();
             anim |= self.draw_content(&mut g, &mut reg, now);
+            self.draw_compare(&mut g);
             self.draw_crop(&mut g);
             self.draw_loupe(&mut g);
             // controls fade together
@@ -517,6 +524,43 @@ impl App {
     // ============================================================ content
 
     /// Returns true while an animation (spinner) runs.
+    /// Comparing: the pinned picture on the right half, zoomed and moved like the left one.
+    fn draw_compare(&mut self, g: &mut Gfx) {
+        if self.mode != Mode::Picture {
+            return;
+        }
+        let Some(c) = &self.compare else { return };
+        let full = self.full_view_area();
+        let left = self.view_area();
+        let right = rect(left.right + 2.0, full.top, full.right - left.right - 2.0, gfx::rh(&full));
+        g.fill(rect(left.right, full.top, 2.0, gfx::rh(&full)), hexa(0xFFFFFF, 0.12));
+        let (cw, ch) = (c.w as f32, c.h as f32);
+        let fit_r = (gfx::rw(&right) / cw).min(gfx::rh(&right) / ch).min(if self.s.upscale_small { f32::MAX } else { 1.0 / self.dpi_scale() });
+        let (scale, cx, cy) = match self.content_size() {
+            Some((lw, lh)) if self.s.compare_sync => {
+                // the same share of the picture, at the same place
+                let fit_l = self.fit_scale();
+                (self.scale / fit_l * fit_r, self.cx / lw * cw, self.cy / lh * ch)
+            }
+            _ => (fit_r, cw / 2.0, ch / 2.0),
+        };
+        let (rcx, rcy) = ((right.left + right.right) / 2.0, (right.top + right.bottom) / 2.0);
+        let m = windows_numerics::Matrix3x2::translation(-cx, -cy) * windows_numerics::Matrix3x2::scale(scale, scale) * windows_numerics::Matrix3x2::translation(rcx, rcy);
+        g.push_clip(right);
+        g.set_transform(&m);
+        let mag = scale * g.scale;
+        g.draw_bitmap(&c.bmp, rect(0.0, 0.0, cw, ch), 1.0, interp(mag));
+        g.reset_transform();
+        g.pop_clip();
+        // which is which
+        for (r, name) in [(left, self.cur.as_ref().map(|c| c.name.clone()).unwrap_or_default()), (right, c.name.clone())] {
+            let tw = (g.measure(&name, Font::Small) + 20.0).min(gfx::rw(&r) - 20.0);
+            let pr = rect((r.left + r.right - tw) / 2.0, r.top + TOP_H + 6.0, tw, 24.0);
+            g.fill_round(pr, 12.0, GLASS2);
+            g.text(&name, Font::Small, pr, T1, Align::Center);
+        }
+    }
+
     /// Cut-out mode: everything outside the cut-out darker, its size and what Enter does.
     fn draw_crop(&mut self, g: &mut Gfx) {
         if !self.crop_mode || self.mode != Mode::Picture {
@@ -2569,6 +2613,7 @@ impl App {
             add(&mut items, '\u{E786}', "Diashow", "Slideshow", "F5", Action::Slideshow, true, Some(self.slideshow.is_some()));
             if has_file && self.mode == Mode::Picture {
                 add(&mut items, '\u{E7F9}', "Als Hintergrundbild", "Set as background", "", Action::Wallpaper, true, None);
+                add(&mut items, '\u{E89F}', "Vergleichen", "Compare", "K", Action::Compare, true, Some(self.compare.is_some()));
             }
         }
         if self.mode != Mode::Start {

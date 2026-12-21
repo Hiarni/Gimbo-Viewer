@@ -28,6 +28,8 @@ pub struct Settings {
     pub next_video: bool,
     /// even out loud and quiet passages (dynaudnorm)
     pub normalize: bool,
+    /// comparing: the pinned picture zooms and moves along
+    pub compare_sync: bool,
     /// slideshow: seconds per picture
     pub slide_secs: f32,
     /// slideshow in full screen
@@ -89,6 +91,7 @@ impl Default for Settings {
             next_audio: true,
             next_video: false,
             normalize: false,
+            compare_sync: true,
             slide_secs: 3.0,
             slide_full: true,
             loupe: true,
@@ -169,6 +172,7 @@ impl Settings {
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
                 "normalize" => s.normalize = b(v),
+                "compare_sync" => s.compare_sync = b(v),
                 "slide_secs" => s.slide_secs = v.parse::<f32>().unwrap_or(3.0).clamp(1.0, 60.0),
                 "slide_full" => s.slide_full = b(v),
                 "loupe" => s.loupe = b(v),
@@ -240,6 +244,7 @@ impl Settings {
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
         kv("normalize", o(self.normalize).into());
+        kv("compare_sync", o(self.compare_sync).into());
         kv("slide_secs", self.slide_secs.to_string());
         kv("slide_full", o(self.slide_full).into());
         kv("loupe", o(self.loupe).into());

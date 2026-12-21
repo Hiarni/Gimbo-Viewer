@@ -77,6 +77,15 @@ pub struct Pic {
     pub cpu: Option<(u32, Vec<u8>)>,
 }
 
+/// The picture pinned for comparing, shown on the right half.
+pub struct Compare {
+    pub path: PathBuf,
+    pub name: String,
+    pub bmp: ID2D1Bitmap1,
+    pub w: u32,
+    pub h: u32,
+}
+
 pub struct SvgPic {
     pub doc: ID2D1SvgDocument,
     pub w: f32,
@@ -262,6 +271,7 @@ pub enum Action {
     SaveAs,
     Crop,
     Wallpaper,
+    Compare,
 }
 
 pub struct Ui {
@@ -376,6 +386,8 @@ pub struct App {
     /// folder watching: a new number ends the older watcher
     pub watch_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub watched: Option<PathBuf>,
+    /// comparing: the pinned picture on the right (path, bitmap, full size)
+    pub compare: Option<Compare>,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -518,6 +530,7 @@ impl App {
             crop: None,
             watch_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             watched: None,
+            compare: None,
         }
     }
 
@@ -559,9 +572,41 @@ impl App {
 
     /// The part of the window the picture or video uses (left of the info panel).
     pub fn view_area(&self) -> Rect {
+        let full = self.full_view_area();
+        // comparing: the browsed picture gets the left half
+        if self.compare.is_some() && self.mode == Mode::Picture {
+            return gfx::rect(full.left, full.top, (gfx::rw(&full) / 2.0 - 1.0).max(1.0), gfx::rh(&full));
+        }
+        full
+    }
+
+    /// The whole area for pictures and videos (without the info panel).
+    pub fn full_view_area(&self) -> Rect {
         let (w, h) = self.size();
         let iw = if self.info_open() { INFO_W.min(w * 0.5) } else { 0.0 };
         gfx::rect(0.0, 0.0, (w - iw).max(1.0), h)
+    }
+
+    /// K: pins this picture on the right; the arrows browse the others on the left.
+    pub fn toggle_compare(&mut self) {
+        if self.compare.take().is_some() {
+            self.osd(tx("Vergleich beendet", "Comparison ended"), '\u{E89F}');
+            self.reset_view(true);
+            return;
+        }
+        if self.mode != Mode::Picture {
+            return;
+        }
+        let Some(c) = self.cur.clone() else { return };
+        let Some(p) = self.cur_pic() else { return };
+        let Some(bmp) = p.bmp.clone() else { return };
+        self.compare = Some(Compare { path: c.path.clone(), name: c.name.clone(), bmp, w: p.full_w, h: p.full_h });
+        self.reset_view(true);
+        self.osd(tx("Vergleich: Pfeiltasten wählen das andere Bild · K beendet", "Compare: arrows pick the other picture · K ends"), '\u{E89F}');
+        // straight to the next picture, so there are two to see
+        if let Some(i) = (1..self.list.len()).map(|d| (self.idx + d) % self.list.len()).find(|&i| self.list[i].kind == Kind::Image) {
+            self.go_to(i);
+        }
     }
 
     // ============================================================ opening
@@ -2652,6 +2697,7 @@ impl App {
             Action::SaveRotation => self.save_rotation(),
             Action::SaveAs => self.save_as_dialog(),
             Action::Crop => self.toggle_crop(),
+            Action::Compare => self.toggle_compare(),
             Action::Wallpaper => {
                 if let Some(c) = self.cur.clone() {
                     if crate::edit::set_wallpaper(&c.path) {
@@ -2819,6 +2865,7 @@ impl App {
         }
         match k {
             VK_F5 => self.toggle_slideshow(),
+            VK_K if picture || self.compare.is_some() => self.toggle_compare(),
             VK_ESCAPE => {
                 if self.fullscreen {
                     win::toggle_fullscreen(self);

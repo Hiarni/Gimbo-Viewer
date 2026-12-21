@@ -1794,6 +1794,8 @@ impl App {
                 continue;
             }
             let mut list = list;
+            // the watcher lists in the order of its start: the order chosen since counts
+            crate::media::sort_entries(&mut list, self.s.sort);
             if !self.s.browse_docs {
                 // texts, PDFs and fonts only among their own kind
                 let ck = cur.kind;

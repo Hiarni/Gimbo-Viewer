@@ -27,6 +27,7 @@ pub const WM_LISTED: u32 = WM_APP + 4;
 pub const WM_MPV_READY: u32 = WM_APP + 5;
 pub const WM_FRAME: u32 = WM_APP + 6;
 pub const WM_GPU: u32 = WM_APP + 7;
+pub const WM_UPDATE: u32 = WM_APP + 8;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
@@ -178,6 +179,11 @@ pub enum Hit {
     SettingsPanel,
     ConfirmYes,
     ConfirmNo,
+    UpdateButton,
+    UpdateHints,
+    ChangelogEntry(usize),
+    ChangelogEarlier,
+    ChangelogMore,
     Swallow,
 }
 
@@ -327,6 +333,13 @@ pub struct App {
     mpv_preload: bool,
     gpu_started: bool,
     dims: (f32, f32),
+    // program update and the built-in changelog
+    pub upd: crate::update::Shared,
+    pub changelog: Vec<crate::update::Entry>,
+    pub cl_open: std::collections::HashSet<usize>,
+    pub cl_earlier: bool,
+    pub cl_all: bool,
+    pub upd_told: bool,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -453,6 +466,12 @@ impl App {
             mpv_preload: false,
             gpu_started: false,
             dims: (1280.0, 760.0),
+            upd: crate::update::shared(),
+            changelog: Vec::new(),
+            cl_open: Default::default(),
+            cl_earlier: false,
+            cl_all: false,
+            upd_told: false,
         }
     }
 
@@ -1255,6 +1274,15 @@ impl App {
                     '>' => _ = self.on_key(VK_RIGHT.0, false, false),
                     '_' => _ = self.on_key(VK_SPACE.0, false, false),
                     '+' => _ = self.on_key(VK_ADD.0, false, false),
+                    '$' => _ = self.on_key(VK_END.0, false, false),
+                    '^' => _ = self.on_key(VK_PRIOR.0, false, false),
+                    '?' => self.update_click(),
+                    '*' => {
+                        for i in 0..self.changelog.len() {
+                            self.cl_open.insert(i);
+                        }
+                        self.cl_earlier = true;
+                    }
                     c => _ = self.on_key(c.to_ascii_uppercase() as u16, false, false),
                 }
             }
@@ -1958,6 +1986,62 @@ impl App {
         }
     }
 
+    // ============================================================ update
+
+    pub fn update_available(&self) -> Option<crate::update::Release> {
+        match &self.upd.lock().unwrap().status {
+            crate::update::Status::Available(r) => Some(r.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn on_update(&mut self) {
+        let checked = self.upd.lock().unwrap().checked;
+        if checked > self.s.update_checked {
+            self.s.update_checked = checked;
+        }
+        if let Some(r) = self.update_available() {
+            if !self.upd_told && self.s.update_hints {
+                self.upd_told = true;
+                self.osd_text(format!("{} {}", tx("Update verfügbar:", "Update available:"), crate::update::ver_text(r.version)), '\u{E895}');
+            }
+        }
+        if let crate::update::Status::Failed(_) = &self.upd.lock().unwrap().status {
+            // a failed install while the window was busy: show it once
+        }
+        self.redraw();
+    }
+
+    /// Once a day, a while after the start (never in test runs).
+    pub fn auto_update_check(&mut self) {
+        if !self.s.update_hints || self.shot.is_some() {
+            return;
+        }
+        let now = crate::update::unix_now();
+        if now.saturating_sub(self.s.update_checked) < 20 * 3600 {
+            return;
+        }
+        crate::update::check(&self.upd, self.hwnd, WM_UPDATE, true, 4);
+    }
+
+    pub fn update_click(&mut self) {
+        use crate::update::Status;
+        let st = self.upd.lock().unwrap().status.clone();
+        match st {
+            Status::Available(r) if r.signed => {
+                let reopen = self.cur.as_ref().map(|c| c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned()));
+                self.save_all();
+                crate::update::install(&self.upd, r, self.hwnd, WM_UPDATE, reopen);
+            }
+            Status::Loading { .. } => {
+                self.upd.lock().unwrap().stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Status::Checking | Status::Installing => {}
+            _ => crate::update::check(&self.upd, self.hwnd, WM_UPDATE, false, 0),
+        }
+        self.redraw();
+    }
+
     // ============================================================ saving
 
     pub fn save_all(&mut self) {
@@ -2022,6 +2106,9 @@ impl App {
             Action::Settings => {
                 self.ui.settings = !self.ui.settings;
                 self.ui.settings_scroll = 0.0;
+                if self.changelog.is_empty() {
+                    self.changelog = crate::update::changelog();
+                }
             }
             Action::Quit => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -2146,9 +2233,18 @@ impl App {
             self.redraw();
             return true;
         }
-        if self.ui.settings && k == VK_ESCAPE {
-            self.ui.settings = false;
-            self.s.save();
+        if self.ui.settings {
+            match k {
+                VK_ESCAPE => {
+                    self.ui.settings = false;
+                    self.s.save();
+                }
+                VK_END => self.ui.settings_scroll = 1e6,
+                VK_HOME => self.ui.settings_scroll = 0.0,
+                VK_NEXT | VK_DOWN => self.ui.settings_scroll += if k == VK_NEXT { 400.0 } else { 60.0 },
+                VK_PRIOR | VK_UP => self.ui.settings_scroll = (self.ui.settings_scroll - if k == VK_PRIOR { 400.0 } else { 60.0 }).max(0.0),
+                _ => return false,
+            }
             self.redraw();
             return true;
         }

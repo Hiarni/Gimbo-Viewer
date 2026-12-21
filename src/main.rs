@@ -5,11 +5,14 @@ mod app;
 mod decode;
 mod gfx;
 mod jpeg;
+mod json;
 mod media;
 mod mpv;
+mod net;
 mod settings;
 mod thumbs;
 mod ui;
+mod update;
 mod util;
 mod win;
 
@@ -22,16 +25,22 @@ struct Args {
     shot: Option<std::path::PathBuf>,
     keys: String,
     new_window: bool,
+    /// started by an update: the process id of the old program, which closes first
+    updated: Option<u32>,
 }
 
 fn args() -> Args {
-    let mut a = Args { open: None, shot: None, keys: String::new(), new_window: false };
+    let mut a = Args { open: None, shot: None, keys: String::new(), new_window: false, updated: None };
     let mut it = std::env::args_os().skip(1);
     while let Some(x) = it.next() {
         let s = x.to_string_lossy().to_string();
         match s.as_str() {
             "--trace" => util::set_trace(true),
             "--new" => a.new_window = true,
+            "--updated" => {
+                a.updated = it.next().and_then(|p| p.to_string_lossy().parse().ok());
+                a.new_window = true;
+            }
             "--shot" => a.shot = it.next().map(Into::into),
             "--keys" => a.keys = it.next().map(|k| k.to_string_lossy().to_string()).unwrap_or_default(),
             _ if a.open.is_none() => a.open = Some(s),
@@ -55,6 +64,9 @@ fn main() {
         settings::set_test_run();
     }
     util::trace("Start");
+    if let Some(pid) = a.updated {
+        wait_for_exit(pid);
+    }
     let s = settings::Settings::load();
     util::set_german(match s.lang {
         1 => true,
@@ -124,7 +136,14 @@ fn main() {
     if !av_first {
         app.start_gpu();
     }
+    let test_run = a.shot.is_some();
     app.shot = a.shot.map(|p| (p, util::now() + 2.5));
+    if !test_run {
+        update::cleanup();
+    }
+    if a.updated.is_some() {
+        app.osd_text(format!("{} {}", util::tx("Aktualisiert auf", "Updated to"), env!("CARGO_PKG_VERSION")), '\u{E895}');
+    }
     app.keys = a.keys.chars().collect();
 
     if let Some(arg) = &open {
@@ -159,6 +178,17 @@ fn main() {
     win::set_app(std::ptr::null_mut());
     // mpv and the worker threads end with the process; nothing waits for them
     std::process::exit(0);
+}
+
+/// After an update: wait (at most 15 s) until the old program has closed.
+fn wait_for_exit(pid: u32) {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(h, 15_000);
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+    }
 }
 
 /// Relative paths as given on the command line, made absolute (URLs stay as they are).

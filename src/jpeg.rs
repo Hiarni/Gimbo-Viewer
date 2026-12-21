@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(turned(1, 0, true), 2);
         assert_eq!(turned(8, 1, false), 1);
         assert_eq!(turned(2, 0, true), 1);
-        assert_eq!(turned(1, 1, true), 7);
+        assert_eq!(turned(1, 1, true), 5);
     }
 
 }

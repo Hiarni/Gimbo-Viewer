@@ -343,7 +343,7 @@ pub(crate) fn icc_name(icc: &[u8]) -> Option<String> {
             b"desc" => {
                 let n = u32::from_be_bytes(tag.get(8..12)?.try_into().ok()?) as usize;
                 let s = tag.get(12..12 + n.saturating_sub(1))?;
-                return Some(String::from_utf8_lossy(s).trim().to_string());
+                return Some(String::from_utf8_lossy(s).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string());
             }
             b"mluc" => {
                 let (so, sl) = (
@@ -352,7 +352,7 @@ pub(crate) fn icc_name(icc: &[u8]) -> Option<String> {
                 );
                 let s = tag.get(so..so + sl)?;
                 let u: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-                return Some(String::from_utf16_lossy(&u).trim().to_string());
+                return Some(String::from_utf16_lossy(&u).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string());
             }
             _ => return None,
         }

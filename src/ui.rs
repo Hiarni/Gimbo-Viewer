@@ -271,6 +271,11 @@ fn toggle(g: &Gfx, x: f32, cy: f32, on: bool, enabled: bool) {
     }
 }
 
+/// Local date and time of unix seconds ("21.12.2026 14:32").
+fn fmt_unix(secs: u64) -> String {
+    crate::decode::fmt_filetime(secs * 10_000_000 + 116_444_736_000_000_000)
+}
+
 fn interp(mag: f32) -> D2D1_INTERPOLATION_MODE {
     if mag >= 4.0 {
         D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
@@ -376,6 +381,7 @@ impl App {
             self.shown_at = util::now();
             win::uncloak(self.hwnd);
             util::trace("sichtbar");
+            self.auto_update_check();
         }
         if lost {
             self.rebuild_gfx();
@@ -653,9 +659,15 @@ impl App {
             tools.push(('\u{E946}', Hit::Info, self.s.info_panel));
         }
         tools.push(('\u{E8E5}', Hit::Open, false));
+        let upd = self.update_available().is_some();
         for (glyph, hit, on) in tools {
             x -= 34.0;
             icon_button(g, reg, rect(x, 5.0, 30.0, 30.0), glyph, hit, hv, on, true);
+            if hit == Hit::Settings && upd {
+                // a new version: a dot on the gear, as in the other Gimbo apps
+                g.circle(x + 24.0, 10.0, 4.5, hex(0x15171D));
+                g.circle(x + 24.0, 10.0, 3.2, ACCENT);
+            }
         }
         // name and facts
         let left = 14.0;
@@ -1435,6 +1447,8 @@ impl App {
             y += 60.0;
             i += 1;
         }
+        y = self.draw_update(g, reg, x, y, cw, &body);
+        y = self.draw_changelog(g, reg, x, y, cw, &body);
         // about
         y += 22.0;
         g.text(tx("Über", "About"), Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);
@@ -1459,7 +1473,288 @@ impl App {
         y += 16.0;
         let content_h = y + self.ui.settings_scroll - body.top;
         self.ui.settings_max_scroll = (content_h - gfx::rh(&body)).max(0.0);
+        if self.ui.settings_scroll > self.ui.settings_max_scroll {
+            // jumped past the end (End key): settle there on the next frame
+            self.ui.settings_scroll = self.ui.settings_max_scroll;
+            self.redraw();
+        }
         g.pop_clip();
+    }
+
+    /// Group "Programm-Update": version with a badge, last check, one button, what is new, the
+    /// switch for the daily look.
+    fn draw_update(&mut self, g: &mut Gfx, reg: &mut Reg, x: f32, mut y: f32, cw: f32, body: &Rect) -> f32 {
+        use crate::update::{Status, ver_text};
+        let (status, checked) = {
+            let u = self.upd.lock().unwrap();
+            (u.status.clone(), u.checked.max(self.s.update_checked))
+        };
+        y += 18.0;
+        g.text(tx("Programm-Update", "Program update"), Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);
+        y += 28.0;
+        // first the height of the box
+        let news_w = cw - 52.0;
+        let mut news_h = 0.0;
+        if let Status::Available(r) = &status {
+            news_h += 30.0;
+            for n in &r.news {
+                news_h += g.measure_wrap(n, Font::Small, news_w) + 5.0;
+            }
+            if !r.signed {
+                news_h += 24.0;
+            }
+            news_h += 8.0;
+        }
+        let bar_h = if matches!(status, Status::Loading { .. } | Status::Installing) { 34.0 } else { 0.0 };
+        let box_h = 64.0 + news_h + bar_h + 60.0;
+        let bx = rect(x, y, cw, box_h);
+        g.fill_round(bx, 8.0, hex(0x1C1F27));
+        g.stroke_round(bx, 8.0, STROKE, 1.0);
+        let visible = |r: &Rect| r.bottom > body.top && r.top < body.bottom;
+        // version line
+        let title = format!("Gimbo Viewer {}", env!("CARGO_PKG_VERSION"));
+        g.text(&title, Font::Ui, rect(x + 18.0, y + 11.0, cw * 0.6, 20.0), T1, Align::Left);
+        let tw = g.measure(&title, Font::Ui);
+        let badge: Option<(String, Color, Color)> = match &status {
+            Status::Current => Some((tx("Aktuell", "Up to date").into(), hexa(0xFFFFFF, 0.07), T2)),
+            Status::Available(r) => Some((format!("v{} {}", ver_text(r.version), tx("verfügbar", "available")), ACCENT.with_a(0.24), T1)),
+            Status::Failed(_) => Some((tx("Prüfung fehlgeschlagen", "Check failed").into(), RED.with_a(0.2), hex(0xF2A7A9))),
+            Status::Checking => Some((tx("Prüfe …", "Checking …").into(), hexa(0xFFFFFF, 0.07), T2)),
+            Status::Loading { .. } => Some((tx("Lädt …", "Loading …").into(), ACCENT.with_a(0.24), T1)),
+            Status::Installing => Some((tx("Installiert …", "Installing …").into(), ACCENT.with_a(0.24), T1)),
+            Status::Idle => None,
+        };
+        if let Some((t, bgc, fg)) = badge {
+            let bw = g.measure(&t, Font::SmallSemi) + 16.0;
+            let br = rect(x + 18.0 + tw + 10.0, y + 12.0, bw, 19.0);
+            g.fill_round(br, 9.5, bgc);
+            g.text(&t, Font::SmallSemi, br, fg, Align::Center);
+        }
+        let sub = match &status {
+            Status::Failed(e) => e.clone(),
+            _ if checked > 0 => format!("{} {}", tx("Zuletzt geprüft:", "Last checked:"), fmt_unix(checked)),
+            _ => tx("Noch nicht geprüft", "Not checked yet").into(),
+        };
+        g.text(&sub, Font::Small, rect(x + 18.0, y + 33.0, cw - 200.0, 18.0), T2, Align::Left);
+        let label = match &status {
+            Status::Available(r) if r.signed => tx("Jetzt aktualisieren", "Update now"),
+            Status::Loading { .. } => tx("Abbrechen", "Cancel"),
+            _ => tx("Jetzt prüfen", "Check now"),
+        };
+        let busy = matches!(status, Status::Checking | Status::Installing);
+        let bw = g.measure(label, Font::Ui) + 28.0;
+        let br = rect(x + cw - 18.0 - bw, y + 17.0, bw, 30.0);
+        let hov = self.ui.hover == Hit::UpdateButton;
+        let primary = matches!(&status, Status::Available(r) if r.signed);
+        if primary {
+            g.fill_round(br, 7.0, if hov { LIGHT } else { ACCENT });
+            g.text(label, Font::Ui, br, DARK_TEXT, Align::Center);
+        } else {
+            g.fill_round(br, 7.0, hexa(0xFFFFFF, if hov && !busy { 0.12 } else { 0.07 }));
+            g.stroke_round(br, 7.0, STROKE, 1.0);
+            g.text(label, Font::Ui, br, if busy { T3 } else { T1 }, Align::Center);
+        }
+        if !busy && visible(&br) {
+            reg.push((br, Hit::UpdateButton));
+        }
+        let mut yy = y + 64.0;
+        // what the new version brings, indented under the version line
+        if let Status::Available(r) = &status {
+            g.fill(rect(x + 1.0, yy, cw - 2.0, 1.0), hexa(0xFFFFFF, 0.06));
+            g.text(&format!("{} {}", tx("Das ist neu in", "New in"), ver_text(r.version)), Font::SmallSemi, rect(x + 18.0, yy + 8.0, cw - 36.0, 18.0), T1, Align::Left);
+            yy += 30.0;
+            for n in &r.news {
+                g.circle(x + 26.0, yy + 8.0, 2.0, T2);
+                yy += g.text_wrap(n, Font::Small, rect(x + 34.0, yy, news_w, 200.0), T2) + 5.0;
+            }
+            if !r.signed {
+                g.text(
+                    tx("Ohne gültige Gimbo-Signatur: wird nicht installiert", "Without a valid Gimbo signature: not installed"),
+                    Font::Small,
+                    rect(x + 18.0, yy + 2.0, cw - 36.0, 18.0),
+                    hex(0xF2A7A9),
+                    Align::Left,
+                );
+                yy += 24.0;
+            }
+            yy += 8.0;
+        }
+        if bar_h > 0.0 {
+            let (done, total) = match status {
+                Status::Loading { done, total } => (done, total),
+                _ => (1, 1),
+            };
+            let f = if total > 0 { (done as f64 / total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            g.text(
+                &if matches!(status, Status::Installing) {
+                    tx("Prüfen und installieren …", "Checking and installing …").to_string()
+                } else {
+                    format!("{} {} {}", util::fmt_bytes(done), tx("von", "of"), util::fmt_bytes(total))
+                },
+                Font::Small,
+                rect(x + 18.0, yy, cw - 36.0, 16.0),
+                T2,
+                Align::Left,
+            );
+            g.text(&format!("{:.0} %", f * 100.0), Font::Small, rect(x + 18.0, yy, cw - 36.0, 16.0), T2, Align::Right);
+            let track = rect(x + 18.0, yy + 21.0, cw - 36.0, 4.0);
+            g.fill_round(track, 2.0, hexa(0xFFFFFF, 0.1));
+            g.fill_round(rect(track.left, track.top, gfx::rw(&track) * f, 4.0), 2.0, ACCENT);
+            yy += bar_h;
+        }
+        // the daily look
+        g.fill(rect(x + 1.0, yy, cw - 2.0, 1.0), hexa(0xFFFFFF, 0.06));
+        g.text(tx("Update-Hinweise", "Update hints"), Font::Ui, rect(x + 18.0, yy + 10.0, cw * 0.62, 20.0), T1, Align::Left);
+        g.text(
+            tx("Einmal am Tag nach einer neuen Version sehen", "Look for a new version once a day"),
+            Font::Small,
+            rect(x + 18.0, yy + 30.0, cw * 0.62, 18.0),
+            T2,
+            Align::Left,
+        );
+        toggle(g, x + cw - 58.0, yy + 30.0, self.s.update_hints, true);
+        let rr = rect(x, yy, cw, 60.0);
+        if visible(&rr) {
+            reg.push((rr, Hit::UpdateHints));
+        }
+        y + box_h
+    }
+
+    /// Group "Änderungen": the installed version folded, earlier ones in a folded group.
+    fn draw_changelog(&mut self, g: &mut Gfx, reg: &mut Reg, x: f32, mut y: f32, cw: f32, body: &Rect) -> f32 {
+        if self.changelog.is_empty() {
+            return y;
+        }
+        y += 18.0;
+        g.text(tx("Änderungen", "Changes"), Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);
+        y += 28.0;
+        let n = self.changelog.len();
+        let earlier = n - 1;
+        let shown_earlier = if self.cl_all { earlier } else { earlier.min(5) };
+        // rows: (entry index or special, indent)
+        let mut rows: Vec<(i64, f32)> = vec![(0, 0.0)];
+        if earlier > 0 {
+            rows.push((-1, 0.0));
+            if self.cl_earlier {
+                for i in 1..=shown_earlier {
+                    rows.push((i as i64, 14.0));
+                }
+                if earlier > 5 {
+                    rows.push((-2, 14.0));
+                }
+            }
+        }
+        let text_w = cw - 70.0;
+        let entry_h = |g: &Gfx, i: usize, open: bool| -> f32 {
+            let e = &self.changelog[i];
+            let mut h = 44.0;
+            if open {
+                for p in &e.points {
+                    h += g.measure_wrap(p, Font::Small, text_w) + 5.0;
+                }
+                if !e.fixes.is_empty() {
+                    h += 26.0;
+                    for (_, t) in &e.fixes {
+                        h += g.measure_wrap(t, Font::Small, text_w - 90.0).max(18.0) + 6.0;
+                    }
+                }
+                h += 8.0;
+            }
+            h
+        };
+        let heights: Vec<f32> = rows
+            .iter()
+            .map(|&(k, _)| match k {
+                -1 | -2 => 44.0,
+                i => entry_h(g, i as usize, self.cl_open.contains(&(i as usize))),
+            })
+            .collect();
+        let total: f32 = heights.iter().sum();
+        let bx = rect(x, y, cw, total);
+        g.fill_round(bx, 8.0, hex(0x1C1F27));
+        g.stroke_round(bx, 8.0, STROKE, 1.0);
+        let mut yy = y;
+        for (k, ((key, indent), h)) in rows.iter().zip(heights.iter()).enumerate() {
+            if k > 0 {
+                g.fill(rect(x + 1.0 + indent, yy, cw - 2.0 - indent, 1.0), hexa(0xFFFFFF, 0.06));
+            }
+            let head = rect(x, yy, cw, 44.0);
+            let vis = head.bottom > body.top && head.top < body.bottom;
+            let lx = x + 18.0 + indent;
+            match *key {
+                -1 => {
+                    let hit = Hit::ChangelogEarlier;
+                    if self.ui.hover == hit {
+                        g.fill_round(gfx::inset(&head, 2.0), 6.0, HOVER);
+                    }
+                    g.icon(if self.cl_earlier { '\u{E70D}' } else { '\u{E76C}' }, Font::IconSmall, lx + 6.0, yy + 22.0, T2);
+                    g.text(&format!("{} · {earlier}", tx("Frühere Versionen", "Earlier versions")), Font::Ui, rect(lx + 22.0, yy, cw - 60.0, 44.0), T1, Align::Left);
+                    if vis {
+                        reg.push((head, hit));
+                    }
+                }
+                -2 => {
+                    let t = if self.cl_all {
+                        tx("Weniger anzeigen", "Show fewer").to_string()
+                    } else {
+                        format!("{} {}", earlier - 5, tx("ältere Versionen anzeigen", "older versions"))
+                    };
+                    let tw = g.measure(&t, Font::Ui) + 8.0;
+                    let r = rect(lx + 22.0, yy + 10.0, tw, 24.0);
+                    g.text(&t, Font::Ui, r, if self.ui.hover == Hit::ChangelogMore { T1 } else { ACCENT }, Align::Left);
+                    if vis {
+                        reg.push((r, Hit::ChangelogMore));
+                    }
+                }
+                i => {
+                    let i = i as usize;
+                    let open = self.cl_open.contains(&i);
+                    let e = &self.changelog[i];
+                    let hit = Hit::ChangelogEntry(i);
+                    if self.ui.hover == hit {
+                        g.fill_round(gfx::inset(&rect(x + indent, yy, cw - indent, 44.0), 2.0), 6.0, HOVER);
+                    }
+                    g.icon(if open { '\u{E70D}' } else { '\u{E76C}' }, Font::IconSmall, lx + 6.0, yy + 22.0, T2);
+                    let vw = g.measure(&e.version, Font::UiSemi);
+                    g.text(&e.version, Font::UiSemi, rect(lx + 22.0, yy, vw + 4.0, 44.0), T1, Align::Left);
+                    if !open {
+                        if let Some(p) = e.points.first() {
+                            g.text(p, Font::Small, rect(lx + 34.0 + vw, yy, cw - (lx - x) - vw - 60.0, 44.0), T3, Align::Left);
+                        }
+                    }
+                    if vis {
+                        reg.push((head, hit));
+                    }
+                    if open {
+                        let mut py = yy + 40.0;
+                        for p in &e.points {
+                            g.circle(lx + 30.0, py + 8.0, 2.0, T2);
+                            py += g.text_wrap(p, Font::Small, rect(lx + 38.0, py, text_w - indent, 400.0), T2) + 5.0;
+                        }
+                        if !e.fixes.is_empty() {
+                            py += 4.0;
+                            g.text(
+                                &format!("{} · {}", tx("Fehlerbehebungen", "Fixes"), e.fixes.len()),
+                                Font::SmallSemi,
+                                rect(lx + 22.0, py, cw, 18.0),
+                                T2,
+                                Align::Left,
+                            );
+                            py += 22.0;
+                            for (area, t) in &e.fixes {
+                                let aw = (g.measure(area, Font::SmallSemi) + 12.0).min(84.0);
+                                let ar = rect(lx + 22.0, py, aw, 18.0);
+                                g.fill_round(ar, 9.0, hexa(0xFFFFFF, 0.08));
+                                g.text(area, Font::SmallSemi, ar, T2, Align::Center);
+                                py += g.text_wrap(t, Font::Small, rect(lx + 112.0, py, text_w - 90.0 - indent, 400.0), T2).max(18.0) + 6.0;
+                            }
+                        }
+                    }
+                }
+            }
+            yy += h;
+        }
+        y + total
     }
 
     fn draw_confirm(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32) {
@@ -1812,6 +2107,18 @@ impl App {
                 }
             }
             Hit::ConfirmNo => self.ui.confirm = None,
+            Hit::UpdateButton => self.update_click(),
+            Hit::UpdateHints => {
+                self.s.update_hints = !self.s.update_hints;
+                self.s.save();
+            }
+            Hit::ChangelogEntry(i) => {
+                if !self.cl_open.remove(&i) {
+                    self.cl_open.insert(i);
+                }
+            }
+            Hit::ChangelogEarlier => self.cl_earlier = !self.cl_earlier,
+            Hit::ChangelogMore => self.cl_all = !self.cl_all,
             Hit::None | Hit::Caption | Hit::Seek | Hit::Volume | Hit::SettingsPanel => {}
         }
         self.redraw();

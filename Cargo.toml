@@ -57,6 +57,8 @@ features = [
     "Win32_System_Power",
     "Win32_Storage_FileSystem",
     "Win32_Globalization",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
 ]
 
 [profile.release]

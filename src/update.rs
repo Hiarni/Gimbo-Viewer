@@ -1,0 +1,608 @@
+//! Program update from the GitHub releases, as in the other Gimbo apps: look for a newer
+//! version, show what is new, load the portable ZIP, check SHA-256 and the Gimbo signature,
+//! swap the files beside the running program and start again.
+//!
+//! Also the built-in changelog (CHANGELOG.md / CHANGELOG.en.md), so the list works offline.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Security::Cryptography::*;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+use crate::json::{self, Json};
+use crate::util::{self, tx};
+
+pub const REPO: &str = "Hiarni/Gimbo-Viewer";
+/// ECDSA P-256, the same for all Gimbo apps.
+const RELEASE_KEY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY17IkfehibhVpfmGC4h0kt1b6QXaCzVynZzdr0Ibz7iSvvnkT+8VSGMuR5zUBccxXTsyIMCxtP+lw90BXVDVWg==";
+
+pub type Ver = (u32, u32, u32);
+
+#[derive(Clone, Debug)]
+pub struct Release {
+    pub version: Ver,
+    pub tag: String,
+    pub zip_name: String,
+    pub zip_url: String,
+    pub size: u64,
+    pub sha256: Option<String>,
+    pub signed: bool,
+    pub news: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Status {
+    Idle,
+    Checking,
+    Current,
+    Available(Release),
+    Failed(String),
+    Loading { done: u64, total: u64 },
+    Installing,
+}
+
+pub struct State {
+    pub status: Status,
+    /// unix seconds of the last finished check
+    pub checked: u64,
+    pub stop: Arc<AtomicBool>,
+}
+
+pub type Shared = Arc<Mutex<State>>;
+
+pub fn shared() -> Shared {
+    Arc::new(Mutex::new(State { status: Status::Idle, checked: 0, stop: Arc::new(AtomicBool::new(false)) }))
+}
+
+pub fn parse_version(s: &str) -> Option<Ver> {
+    let s = s.trim().trim_start_matches(['v', 'V']);
+    let core: String = s.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let mut it = core.split('.').map(|p| p.parse::<u32>());
+    let a = it.next()?.ok()?;
+    let b = it.next().unwrap_or(Ok(0)).ok()?;
+    let c = it.next().unwrap_or(Ok(0)).ok()?;
+    Some((a, b, c))
+}
+
+pub fn current() -> Ver {
+    parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0))
+}
+
+pub fn ver_text(v: Ver) -> String {
+    format!("{}.{}.{}", v.0, v.1, v.2)
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- checking
+
+/// Asks GitHub in the background; the window gets `msg` when the state changed.
+pub fn check(state: &Shared, hwnd: HWND, msg: u32, quiet: bool, delay_secs: u64) {
+    {
+        let mut s = state.lock().unwrap();
+        if matches!(s.status, Status::Checking | Status::Loading { .. } | Status::Installing) {
+            return;
+        }
+        if !quiet {
+            s.status = Status::Checking;
+        }
+    }
+    let st = state.clone();
+    let h = hwnd.0 as isize;
+    std::thread::Builder::new()
+        .name("update-check".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+            let r = fetch_latest();
+            util::trace(&format!("Update-Prüfung: {:?}", r.as_ref().map(|o| o.as_ref().map(|r| ver_text(r.version)))));
+            let mut s = st.lock().unwrap();
+            s.checked = unix_now();
+            s.status = match r {
+                Ok(Some(rel)) if rel.version > current() => Status::Available(rel),
+                Ok(_) => Status::Current,
+                Err(e) if quiet && !matches!(s.status, Status::Checking) => {
+                    util::trace(&format!("Update-Prüfung: {e}"));
+                    s.status.clone()
+                }
+                Err(e) => Status::Failed(e),
+            };
+            drop(s);
+            post(h, msg);
+        })
+        .ok();
+}
+
+fn post(h: isize, msg: u32) {
+    unsafe {
+        let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn fetch_latest() -> Result<Option<Release>, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let r = crate::net::open(&url, "application/vnd.github+json")?;
+    match r.status {
+        200 => {}
+        404 => {
+            return Err(tx(
+                "Auf GitHub ist keine Version abrufbar (Seite nicht öffentlich oder noch kein Release)",
+                "No version can be fetched from GitHub (page not public or no release yet)",
+            )
+            .into());
+        }
+        403 | 429 => return Err(tx("GitHub-Limit erreicht, später noch einmal", "GitHub limit reached, try again later").into()),
+        s => return Err(format!("GitHub: HTTP {s}")),
+    }
+    let body = r.body(4 << 20)?;
+    let text = String::from_utf8_lossy(&body);
+    let j = json::parse(&text).ok_or_else(|| tx("Antwort von GitHub unlesbar", "Unreadable answer from GitHub").to_string())?;
+    Ok(parse_release(&j, RELEASE_KEY))
+}
+
+pub fn parse_release(j: &Json, key: &str) -> Option<Release> {
+    if j.get("draft").bool() || j.get("prerelease").bool() {
+        return None;
+    }
+    let tag = j.get("tag_name").str().to_string();
+    let version = parse_version(&tag)?;
+    let notes = j.get("body").str();
+    for a in j.get("assets").arr() {
+        let name = a.get("name").str();
+        let low = name.to_ascii_lowercase();
+        if !low.ends_with(".zip") || !low.contains("portable") {
+            continue;
+        }
+        let url = a.get("browser_download_url").str();
+        if !url.starts_with("https://") {
+            continue;
+        }
+        let sha = a.get("digest").str().strip_prefix("sha256:").map(|s| s.to_ascii_lowercase());
+        // the signature counts only for a package of exactly this version
+        let signed = sha.as_deref().is_some_and(|sha| name.contains(&format!("-{tag}")) && is_signed(notes, name, sha, key));
+        return Some(Release {
+            version,
+            tag: tag.clone(),
+            zip_name: name.to_string(),
+            zip_url: url.to_string(),
+            size: a.get("size").num() as u64,
+            sha256: sha,
+            signed,
+            news: news(notes, util::german()),
+        });
+    }
+    None
+}
+
+/// The invisible block at the end of the release notes: "<name> <signature base64>" per
+/// package, signed over "<name>\n<sha256 lowercase>".
+pub fn is_signed(notes: &str, name: &str, sha256: &str, key: &str) -> bool {
+    let Some(sig) = notes.lines().find_map(|l| l.trim().strip_prefix(name).and_then(|r| r.strip_prefix(' ')).map(str::trim)) else {
+        return false;
+    };
+    let (Some(sig), Some(spki)) = (b64(sig), b64(key)) else { return false };
+    verify_p256(&spki, format!("{name}\n{}", sha256.to_ascii_lowercase()).as_bytes(), &sig)
+}
+
+fn b64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        } as u32;
+        acc = acc << 6 | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    unsafe {
+        let _ = BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out);
+    }
+    out
+}
+
+pub fn sha256_file(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    unsafe {
+        let mut h = BCRYPT_HASH_HANDLE::default();
+        if BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut h, None, None, 0).is_err() {
+            return None;
+        }
+        let mut buf = vec![0u8; 1 << 20];
+        let mut ok = true;
+        loop {
+            let n = match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            };
+            ok &= BCryptHashData(h, &buf[..n], 0).is_ok();
+        }
+        let mut out = [0u8; 32];
+        ok &= BCryptFinishHash(h, &mut out, 0).is_ok();
+        let _ = BCryptDestroyHash(h);
+        ok.then(|| out.iter().map(|b| format!("{b:02x}")).collect())
+    }
+}
+
+/// ECDSA P-256 over SHA-256, signature as r‖s (what .NET's VerifyData uses).
+fn verify_p256(spki: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    if spki.len() < 65 || sig.len() != 64 {
+        return false;
+    }
+    let point = &spki[spki.len() - 65..];
+    if point[0] != 4 {
+        return false;
+    }
+    let mut blob = Vec::with_capacity(8 + 64);
+    blob.extend_from_slice(&BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes());
+    blob.extend_from_slice(&32u32.to_le_bytes());
+    blob.extend_from_slice(&point[1..]);
+    let hash = sha256(msg);
+    unsafe {
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        if BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_ECDSA_P256_ALGORITHM, None, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0)).is_err() {
+            return false;
+        }
+        let mut key = BCRYPT_KEY_HANDLE::default();
+        let ok = BCryptImportKeyPair(alg, None, BCRYPT_ECCPUBLIC_BLOB, &mut key, &blob, 0).is_ok()
+            && BCryptVerifySignature(key, None, &hash, sig, BCRYPT_FLAGS(0)).is_ok();
+        if !key.is_invalid() {
+            let _ = BCryptDestroyKey(key);
+        }
+        let _ = BCryptCloseAlgorithmProvider(alg, 0);
+        ok
+    }
+}
+
+/// Main points of the release notes ("* " lines) in the language shown.
+pub fn news(notes: &str, german: bool) -> Vec<String> {
+    let mut de = Vec::new();
+    let mut en = Vec::new();
+    let mut english = false;
+    for l in notes.lines() {
+        let t = l.trim();
+        if t.starts_with("<details") || t.starts_with("<!--") {
+            break;
+        }
+        if t.starts_with('#') || t.starts_with("**") {
+            let low = t.to_ascii_lowercase();
+            if low.contains("english") || t.contains("🇬🇧") {
+                english = true;
+            } else if low.contains("deutsch") || t.contains("🇩🇪") {
+                english = false;
+            }
+            continue;
+        }
+        if let Some(p) = t.strip_prefix("* ").or_else(|| t.strip_prefix("- ")) {
+            (if english { &mut en } else { &mut de }).push(plain(p));
+        }
+    }
+    let pick = if german || en.is_empty() { de } else { en };
+    pick.into_iter().take(8).collect()
+}
+
+// ---------------------------------------------------------------- installing
+
+/// Downloads, checks and puts the new version in place; then starts it and closes this one.
+pub fn install(state: &Shared, rel: Release, hwnd: HWND, msg: u32, reopen: Option<String>) {
+    let st = state.clone();
+    let stop = {
+        let mut s = st.lock().unwrap();
+        s.stop.store(false, Ordering::Relaxed);
+        s.status = Status::Loading { done: 0, total: rel.size };
+        s.stop.clone()
+    };
+    let h = hwnd.0 as isize;
+    std::thread::Builder::new()
+        .name("update-install".into())
+        .spawn(move || {
+            let r = install_inner(&st, &rel, h, msg, &stop);
+            match r {
+                Ok(exe) => {
+                    // the new program waits until this one is gone
+                    let mut cmd = std::process::Command::new(&exe);
+                    cmd.arg("--updated").arg(std::process::id().to_string());
+                    if let Some(f) = &reopen {
+                        cmd.arg(f);
+                    }
+                    if cmd.spawn().is_ok() {
+                        post(h, windows::Win32::UI::WindowsAndMessaging::WM_CLOSE);
+                    } else {
+                        st.lock().unwrap().status = Status::Failed(tx("Neustart fehlgeschlagen, bitte von Hand starten", "Restart failed, please start it by hand").into());
+                    }
+                }
+                Err(e) => st.lock().unwrap().status = Status::Failed(e),
+            }
+            post(h, msg);
+        })
+        .ok();
+}
+
+fn install_inner(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> Result<PathBuf, String> {
+    // without the Gimbo signature nothing is loaded: a taken-over GitHub account alone must not
+    // be able to spread an update
+    if !rel.signed {
+        return Err(tx(
+            "Dieses Update hat keine gültige Gimbo-Signatur und wird darum nicht installiert. Es wurde nichts geändert.",
+            "This update has no valid Gimbo signature and is therefore not installed. Nothing was changed.",
+        )
+        .into());
+    }
+    let Some(want) = rel.sha256.clone() else { return Err("SHA-256".into()) };
+    let dir = util::exe_dir();
+    let probe = dir.join(".gimbo-write-test");
+    if std::fs::write(&probe, b"x").is_err() {
+        return Err(tx(
+            "Kein Schreibrecht im Programmordner: bitte das Setup von GitHub laden",
+            "No write access to the program folder: please get the setup from GitHub",
+        )
+        .into());
+    }
+    let _ = std::fs::remove_file(&probe);
+    let work = util::cache_dir().join("update");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let zip = work.join(&rel.zip_name);
+    let mut last = 0.0;
+    crate::net::download(
+        &rel.zip_url,
+        &zip,
+        &mut |done, total| {
+            let now = util::now();
+            if now - last > 0.1 {
+                last = now;
+                st.lock().unwrap().status = Status::Loading { done, total };
+                post(h, msg);
+            }
+        },
+        &|| stop.load(Ordering::Relaxed),
+    )?;
+    st.lock().unwrap().status = Status::Installing;
+    post(h, msg);
+    if sha256_file(&zip).as_deref() != Some(want.as_str()) {
+        return Err(tx("Prüfsumme stimmt nicht, nichts geändert", "Checksum mismatch, nothing changed").into());
+    }
+    let unpacked = work.join("neu");
+    std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+    if !util::untar(&zip, &unpacked) {
+        return Err(tx("Paket lässt sich nicht entpacken", "The package cannot be unpacked").into());
+    }
+    let root = find_exe_dir(&unpacked).ok_or_else(|| tx("GimboViewer.exe fehlt im Paket", "GimboViewer.exe is missing in the package").to_string())?;
+    let new_exe = root.join("GimboViewer.exe");
+    if util::file_version(&new_exe) != Some(rel.version) {
+        return Err(tx("Version im Paket passt nicht, nichts geändert", "Version in the package does not match, nothing changed").into());
+    }
+    swap_files(&root, &dir)?;
+    set_display_version(&ver_text(rel.version));
+    Ok(dir.join("GimboViewer.exe"))
+}
+
+fn find_exe_dir(base: &Path) -> Option<PathBuf> {
+    if base.join("GimboViewer.exe").is_file() {
+        return Some(base.to_path_buf());
+    }
+    std::fs::read_dir(base).ok()?.flatten().map(|e| e.path()).find(|p| p.join("GimboViewer.exe").is_file())
+}
+
+/// Moves the running files aside (".old", Windows allows renaming a running program) and puts
+/// the new ones in; on any error the old ones come back.
+fn swap_files(from: &Path, to: &Path) -> Result<(), String> {
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut placed: Vec<PathBuf> = Vec::new();
+    let undo = |moved: &[(PathBuf, PathBuf)], placed: &[PathBuf]| {
+        for p in placed {
+            let _ = std::fs::remove_file(p);
+        }
+        for (orig, old) in moved {
+            let _ = std::fs::rename(old, orig);
+        }
+    };
+    let entries: Vec<PathBuf> = std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    for src in entries {
+        let name = src.file_name().unwrap_or_default().to_owned();
+        let dst = to.join(&name);
+        // libmpv is large and rarely changes: keep it when it is the same
+        if dst.is_file() && std::fs::metadata(&dst).map(|m| m.len()).ok() == std::fs::metadata(&src).map(|m| m.len()).ok() && sha256_file(&dst) == sha256_file(&src) {
+            continue;
+        }
+        if dst.exists() {
+            let mut old = to.join(format!("{}.old", name.to_string_lossy()));
+            let mut n = 1;
+            while old.exists() && std::fs::remove_file(&old).is_err() {
+                old = to.join(format!("{}.{n}.old", name.to_string_lossy()));
+                n += 1;
+            }
+            if let Err(e) = std::fs::rename(&dst, &old) {
+                undo(&moved, &placed);
+                return Err(format!("{}: {e}", name.to_string_lossy()));
+            }
+            moved.push((dst.clone(), old));
+        }
+        if let Err(e) = std::fs::copy(&src, &dst) {
+            undo(&moved, &placed);
+            return Err(format!("{}: {e}", name.to_string_lossy()));
+        }
+        placed.push(dst);
+    }
+    Ok(())
+}
+
+/// The setup's entry in "Apps" shows the new version too.
+fn set_display_version(v: &str) {
+    use windows::Win32::System::Registry::*;
+    let key = util::wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B7E-3D4A-4E8B-9C2F-6A7B8C9D0E1F}_is1");
+    let name = util::wide("DisplayVersion");
+    let val: Vec<u8> = util::wide(v).iter().flat_map(|c| c.to_le_bytes()).collect();
+    unsafe {
+        let mut hk = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, windows::core::PCWSTR(key.as_ptr()), Some(0), KEY_SET_VALUE, &mut hk).is_ok() {
+            let _ = RegSetValueExW(hk, windows::core::PCWSTR(name.as_ptr()), Some(0), REG_SZ, Some(&val));
+            let _ = RegCloseKey(hk);
+        }
+    }
+}
+
+/// Removes what an update left behind (runs once after start).
+pub fn cleanup() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if let Ok(rd) = std::fs::read_dir(util::exe_dir()) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().ends_with(".old") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(util::cache_dir().join("update"));
+    });
+}
+
+// ---------------------------------------------------------------- changelog
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub version: String,
+    pub points: Vec<String>,
+    /// (area, what is better now)
+    pub fixes: Vec<(String, String)>,
+}
+
+/// Markdown to plain text: links keep their text, ** and ` go.
+pub fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('[') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match (after.find("]("), after.find(')')) {
+            (Some(j), Some(k)) if j < k => {
+                out.push_str(&after[..j]);
+                rest = &after[k + 1..];
+            }
+            _ => {
+                out.push('[');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("**", "").replace('`', "").trim().to_string()
+}
+
+pub fn parse_changelog(md: &str) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    for l in md.lines() {
+        let t = l.trim();
+        if let Some(v) = t.strip_prefix("## ") {
+            out.push(Entry { version: v.trim().to_string(), points: Vec::new(), fixes: Vec::new() });
+            continue;
+        }
+        let Some(e) = out.last_mut() else { continue };
+        if let Some(p) = t.strip_prefix("- ") {
+            e.points.push(plain(p));
+        } else if t.starts_with('|') && !t.starts_with("|:") && !t.starts_with("| Bereich") && !t.starts_with("| Area") {
+            let cells: Vec<&str> = t.trim_matches('|').split('|').map(str::trim).collect();
+            if cells.len() >= 2 {
+                let area = cells[0].split("alt=\"").nth(1).and_then(|a| a.split('"').next()).unwrap_or(cells[0]).to_string();
+                e.fixes.push((plain(&area), plain(cells[1])));
+            }
+        }
+    }
+    out
+}
+
+pub fn changelog() -> Vec<Entry> {
+    parse_changelog(if util::german() { include_str!("../CHANGELOG.md") } else { include_str!("../CHANGELOG.en.md") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions() {
+        assert_eq!(parse_version("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_version("0.2"), Some((0, 2, 0)));
+        assert!(parse_version("v1.10.0") > parse_version("v1.9.9"));
+        assert_eq!(parse_version("x"), None);
+    }
+
+    #[test]
+    fn markdown() {
+        assert_eq!(plain("**Neu:** [Link](https://x) und `code`"), "Neu: Link und code");
+    }
+
+    #[test]
+    fn changelog_parses() {
+        let md = "# x\n\n## 0.2.0\n\n- Eins\n- Zwei\n\n<details>\n\n| Bereich | Was |\n|:--|:--|\n| <picture><img src=\"x\" alt=\"Video\"></picture> | Besser |\n\n</details>\n\n## 0.1.0\n\n- Erste\n";
+        let c = parse_changelog(md);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].points, vec!["Eins", "Zwei"]);
+        assert_eq!(c[0].fixes, vec![("Video".to_string(), "Besser".to_string())]);
+        assert_eq!(c[1].version, "0.1.0");
+        assert!(!changelog().is_empty());
+    }
+
+    #[test]
+    fn release_notes() {
+        let n = "## Deutsch\n* Neu A\n* Neu B\n## English\n* New A\n<details>\n* nicht\n";
+        assert_eq!(news(n, true), vec!["Neu A", "Neu B"]);
+        assert_eq!(news(n, false), vec!["New A"]);
+    }
+
+    #[test]
+    fn real_signature_passes() {
+        // made with the Gimbo key for an invented package (gimbo-sign.exe sign …)
+        let name = "Gimbo-Viewer-v9.9.9-Portable-win-x64.zip";
+        let sha = "ab".repeat(32);
+        let notes = format!("* Neu\n\n<!-- gimbo-signature\n{name} jMS7BtW5sK72IUKmCu74txnfRlxHpLPp29eJsmdvP2voSCKxPqR3SeRna1KAQjA2OUBPz7NzBeiYQEjWOhbPSQ==\n-->\n");
+        assert!(is_signed(&notes, name, &sha, RELEASE_KEY));
+        assert!(!is_signed(&notes, name, &"ac".repeat(32), RELEASE_KEY));
+        let j = json::parse(&format!(
+            r#"{{"tag_name":"v9.9.9","body":{},"assets":[{{"name":"{name}","browser_download_url":"https://x/{name}","size":5,"digest":"sha256:{sha}"}}]}}"#,
+            json_str(&notes)
+        ))
+        .unwrap();
+        let r = parse_release(&j, RELEASE_KEY).unwrap();
+        assert!(r.signed);
+        assert_eq!(r.version, (9, 9, 9));
+    }
+
+    fn json_str(s: &str) -> String {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+    }
+
+    #[test]
+    fn signature_must_match() {
+        // a wrong signature or a different name never passes
+        let notes = "Gimbo-Viewer-v1.0.0-Portable-win-x64.zip AAAA\n";
+        assert!(!is_signed(notes, "Gimbo-Viewer-v1.0.0-Portable-win-x64.zip", "00", RELEASE_KEY));
+        assert!(!is_signed(notes, "other.zip", "00", RELEASE_KEY));
+        assert_eq!(b64("TWFu").unwrap(), b"Man");
+        assert_eq!(b64("TWE=").unwrap(), b"Ma");
+    }
+}

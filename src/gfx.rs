@@ -539,6 +539,18 @@ impl Gfx {
         }
     }
 
+    /// Height of `s` wrapped to `width`.
+    pub fn measure_wrap(&self, s: &str, f: Font, width: f32) -> f32 {
+        let w = util::wstr(s);
+        unsafe {
+            let Ok(layout) = self.dw.CreateTextLayout(&w, self.fmt(f), width.max(1.0), 10000.0) else { return 0.0 };
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = layout.GetMetrics(&mut m);
+            m.height
+        }
+    }
+
     pub fn measure(&self, s: &str, f: Font) -> f32 {
         let w = util::wstr(s);
         unsafe {

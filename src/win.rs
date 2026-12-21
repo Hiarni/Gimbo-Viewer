@@ -575,6 +575,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return LRESULT(0);
             }
+            app::WM_UPDATE => {
+                if let Some(a) = app() {
+                    a.on_update();
+                }
+                return LRESULT(0);
+            }
             app::WM_DECODED => {
                 if let Some(a) = app() {
                     a.on_decoded();

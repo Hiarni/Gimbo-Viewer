@@ -170,6 +170,42 @@ pub fn ytdlp_installed() -> bool {
     dirs.iter().any(|d| names.iter().any(|n| d.join(n).is_file()))
 }
 
+/// Unpacks an archive with Windows' own tar (bsdtar: ZIP, and on Windows 11 also 7z and RAR).
+pub fn untar(archive: &Path, dest: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    let tar = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"System32\tar.exe");
+    std::process::Command::new(tar)
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(dest)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Version from a program's VERSIONINFO.
+pub fn file_version(exe: &Path) -> Option<(u32, u32, u32)> {
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW};
+    let w = WStr::new(exe);
+    unsafe {
+        let n = GetFileVersionInfoSizeW(w.p(), None);
+        if n == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; n as usize];
+        GetFileVersionInfoW(w.p(), None, n, buf.as_mut_ptr() as *mut _).ok()?;
+        let mut p: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        let root = wide("\\");
+        if !VerQueryValueW(buf.as_ptr() as *const _, PCWSTR(root.as_ptr()), &mut p, &mut len).as_bool() || p.is_null() {
+            return None;
+        }
+        let f = &*(p as *const VS_FIXEDFILEINFO);
+        Some((f.dwProductVersionMS >> 16, f.dwProductVersionMS & 0xFFFF, f.dwProductVersionLS >> 16))
+    }
+}
+
 pub fn exe_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
 }

@@ -601,6 +601,8 @@ pub struct App {
     pub cover: Option<Cover>,
     /// the song whose cover the thumbnail thread is making
     cover_want: Option<PathBuf>,
+    /// a file was handed to mpv and has not started yet: an error until then is the old file's
+    mpv_starting: bool,
     // window
     pub ui: Ui,
     pub fullscreen: bool,
@@ -775,6 +777,7 @@ impl App {
             thumb_used: Default::default(),
             cover: None,
             cover_want: None,
+            mpv_starting: false,
             ui: Ui {
                 mx: -1.0,
                 my: -1.0,
@@ -2876,6 +2879,7 @@ impl App {
         m.set_str("ab-loop-a", "no");
         m.set_str("ab-loop-b", "no");
         m.set_flag("pause", false);
+        self.mpv_starting = true;
         // a DVD or Blu-ray (image or folder) plays through its own protocol
         if let Some((proto, dev)) = media::disc(Path::new(url)) {
             m.set_str(if proto == "dvd" { "dvd-device" } else { "bluray-device" }, &dev.to_string_lossy());
@@ -3008,6 +3012,7 @@ impl App {
             Event::StartFile => {
                 p.loaded = false;
                 p.error = None;
+                self.mpv_starting = false;
             }
             Event::FileLoaded => {
                 p.loaded = true;
@@ -3019,7 +3024,10 @@ impl App {
                 }
             }
             Event::EndFile { reason, error } => {
-                if reason == mpv::END_ERROR && self.mode == Mode::Player {
+                if reason == mpv::END_ERROR && self.mpv_starting {
+                    // the file before failed just as the next one was asked for
+                    util::trace(&format!("mpv Fehler {error} der vorigen Datei"));
+                } else if reason == mpv::END_ERROR && self.mode == Mode::Player {
                     util::trace(&format!("mpv Fehler {error}"));
                     let still = p.still;
                     let msg = if still {

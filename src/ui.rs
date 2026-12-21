@@ -66,6 +66,8 @@ pub const CARD: Color = hex(0x1A1D24);
 pub const TOP_H: f32 = 40.0;
 const ISLAND_H: f32 = 74.0;
 pub const STRIP_H: f32 = 76.0;
+/// space between PDF pages
+pub const PDF_GAP: f32 = 14.0;
 
 type Reg = Vec<(Rect, Hit)>;
 
@@ -238,6 +240,12 @@ pub fn rows() -> Vec<SRow> {
             label: ("Beim Blättern auch Dokumente", "Browse documents too"),
             desc: ("Texte, PDFs und Schriften des Ordners kommen in die Reihe der Bilder und Videos", "Texts, PDFs and fonts of the folder join the pictures and videos"),
             kind: Toggle(|s| s.browse_docs, |s, v| s.browse_docs = v),
+        },
+        SRow {
+            group: g_doc,
+            label: ("PDF selbst darstellen", "Show PDF directly"),
+            desc: ("Mit der PDF-Engine von Windows, schnell und ohne weiteres Programm", "With Windows' PDF engine, fast and without another program"),
+            kind: Toggle(|s| s.pdf_own, |s, v| s.pdf_own = v),
         },
         SRow {
             group: g_doc,
@@ -811,6 +819,7 @@ impl App {
             }
             Some(Doc::Text(_)) => self.draw_text_doc(g, area, top, bottom),
             Some(Doc::Font(_)) => self.draw_font_doc(g, area, top, bottom),
+            Some(Doc::Pdf(_)) => self.draw_pdf(g, area, top, bottom),
             None => {}
         }
     }
@@ -904,10 +913,84 @@ impl App {
         }
     }
 
+    fn draw_pdf(&mut self, g: &mut Gfx, area: Rect, top: f32, bottom: f32) {
+        let tops = self.pdf_tops();
+        let Some(Doc::Pdf(v)) = &self.doc else { return };
+        let pw = self.pdf_page_w(v.zoom);
+        let aw = gfx::rw(&area);
+        let x = area.left + ((aw - pw) / 2.0).max(24.0);
+        let scroll = self.doc_scroll;
+        let y0 = top + 18.0 - scroll;
+        // the width the pages are rendered in, in steps (a slightly wider window reuses them)
+        let want_w = (((pw * g.scale) / 128.0).ceil() * 128.0).min(6144.0) as u32;
+        let mid = (top + bottom) / 2.0;
+        let mut current = 0;
+        let mut ask: Vec<u32> = Vec::new();
+        let sizes = v.pdf.sizes.clone();
+        g.push_clip(rect(area.left, top, aw, bottom - top));
+        for (i, (sw, sh)) in sizes.iter().enumerate() {
+            let ph = pw * sh / sw.max(1.0);
+            let py = y0 + tops[i];
+            if py <= mid {
+                current = i as u32;
+            }
+            // pages just outside the window are rendered ahead
+            if py + ph < top - 900.0 || py > bottom + 900.0 {
+                continue;
+            }
+            let r = rect(x, py, pw, ph);
+            let visible = py + ph >= top && py <= bottom;
+            if visible {
+                g.shadow(r, 4.0, 0.8);
+                g.fill(r, hex(0xFFFFFF));
+            }
+            let Some(Doc::Pdf(v)) = &self.doc else { break };
+            match v.bmps.get(&(i as u32)) {
+                Some((bw, b)) => {
+                    if visible {
+                        g.draw_bitmap(b, r, 1.0, if *bw == want_w { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC });
+                    }
+                    if *bw != want_w {
+                        ask.push(i as u32);
+                    }
+                }
+                None => ask.push(i as u32),
+            }
+        }
+        g.pop_clip();
+        let total = tops.last().copied().unwrap_or(0.0) + sizes.last().map(|(w, h)| pw * h / w.max(1.0)).unwrap_or(0.0) + 36.0;
+        self.doc_max = (total - (bottom - top)).max(0.0);
+        if self.doc_scroll > self.doc_max {
+            self.doc_scroll = self.doc_max;
+        }
+        if let Some(Doc::Pdf(v)) = &mut self.doc {
+            v.current = current;
+            // the page in the middle first
+            ask.sort_by_key(|i| (*i as i64 - current as i64).abs());
+            for i in ask {
+                if v.asked.insert((i, want_w)) {
+                    v.pdf.render(i, want_w);
+                }
+            }
+        }
+        if total > bottom - top {
+            let view = bottom - top;
+            let bh = (view * view / total).max(24.0);
+            let by = top + (view - bh) * (self.doc_scroll / self.doc_max.max(1.0));
+            g.fill_round(rect(area.right - 7.0, by, 4.0, bh), 2.0, hexa(0xFFFFFF, 0.2));
+        }
+    }
+
     fn draw_doc_bar(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect, bottom: f32) {
         let hv = self.ui.hover;
         let text = matches!(self.doc, Some(Doc::Text(_)));
+        let pdf = matches!(self.doc, Some(Doc::Pdf(_)));
         let mut items: Vec<(char, Hit, bool)> = Vec::new();
+        if pdf {
+            items.push(('\u{E71F}', Hit::PdfSmaller, false));
+            items.push(('\u{E8A3}', Hit::PdfLarger, false));
+            items.push(('\u{E9A6}', Hit::PdfFit, matches!(&self.doc, Some(Doc::Pdf(v)) if (v.zoom - 1.0).abs() < 1e-3)));
+        }
         if text {
             items.push(('\u{E71F}', Hit::TextSmaller, false));
             items.push(('\u{E8A3}', Hit::TextLarger, false));
@@ -915,7 +998,7 @@ impl App {
             items.push(('\u{E8C8}', Hit::TextCopy, false));
         }
         items.push(('\u{E8A7}', Hit::OpenExternal, false));
-        let width = items.len() as f32 * 32.0 + 12.0 + if text { 9.0 } else { 0.0 };
+        let width = items.len() as f32 * 32.0 + 12.0 + if text || pdf { 9.0 } else { 0.0 };
         let x0 = area.left + (gfx::rw(&area) - width) / 2.0;
         let y0 = bottom - 16.0 - 42.0;
         let r = rect(x0, y0, width, 42.0);
@@ -925,7 +1008,7 @@ impl App {
         reg.push((r, Hit::Swallow));
         let mut x = x0 + 6.0;
         for (i, (glyph, hit, on)) in items.into_iter().enumerate() {
-            if text && i == 4 {
+            if (text && i == 4) || (pdf && i == 3) {
                 g.fill(rect(x + 4.0, y0 + 12.0, 1.0, 18.0), STROKE);
                 x += 9.0;
             }
@@ -1161,6 +1244,7 @@ impl App {
                 }
                 Some(Doc::Font(f)) => parts.push(format!("{} {}", f.faces.len(), if f.faces.len() == 1 { tx("Schnitt", "style") } else { tx("Schnitte", "styles") })),
                 Some(Doc::Preview(_)) => parts.push(util::ext_lower(&c.path).to_ascii_uppercase()),
+                Some(Doc::Pdf(v)) => parts.push(format!("{} {} / {}", tx("Seite", "Page"), v.current + 1, v.pdf.pages)),
                 None => {}
             },
             Mode::Player => {
@@ -1652,6 +1736,13 @@ impl App {
                         rows.push(("Version".into(), f.version.clone()));
                         rows.push((tx("Gestaltung", "Design").into(), f.designer.clone()));
                         rows.push(("Copyright".into(), f.copyright.clone()));
+                    }
+                    Some(Doc::Pdf(v)) => {
+                        rows.push((tx("Seiten", "Pages").into(), v.pdf.pages.to_string()));
+                        if let Some((w, h)) = v.pdf.sizes.get(v.current as usize) {
+                            rows.push((tx("Seitengröße", "Page size").into(), paper(*w, *h)));
+                        }
+                        rows.push((tx("Anzeige", "Shown by").into(), tx("PDF-Engine von Windows", "Windows' PDF engine").into()));
                     }
                     Some(Doc::Preview(_)) => {
                         rows.push((tx("Art", "Kind").into(), util::ext_lower(&c.path).to_ascii_uppercase()));
@@ -2824,6 +2915,8 @@ impl App {
             Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) && ctrl => self.change_text_size(if notches > 0.0 { 1 } else { -1 }),
             Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) => self.doc_scroll_by(-notches * 3.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Font(_))) => self.doc_scroll_by(-notches * 90.0),
+            Mode::Doc if matches!(self.doc, Some(Doc::Pdf(_))) && ctrl => self.pdf_zoom(if notches > 0.0 { 1.1 } else { 1.0 / 1.1 }),
+            Mode::Doc if matches!(self.doc, Some(Doc::Pdf(_))) => self.doc_scroll_by(-notches * 120.0),
             _ => {
                 if notches.abs() > 0.0 {
                     self.go(if notches > 0.0 { -1 } else { 1 })
@@ -2918,6 +3011,9 @@ impl App {
             Hit::UpdateButton => self.update_click(),
             Hit::MapLink => self.open_map(),
             Hit::OpenExternal => self.open_external(),
+            Hit::PdfSmaller => self.pdf_zoom(0.8),
+            Hit::PdfLarger => self.pdf_zoom(1.25),
+            Hit::PdfFit => self.pdf_zoom(0.0),
             Hit::TextSmaller => self.change_text_size(-1),
             Hit::TextLarger => self.change_text_size(1),
             Hit::TextWrap => {
@@ -3197,4 +3293,16 @@ fn alt_held() -> bool {
 
 fn weight_label(w: u32) -> &'static str {
     crate::docs::weight_name(w)
+}
+
+/// Page size in millimetres, with the paper name when it is a common one.
+fn paper(w_pt: f32, h_pt: f32) -> String {
+    let (w, h) = ((w_pt / 72.0 * 25.4).round(), (h_pt / 72.0 * 25.4).round());
+    let (a, b) = (w.min(h), w.max(h));
+    let name = [(210.0, 297.0, "A4"), (148.0, 210.0, "A5"), (297.0, 420.0, "A3"), (216.0, 279.0, "Letter"), (216.0, 356.0, "Legal"), (105.0, 148.0, "A6")]
+        .iter()
+        .find(|(x, y, _)| (a - x).abs() <= 2.0 && (b - y).abs() <= 2.0)
+        .map(|(_, _, n)| format!(" ({n})"))
+        .unwrap_or_default();
+    format!("{w:.0} × {h:.0} mm{name}")
 }

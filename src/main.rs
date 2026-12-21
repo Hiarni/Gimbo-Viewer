@@ -12,6 +12,7 @@ mod json;
 mod media;
 mod mpv;
 mod net;
+mod pdf;
 mod seekprev;
 mod settings;
 mod taskbar;

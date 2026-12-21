@@ -28,6 +28,8 @@ pub struct Settings {
     pub next_video: bool,
     /// even out loud and quiet passages (dynaudnorm)
     pub normalize: bool,
+    /// PDF with Windows' PDF engine (else its preview)
+    pub pdf_own: bool,
     /// arrows also go to texts, PDFs and fonts of the folder
     pub browse_docs: bool,
     /// text files: long lines wrap
@@ -101,6 +103,7 @@ impl Default for Settings {
             next_audio: true,
             next_video: false,
             normalize: false,
+            pdf_own: true,
             browse_docs: false,
             text_wrap: true,
             text_size: 1,
@@ -187,6 +190,7 @@ impl Settings {
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
                 "normalize" => s.normalize = b(v),
+                "pdf_own" => s.pdf_own = b(v),
                 "browse_docs" => s.browse_docs = b(v),
                 "text_wrap" => s.text_wrap = b(v),
                 "text_size" => s.text_size = v.parse().unwrap_or(1).min(3),
@@ -264,6 +268,7 @@ impl Settings {
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
         kv("normalize", o(self.normalize).into());
+        kv("pdf_own", o(self.pdf_own).into());
         kv("browse_docs", o(self.browse_docs).into());
         kv("text_wrap", o(self.text_wrap).into());
         kv("text_size", self.text_size.to_string());

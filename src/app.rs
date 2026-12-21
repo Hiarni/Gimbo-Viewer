@@ -31,6 +31,8 @@ pub const WM_UPDATE: u32 = WM_APP + 8;
 pub const WM_SEEKPREV: u32 = WM_APP + 9;
 /// details or a checksum for the info panel are ready
 pub const WM_DETAILS: u32 = WM_APP + 10;
+/// a PDF page is rendered
+pub const WM_PDF: u32 = WM_APP + 11;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
@@ -56,6 +58,17 @@ pub enum Doc {
     Text(crate::docs::TextDoc),
     Font(crate::docs::FontDoc),
     Preview(crate::docs::Preview),
+    Pdf(PdfView),
+}
+
+/// A PDF on screen: pages as bitmaps in the width they were asked for.
+pub struct PdfView {
+    pub pdf: crate::pdf::Pdf,
+    pub bmps: HashMap<u32, (u32, ID2D1Bitmap1)>,
+    pub asked: std::collections::HashSet<(u32, u32)>,
+    pub zoom: f32,
+    /// page in the middle of the window (for the title)
+    pub current: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +230,9 @@ pub enum Hit {
     InfoAll,
     Checksum,
     OpenExternal,
+    PdfSmaller,
+    PdfLarger,
+    PdfFit,
     TextSmaller,
     TextLarger,
     TextWrap,
@@ -426,6 +442,9 @@ pub struct App {
     pub preview_host: HWND,
     pub preview_shown: bool,
     pub preview_last: windows::Win32::Foundation::RECT,
+    pdf_tx: Sender<crate::pdf::Page>,
+    pdf_rx: Receiver<crate::pdf::Page>,
+    pdf_next: u64,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -471,6 +490,7 @@ impl App {
         let (th_tx, thumb_rx) = channel();
         let thumbs = Thumbs::new(hwnd, th_tx, WM_THUMB);
         let (list_tx, list_rx) = channel();
+        let (pdf_tx, pdf_rx) = std::sync::mpsc::channel();
         let (mpv_tx, mpv_rx) = channel();
         App {
             hwnd,
@@ -581,6 +601,9 @@ impl App {
             preview_host: HWND::default(),
             preview_shown: false,
             preview_last: windows::Win32::Foundation::RECT::default(),
+            pdf_tx,
+            pdf_rx,
+            pdf_next: 0,
         }
     }
 
@@ -670,6 +693,67 @@ impl App {
                 self.redraw();
             }
             None => self.fail(tx("Diese Schriftdatei kann Windows nicht lesen", "Windows cannot read this font file").into()),
+        }
+    }
+
+    fn show_pdf(&mut self, path: &Path) {
+        self.stop_player();
+        self.svg = None;
+        self.mode = Mode::Doc;
+        self.pdf_next += 1;
+        let t = util::now();
+        match crate::pdf::open(path.to_path_buf(), self.pdf_next, self.pdf_tx.clone(), self.hwnd, WM_PDF) {
+            Ok(pdf) => {
+                util::trace(&format!("PDF geöffnet: {} Seiten in {:.0} ms", pdf.pages, (util::now() - t) * 1000.0));
+                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0 }));
+                self.redraw();
+            }
+            // Windows' preview may still manage (a protected PDF it cannot)
+            Err(e) if self.s.preview_handlers && crate::docs::preview_handler("pdf").is_some() && !e.contains("Kennwort") && !e.contains("password") => {
+                util::trace(&format!("PDF: {e}, weiter mit der Windows-Vorschau"));
+                self.show_preview(path)
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Pages from the PDF worker become bitmaps.
+    pub fn on_pdf_page(&mut self) {
+        let mut any = false;
+        while let Ok(p) = self.pdf_rx.try_recv() {
+            let Some(Doc::Pdf(v)) = &mut self.doc else { continue };
+            if v.pdf.id != p.doc {
+                continue;
+            }
+            v.asked.remove(&(p.index, p.width));
+            if let Some(b) = self.gfx.as_ref().and_then(|g| g.bitmap(p.width, p.h, p.width * 4, &p.pixels, true)) {
+                v.bmps.insert(p.index, (p.width, b));
+                any = true;
+            }
+            // far pages make room (about 24 pages at a time)
+            if v.bmps.len() > 24 {
+                let cur = v.current as i64;
+                let mut keys: Vec<u32> = v.bmps.keys().copied().collect();
+                keys.sort_by_key(|k| -(*k as i64 - cur).abs());
+                for k in keys.into_iter().take(v.bmps.len() - 24) {
+                    v.bmps.remove(&k);
+                }
+            }
+        }
+        if any {
+            self.redraw();
+        }
+    }
+
+    pub fn pdf_zoom(&mut self, f: f32) {
+        if let Some(Doc::Pdf(v)) = &mut self.doc {
+            let old = v.zoom;
+            v.zoom = if f == 0.0 { 1.0 } else { (v.zoom * f).clamp(0.25, 6.0) };
+            // keep the same spot in view
+            self.doc_scroll *= v.zoom / old;
+            let z = v.zoom;
+            self.osd_text(format!("{:.0} %", z * 100.0), '\u{E8A3}');
+            self.redraw();
         }
     }
 
@@ -772,6 +856,38 @@ impl App {
         }
     }
 
+    /// Page up or down: to the top of the previous or next page.
+    fn pdf_page_step(&mut self, d: i32) {
+        let tops = self.pdf_tops();
+        let s = self.doc_scroll + 1.0;
+        let target = if d > 0 { tops.iter().copied().find(|&t| t > s) } else { tops.iter().rev().copied().find(|&t| t < s - 2.0) };
+        if let Some(t) = target {
+            self.doc_scroll = t.clamp(0.0, self.doc_max);
+        } else if d > 0 {
+            self.doc_scroll = self.doc_max;
+        } else {
+            self.doc_scroll = 0.0;
+        }
+        self.redraw();
+    }
+
+    /// Where each PDF page starts (scroll position) at the current width and zoom.
+    pub fn pdf_tops(&self) -> Vec<f32> {
+        let Some(Doc::Pdf(v)) = &self.doc else { return Vec::new() };
+        let pw = self.pdf_page_w(v.zoom);
+        let mut y = 0.0;
+        v.pdf.sizes.iter().map(|(w, h)| {
+            let t = y;
+            y += pw * h / w.max(1.0) + crate::ui::PDF_GAP;
+            t
+        }).collect()
+    }
+
+    pub fn pdf_page_w(&self, zoom: f32) -> f32 {
+        let a = self.view_area();
+        ((gfx::rw(&a) - 48.0).min(1000.0) * zoom).max(80.0)
+    }
+
     pub fn change_text_size(&mut self, d: i32) {
         let v = (self.s.text_size as i32 + d).clamp(0, 3) as u8;
         if v != self.s.text_size {
@@ -785,6 +901,22 @@ impl App {
     fn doc_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
         if self.mode != Mode::Doc || matches!(self.doc, Some(Doc::Preview(_)) | None) {
             return false;
+        }
+        if matches!(self.doc, Some(Doc::Pdf(_))) {
+            match k {
+                VK_UP => self.doc_scroll_by(-60.0),
+                VK_DOWN => self.doc_scroll_by(60.0),
+                VK_PRIOR => self.pdf_page_step(-1),
+                VK_NEXT | VK_SPACE => self.pdf_page_step(1),
+                VK_HOME if !ctrl => self.doc_scroll_by(-1e9),
+                VK_END if !ctrl => self.doc_scroll_by(1e9),
+                VK_OEM_PLUS | VK_ADD => self.pdf_zoom(1.25),
+                VK_OEM_MINUS | VK_SUBTRACT => self.pdf_zoom(0.8),
+                VK_0 | VK_NUMPAD0 if ctrl => self.pdf_zoom(0.0),
+                _ => return false,
+            }
+            self.redraw();
+            return true;
         }
         let line = if matches!(self.doc, Some(Doc::Text(_))) { 1.0 } else { 40.0 };
         match k {
@@ -1072,6 +1204,7 @@ impl App {
             Kind::MpvImage => self.play_av(e.path.to_string_lossy().into_owned(), true),
             Kind::Text => self.show_text(&e.path),
             Kind::Font => self.show_font(&e.path),
+            Kind::Doc if ext == "pdf" && self.s.pdf_own => self.show_pdf(&e.path),
             Kind::Doc if self.s.preview_handlers => self.show_preview(&e.path),
             Kind::Doc => self.fail(tx("Die Windows-Vorschau ist in den Einstellungen ausgeschaltet", "Windows previews are turned off in the settings").into()),
             // anything else: Windows' preview if it has one, else mpv tries

@@ -3942,7 +3942,7 @@ impl App {
             Hit::RecentRemove(i) => {
                 if i < self.recent.len() {
                     self.recent.remove(i);
-                    crate::settings::save_recent(&self.recent);
+                    crate::settings::save_recent(&self.recent, false);
                 }
             }
             Hit::MenuItem(i) => {
@@ -4143,7 +4143,7 @@ impl App {
             SKind::Button(_, _, 2) => {
                 let n = self.recent.len();
                 self.recent.clear();
-                crate::settings::save_recent(&self.recent);
+                crate::settings::save_recent(&self.recent, true);
                 self.osd(&format!("{} {}", n, if n == 1 { tx("Eintrag gelöscht", "entry cleared") } else { tx("Einträge gelöscht", "entries cleared") }), '\u{E74D}');
                 return;
             }

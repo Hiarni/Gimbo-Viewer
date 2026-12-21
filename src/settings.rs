@@ -229,10 +229,12 @@ impl Settings {
         if test_run() {
             return Settings::default();
         }
-        match std::fs::read_to_string(path()) {
+        let s = match std::fs::read_to_string(path()) {
             Ok(text) => Settings::parse(&text),
             Err(_) => Settings::default(),
-        }
+        };
+        *SEEN.lock().unwrap() = Some(s.to_text());
+        s
     }
 
     fn parse(text: &str) -> Settings {
@@ -346,11 +348,20 @@ impl Settings {
         s
     }
 
+    /// Writes what this window changed since it last read or wrote the file; what another
+    /// window wrote meanwhile stays.
     pub fn save(&self) {
         if test_run() {
             return;
         }
-        write_atomic(&path(), self.to_text().as_bytes());
+        let mine = self.to_text();
+        let mut seen = SEEN.lock().unwrap();
+        let out = match (seen.as_deref(), std::fs::read_to_string(path())) {
+            (Some(base), Ok(disk)) => merge_text(base, &mine, &disk),
+            _ => mine.clone(),
+        };
+        write_atomic(&path(), out.as_bytes());
+        *seen = Some(mine);
     }
 
     fn to_text(&self) -> String {
@@ -445,12 +456,38 @@ impl Settings {
     }
 }
 
-/// Writes next to the target and renames, so a crash never leaves half a file.
+/// The settings as this window last read or wrote them.
+static SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// `disk` with the keys that changed from `base` to `mine` (a key `mine` dropped is dropped).
+fn merge_text(base: &str, mine: &str, disk: &str) -> String {
+    let pairs = |t: &str| -> Vec<(String, String)> { t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect() };
+    let (base, mine, disk) = (pairs(base), pairs(mine), pairs(disk));
+    let get = |l: &[(String, String)], k: &str| l.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone());
+    let mut keys: Vec<String> = Vec::new();
+    for (k, _) in mine.iter().chain(&disk).chain(&base) {
+        if !keys.contains(k) {
+            keys.push(k.clone());
+        }
+    }
+    let mut t = String::from("# Gimbo Viewer\n");
+    for k in keys {
+        let mv = get(&mine, &k);
+        let v = if get(&base, &k) != mv { mv } else { get(&disk, &k) };
+        if let Some(v) = v {
+            t.push_str(&format!("{k}={v}\n"));
+        }
+    }
+    t
+}
+
+/// Writes next to the target and renames, so a crash never leaves half a file; the temporary
+/// name is the process's own, so two windows never write into each other's.
 pub fn write_atomic(p: &Path, data: &[u8]) {
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let tmp = p.with_extension("tmp");
+    let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
     if std::fs::write(&tmp, data).is_ok() {
         let _ = std::fs::rename(&tmp, p);
     }
@@ -483,6 +520,11 @@ pub fn load_recent() -> Vec<Recent> {
         let list = std::env::var("GIMBO_VIEWER_TEST_RECENT").unwrap_or_default();
         return list.split(';').filter(|p| !p.is_empty()).map(|p| Recent { path: p.to_string(), pos: 0.0, duration: 0.0, aid: 0, sid: 0, when: 0 }).collect();
     }
+    RECENT_SEEN.store(unix_now(), std::sync::atomic::Ordering::Relaxed);
+    read_recent()
+}
+
+fn read_recent() -> Vec<Recent> {
     let Ok(text) = std::fs::read_to_string(recent_path()) else { return Vec::new() };
     text.lines()
         .filter_map(|l| {
@@ -499,10 +541,38 @@ pub fn load_recent() -> Vec<Recent> {
         .collect()
 }
 
-pub fn save_recent(list: &[Recent]) {
+/// When this window last read or wrote the list (unix seconds).
+static RECENT_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// This window's list, with what another window added or played since: an entry on the disk
+/// that is newer than what this window saw stays, else this window's list decides.
+fn merge_recent(mine: &[Recent], disk: &[Recent], seen: u64) -> Vec<Recent> {
+    let mut out: Vec<Recent> = mine.to_vec();
+    for d in disk.iter().filter(|d| d.when > seen) {
+        match out.iter_mut().find(|r| r.path.eq_ignore_ascii_case(&d.path)) {
+            Some(r) if r.when >= d.when => {}
+            Some(r) => *r = d.clone(),
+            None => out.push(d.clone()),
+        }
+    }
+    out.sort_by_key(|r| std::cmp::Reverse(r.when));
+    out.truncate(RECENT_MAX);
+    out
+}
+
+/// Saves the list; `all` (clearing it) writes it as it is.
+pub fn save_recent(list: &[Recent], all: bool) {
     if test_run() {
         return;
     }
+    let seen = RECENT_SEEN.swap(unix_now(), std::sync::atomic::Ordering::Relaxed);
+    let merged;
+    let list = if all {
+        list
+    } else {
+        merged = merge_recent(list, &read_recent(), seen);
+        &merged[..]
+    };
     let mut t = String::new();
     for r in list.iter().take(RECENT_MAX) {
         t.push_str(&format!("{}\t{:.1}\t{:.1}\t{}\t{}\t{}\n", r.when, r.pos, r.duration, r.aid, r.sid, r.path));
@@ -541,6 +611,27 @@ pub fn resume_pos(list: &[Recent], path: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::Settings;
+
+    #[test]
+    fn two_windows_keep_each_others_changes() {
+        // this window turned the filmstrip off; another one meanwhile changed the language
+        let base = "# Gimbo Viewer\nlang=0\nfilmstrip=1\nkey.rotate=51\n";
+        let mine = "# Gimbo Viewer\nlang=0\nfilmstrip=0\n";
+        let disk = "# Gimbo Viewer\nlang=2\nfilmstrip=1\nkey.rotate=51\nkey.flip=46\n";
+        let out = super::merge_text(base, mine, disk);
+        assert_eq!(out, "# Gimbo Viewer\nlang=2\nfilmstrip=0\nkey.flip=46\n");
+    }
+
+    #[test]
+    fn recent_lists_of_two_windows_meet() {
+        let r = |p: &str, when: u64, pos: f64| super::Recent { path: p.into(), pos, duration: 100.0, aid: 0, sid: 0, when };
+        // this window saw the list at 100; another window played b to 40 s at 150 and added c
+        let mine = vec![r("a", 120, 10.0), r("b", 90, 5.0)];
+        let disk = vec![r("c", 160, 0.0), r("b", 150, 40.0), r("old", 50, 0.0)];
+        let out = super::merge_recent(&mine, &disk, 100);
+        let got: Vec<(&str, f64)> = out.iter().map(|x| (x.path.as_str(), x.pos)).collect();
+        assert_eq!(got, vec![("c", 0.0), ("b", 40.0), ("a", 10.0)]);
+    }
 
     #[test]
     fn old_fit_window_becomes_start_size() {

@@ -3971,7 +3971,7 @@ impl App {
     pub fn save_all(&mut self) {
         self.leave_current();
         crate::update::apply_staged(&self.upd);
-        settings::save_recent(&self.recent);
+        settings::save_recent(&self.recent, false);
         if let Some((x, y, w, h, max)) = win::placement(self.hwnd, self.fullscreen, self.saved_place.as_ref()) {
             self.s.win = Some((x, y, w, h));
             self.s.maximized = max;

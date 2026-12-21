@@ -38,7 +38,7 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 | **Pictures** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW from many cameras (also without a codec, through the embedded preview) and more; zoom at the pointer, 1:1, fit, rotate, mirror, magnifier with pixel colour |
 | **Editing** | Save the rotation into the JPEG without loss, crop, *Save as*, set as desktop background |
 | **Photos** | Play live and motion photos from iPhone, Pixel and Galaxy (L), where it was taken on the map, compare two pictures with linked zoom (K), slide show (F5), copy the text in a picture (right-click) |
-| **Video** | Almost any format with hardware decoding and HDR; preview picture above the seek bar, chapter marks, subtitles and audio tracks, speed, single frames, A–B loop, save a video frame, picture in picture, sleep timer; DVD and Blu-ray as folder or image |
+| **Video** | Almost any format with hardware decoding and HDR; preview picture above the seek bar, chapter marks, subtitles and audio tracks, speed, volume up to 200 % like VLC, single frames, A–B loop, save a video frame, picture in picture, sleep timer; DVD and Blu-ray as folder or image |
 | **Music** | Cover on a blurred background, title, artist, album, format; even out loudness, play list from several files, the next song in the folder |
 | **Documents** | PDF with Windows' PDF engine, text and source code, fonts as a preview, Office and XPS through the Windows preview; mark and copy text, in PDFs (scanned ones too) through Windows' text recognition |
 | **Archives** | Page through ZIP, 7z, RAR, TAR, CBZ, CBR and EPUB like a folder, without unpacking them yourself |
@@ -46,7 +46,7 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 | **Overview** | All files of the folder as tiles, by month (G); find equal files and clear them up (D) |
 | **Info panel** | Size, file, colour profile, camera, histogram; if you like every detail: each track, tags, chapters, Windows properties, checksum, copy a value with a click; pinned, or only while the mouse is at the right edge |
 | **Film strip** | Neighbouring files at the bottom of the window, toggle with T |
-| **Resume** | Videos and songs go on where you stopped, with the tracks you had; the start view shows the files opened last |
+| **Resume** | Videos and songs go on where you stopped, with the tracks you had; the start view shows the files opened last. The history can be turned off, cleared or emptied entry by entry |
 | **Window** | Opens as last time, fitting the first file or at a size of your own; snap layouts, full screen, always on top, progress and buttons in the taskbar |
 | **Controls** | Put every action on one or two keys of your own or switch it off, choose what the wheel, click, double click, middle and side buttons do (tab *Keys & mouse*); every button tells what it does and its key when you point at it; settings in tabs with a search (Ctrl+F); the right-click menu scrolls in a small window too |
 | **Updates** | Checks for new versions with the Gimbo signature; automatic on closing, as a hint only, or off; the changes are listed in the settings |

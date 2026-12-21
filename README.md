@@ -38,7 +38,7 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 | **Bilder** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW vieler Kameras (auch ohne Codec über die eingebettete Vorschau) und mehr; zoomen am Mauszeiger, 1:1, einpassen, drehen, spiegeln, Lupe mit Pixelfarbe |
 | **Bearbeiten** | Drehung verlustfrei ins JPEG speichern, zuschneiden, *Speichern unter*, als Hintergrundbild setzen |
 | **Fotos** | Live- und Bewegungsfotos von iPhone, Pixel und Galaxy abspielen (L), Aufnahmeort auf der Karte, zwei Bilder gekoppelt vergleichen (K), Diashow (F5), Text im Bild kopieren (Rechtsklick) |
-| **Video** | Fast jedes Format mit Hardware-Dekodierung und HDR; Vorschaubild über der Suchleiste, Kapitelmarken, Untertitel und Tonspuren, Tempo, Einzelbilder, A–B-Schleife, Videobild speichern, Bild in Bild, Schlaf-Timer; DVD und Blu-ray als Ordner oder Abbild |
+| **Video** | Fast jedes Format mit Hardware-Dekodierung und HDR; Vorschaubild über der Suchleiste, Kapitelmarken, Untertitel und Tonspuren, Tempo, Lautstärke bis 200 % wie bei VLC, Einzelbilder, A–B-Schleife, Videobild speichern, Bild in Bild, Schlaf-Timer; DVD und Blu-ray als Ordner oder Abbild |
 | **Musik** | Cover mit unscharfem Hintergrund, Titel, Künstler, Album, Format; Lautstärke angleichen, Wiedergabeliste aus mehreren Dateien, der nächste Titel im Ordner |
 | **Dokumente** | PDF mit der PDF-Engine von Windows, Text und Quelltext, Schriften als Vorschau, Office und XPS über die Windows-Vorschau; Text markieren und kopieren, in PDFs (auch eingescannten) über die Texterkennung von Windows |
 | **Archive** | ZIP, 7z, RAR, TAR, CBZ, CBR und EPUB wie einen Ordner durchblättern, ohne selbst zu entpacken |
@@ -46,7 +46,7 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 | **Übersicht** | Alle Dateien des Ordners als Kacheln, nach Monat geordnet (G); gleiche Dateien finden und aufräumen (D) |
 | **Info-Leiste** | Größe, Datei, Farbprofil, Kamera, Histogramm; auf Wunsch alle Details: jede Spur, Tags, Kapitel, Windows-Eigenschaften, Prüfsumme, Werte per Klick kopieren; fest oder nur, solange die Maus am rechten Rand ist |
 | **Filmstreifen** | Nachbardateien unten im Fenster, mit T ein- und ausblenden |
-| **Weitermachen** | Videos und Lieder setzen dort fort, wo du aufgehört hast, mit den Spuren von damals; die Startansicht zeigt die zuletzt geöffneten Dateien |
+| **Weitermachen** | Videos und Lieder setzen dort fort, wo du aufgehört hast, mit den Spuren von damals; die Startansicht zeigt die zuletzt geöffneten Dateien. Der Verlauf lässt sich abschalten, ganz löschen oder Eintrag für Eintrag entfernen |
 | **Fenster** | Startet wie zuletzt, passend zum ersten Medium oder in einer eigenen Größe; Snap-Layouts, Vollbild, immer im Vordergrund, Fortschritt und Knöpfe in der Taskleiste |
 | **Bedienung** | Jede Aktion frei auf eine oder zwei Tasten legen oder abschalten, Mausrad, Klick, Doppelklick, mittlere und Seitentasten wählen (Reiter *Tasten & Maus*); jeder Knopf nennt beim Darüberfahren, was er tut, und seine Taste; Einstellungen in Reitern mit Suche (Strg+F); das Rechtsklick-Menü lässt sich auch im kleinen Fenster durchblättern |
 | **Updates** | Prüft auf neue Versionen mit Gimbo-Signatur; automatisch beim Schließen, nur als Hinweis oder aus; die Änderungen stehen in den Einstellungen |

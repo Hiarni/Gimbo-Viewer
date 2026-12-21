@@ -445,7 +445,25 @@ fn stage(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> R
     if util::file_version(&new_exe) != Some(rel.version) {
         return Err(tx("Version im Paket passt nicht, nichts geändert", "Version in the package does not match, nothing changed").into());
     }
+    drop_unchanged(&root, &dir);
     Ok(root)
+}
+
+/// Leaves out the new files that are already in place unchanged (libmpv: large and rarely new),
+/// here in the background, so swapping later (when the program closes) only copies.
+fn drop_unchanged(from: &Path, to: &Path) {
+    let Ok(rd) = std::fs::read_dir(from) else { return };
+    for src in rd.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+        let dst = to.join(src.file_name().unwrap_or_default());
+        let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+        if dst.is_file() && len(&dst) == len(&src) {
+            if let (Some(a), Some(b)) = (sha256_file(&dst), sha256_file(&src)) {
+                if a == b {
+                    let _ = std::fs::remove_file(&src);
+                }
+            }
+        }
+    }
 }
 
 fn find_exe_dir(base: &Path) -> Option<PathBuf> {
@@ -472,10 +490,6 @@ fn swap_files(from: &Path, to: &Path) -> Result<(), String> {
     for src in entries {
         let name = src.file_name().unwrap_or_default().to_owned();
         let dst = to.join(&name);
-        // libmpv is large and rarely changes: keep it when it is the same
-        if dst.is_file() && std::fs::metadata(&dst).map(|m| m.len()).ok() == std::fs::metadata(&src).map(|m| m.len()).ok() && sha256_file(&dst) == sha256_file(&src) {
-            continue;
-        }
         if dst.exists() {
             let mut old = to.join(format!("{}.old", name.to_string_lossy()));
             let mut n = 1;
@@ -593,6 +607,63 @@ pub fn changelog() -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn folders(name: &str) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&base);
+        let (from, to) = (base.join("neu"), base.join("programm"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        (from, to)
+    }
+
+    fn read(p: &Path) -> String {
+        std::fs::read_to_string(p).unwrap_or_default()
+    }
+
+    #[test]
+    fn swap_puts_new_files_in() {
+        let (from, to) = folders("gimbo-swap-ok");
+        std::fs::write(from.join("a.exe"), "neu").unwrap();
+        std::fs::write(from.join("b.dll"), "neu b").unwrap();
+        std::fs::write(to.join("a.exe"), "alt").unwrap();
+        swap_files(&from, &to).unwrap();
+        assert_eq!(read(&to.join("a.exe")), "neu");
+        assert_eq!(read(&to.join("a.exe.old")), "alt");
+        assert_eq!(read(&to.join("b.dll")), "neu b");
+        let _ = std::fs::remove_dir_all(to.parent().unwrap());
+    }
+
+    #[test]
+    fn swap_undoes_everything_on_error() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (from, to) = folders("gimbo-swap-undo");
+        std::fs::write(from.join("a.exe"), "neu").unwrap();
+        std::fs::write(from.join("b.dll"), "neu b").unwrap();
+        std::fs::write(to.join("a.exe"), "alt").unwrap();
+        std::fs::write(to.join("b.dll"), "alt b").unwrap();
+        // the second new file cannot be read: nothing may stay half swapped
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(from.join("b.dll")).unwrap();
+        assert!(swap_files(&from, &to).is_err());
+        drop(lock);
+        assert_eq!(read(&to.join("a.exe")), "alt");
+        assert_eq!(read(&to.join("b.dll")), "alt b");
+        assert!(!to.join("a.exe.old").exists() && !to.join("b.dll.old").exists());
+        let _ = std::fs::remove_dir_all(to.parent().unwrap());
+    }
+
+    #[test]
+    fn unchanged_files_are_left_out() {
+        let (from, to) = folders("gimbo-swap-same");
+        std::fs::write(from.join("libmpv-2.dll"), "gleich").unwrap();
+        std::fs::write(to.join("libmpv-2.dll"), "gleich").unwrap();
+        std::fs::write(from.join("a.exe"), "neu").unwrap();
+        std::fs::write(to.join("a.exe"), "alt").unwrap();
+        drop_unchanged(&from, &to);
+        assert!(!from.join("libmpv-2.dll").exists());
+        assert!(from.join("a.exe").exists());
+        let _ = std::fs::remove_dir_all(to.parent().unwrap());
+    }
 
     #[test]
     fn versions() {

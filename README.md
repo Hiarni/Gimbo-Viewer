@@ -37,10 +37,10 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 |---|---|
 | **Bilder** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW vieler Kameras (auch ohne Codec über die eingebettete Vorschau) und mehr; zoomen am Mauszeiger, 1:1, einpassen, drehen, spiegeln, Lupe mit Pixelfarbe |
 | **Bearbeiten** | Drehung verlustfrei ins JPEG speichern, zuschneiden, *Speichern unter*, als Hintergrundbild setzen |
-| **Fotos** | Live- und Bewegungsfotos von iPhone, Pixel und Galaxy abspielen (L), Aufnahmeort auf der Karte, zwei Bilder gekoppelt vergleichen (K), Diashow (F5) |
+| **Fotos** | Live- und Bewegungsfotos von iPhone, Pixel und Galaxy abspielen (L), Aufnahmeort auf der Karte, zwei Bilder gekoppelt vergleichen (K), Diashow (F5), Text im Bild kopieren (Rechtsklick) |
 | **Video** | Fast jedes Format mit Hardware-Dekodierung und HDR; Vorschaubild über der Suchleiste, Kapitelmarken, Untertitel und Tonspuren, Tempo, Einzelbilder, A–B-Schleife, Videobild speichern, Bild in Bild, Schlaf-Timer; DVD und Blu-ray als Ordner oder Abbild |
 | **Musik** | Cover mit unscharfem Hintergrund, Titel, Künstler, Album, Format; Lautstärke angleichen, Wiedergabeliste aus mehreren Dateien, der nächste Titel im Ordner |
-| **Dokumente** | PDF mit der PDF-Engine von Windows, Text und Quelltext, Schriften als Vorschau, Office und XPS über die Windows-Vorschau |
+| **Dokumente** | PDF mit der PDF-Engine von Windows, Text und Quelltext, Schriften als Vorschau, Office und XPS über die Windows-Vorschau; Text markieren und kopieren, in PDFs (auch eingescannten) über die Texterkennung von Windows |
 | **Archive** | ZIP, 7z, RAR, TAR, CBZ, CBR und EPUB wie einen Ordner durchblättern, ohne selbst zu entpacken |
 | **3D-Modelle** | STL, OBJ, PLY, glTF und GLB mit Direct3D: drehen, verschieben, zoomen, mit sauberen Kanten |
 | **Übersicht** | Alle Dateien des Ordners als Kacheln, nach Monat geordnet (G); gleiche Dateien finden und aufräumen (D) |
@@ -48,7 +48,7 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 | **Filmstreifen** | Nachbardateien unten im Fenster, mit T ein- und ausblenden |
 | **Weitermachen** | Videos und Lieder setzen dort fort, wo du aufgehört hast, mit den Spuren von damals; die Startansicht zeigt die zuletzt geöffneten Dateien |
 | **Fenster** | Startet wie zuletzt, passend zum ersten Medium oder in einer eigenen Größe; Snap-Layouts, Vollbild, immer im Vordergrund, Fortschritt und Knöpfe in der Taskleiste |
-| **Bedienung** | Jeder Knopf nennt beim Darüberfahren, was er tut, und seine Taste; Einstellungen in Reitern mit Suche (Strg+F); das Rechtsklick-Menü lässt sich auch im kleinen Fenster durchblättern |
+| **Bedienung** | Jede Aktion frei auf eine oder zwei Tasten legen oder abschalten, Mausrad, Klick, Doppelklick, mittlere und Seitentasten wählen (Reiter *Tasten & Maus*); jeder Knopf nennt beim Darüberfahren, was er tut, und seine Taste; Einstellungen in Reitern mit Suche (Strg+F); das Rechtsklick-Menü lässt sich auch im kleinen Fenster durchblättern |
 | **Updates** | Prüft auf neue Versionen mit Gimbo-Signatur; automatisch beim Schließen, nur als Hinweis oder aus; die Änderungen stehen in den Einstellungen |
 | **Links** | Direkte Video- und Audio-Links; Seiten wie YouTube mit [yt-dlp](https://github.com/yt-dlp/yt-dlp) im PATH |
 
@@ -74,7 +74,7 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 | ← → | vorige / nächste Datei | 5 s zurück / vor, gehalten schneller (Umschalt 1 s, Strg 1 min) |
 | ↑ ↓ | vorige / nächste Datei (gezoomt: verschieben) | lauter / leiser |
 | Leertaste | nächste Datei | Pause |
-| Mausrad | zoomen (mit Strg blättern, umstellbar) | Lautstärke |
+| Mausrad | zoomen (mit Strg blättern, umstellbar) | Lautstärke (umstellbar auf Spulen) |
 | + − | zoomen | Lautstärke |
 | 0 · 1 · F | einpassen · 1:1 · füllen | — · — · Vollbild |
 | R · Umschalt+R · H | rechts drehen · links drehen · spiegeln | drehen |
@@ -94,7 +94,9 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 | Strg+P | — | Bild in Bild |
 | Strg+V · Strg+E · Strg+, | Datei oder Link einfügen · im Ordner zeigen · Einstellungen | |
 
-In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet bei Text den Zeilenumbruch. 3D-Modelle drehen mit Ziehen oder den Pfeiltasten, Umschalt+Ziehen verschiebt, die Leertaste lässt sie langsam drehen.
+Das ist die Grundbelegung: Im Reiter **Tasten & Maus** der Einstellungen bekommt jede Aktion eigene Tasten oder wird abgeschaltet; Hinweise und Menü zeigen dann die eigene Belegung.
+
+In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet bei Text den Zeilenumbruch. Text markiert man mit Ziehen, Doppelklick (Wort), Dreifachklick (Zeile), Umschalt+Klick und Strg+A; Strg+C kopiert die Markierung, ohne Markierung den ganzen Text. 3D-Modelle drehen mit Ziehen oder den Pfeiltasten, Umschalt+Ziehen verschiebt, die Leertaste lässt sie langsam drehen.
 
 ## Warum es so schnell ist
 
@@ -111,6 +113,7 @@ In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet b
 - **Office-Dateien** zeigt Gimbo Viewer über die Vorschau, die Windows dafür hat; ohne Office oder einen passenden Vorschau-Handler bleibt die Fläche leer.
 - **Updates:** Gimbo Viewer installiert nur Pakete, die mit dem Gimbo-Schlüssel signiert sind. Im portablen Ordner tauscht es sich selbst aus, wenn der Ordner beschreibbar ist.
 - **Einstellungen** liegen in `%APPDATA%\Gimbo Viewer`, Vorschaubilder, entpackte Archive (bis 4 GB, nach drei Tagen ohne Öffnen gelöscht) und der Shader-Speicher von mpv in `%LOCALAPPDATA%\Gimbo Viewer\cache`. Zum Entfernen deinstallieren (oder den Programmordner löschen) und diese beiden Ordner löschen.
+- **Texterkennung** in PDFs und Bildern nutzt die Erkennung von Windows in den Sprachen deines Benutzerprofils; sie läuft auf dem PC, ohne Download. Fehlt für eine Sprache das Windows-Sprachpaket, wird nichts erkannt.
 - **Netz:** Gimbo Viewer verbindet sich nur mit GitHub für die Update-Prüfung (abschaltbar) und mit Links, die du selbst öffnest. Kein Konto, keine Telemetrie.
 
 <p align="center"><img src="docs/banner.png" width="760" alt="Gimbo Viewer"></p>

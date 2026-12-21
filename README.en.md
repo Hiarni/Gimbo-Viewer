@@ -37,10 +37,10 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 |---|---|
 | **Pictures** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW from many cameras (also without a codec, through the embedded preview) and more; zoom at the pointer, 1:1, fit, rotate, mirror, magnifier with pixel colour |
 | **Editing** | Save the rotation into the JPEG without loss, crop, *Save as*, set as desktop background |
-| **Photos** | Play live and motion photos from iPhone, Pixel and Galaxy (L), where it was taken on the map, compare two pictures with linked zoom (K), slide show (F5) |
+| **Photos** | Play live and motion photos from iPhone, Pixel and Galaxy (L), where it was taken on the map, compare two pictures with linked zoom (K), slide show (F5), copy the text in a picture (right-click) |
 | **Video** | Almost any format with hardware decoding and HDR; preview picture above the seek bar, chapter marks, subtitles and audio tracks, speed, single frames, A–B loop, save a video frame, picture in picture, sleep timer; DVD and Blu-ray as folder or image |
 | **Music** | Cover on a blurred background, title, artist, album, format; even out loudness, play list from several files, the next song in the folder |
-| **Documents** | PDF with Windows' PDF engine, text and source code, fonts as a preview, Office and XPS through the Windows preview |
+| **Documents** | PDF with Windows' PDF engine, text and source code, fonts as a preview, Office and XPS through the Windows preview; mark and copy text, in PDFs (scanned ones too) through Windows' text recognition |
 | **Archives** | Page through ZIP, 7z, RAR, TAR, CBZ, CBR and EPUB like a folder, without unpacking them yourself |
 | **3D models** | STL, OBJ, PLY, glTF and GLB with Direct3D: rotate, move, zoom, with clean edges |
 | **Overview** | All files of the folder as tiles, by month (G); find equal files and clear them up (D) |
@@ -48,7 +48,7 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 | **Film strip** | Neighbouring files at the bottom of the window, toggle with T |
 | **Resume** | Videos and songs go on where you stopped, with the tracks you had; the start view shows the files opened last |
 | **Window** | Opens as last time, fitting the first file or at a size of your own; snap layouts, full screen, always on top, progress and buttons in the taskbar |
-| **Controls** | Every button tells what it does and its key when you point at it; settings in tabs with a search (Ctrl+F); the right-click menu scrolls in a small window too |
+| **Controls** | Put every action on one or two keys of your own or switch it off, choose what the wheel, click, double click, middle and side buttons do (tab *Keys & mouse*); every button tells what it does and its key when you point at it; settings in tabs with a search (Ctrl+F); the right-click menu scrolls in a small window too |
 | **Updates** | Checks for new versions with the Gimbo signature; automatic on closing, as a hint only, or off; the changes are listed in the settings |
 | **Links** | Direct video and audio links; sites like YouTube with [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the PATH |
 
@@ -74,7 +74,7 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 | ← → | previous / next file | 5 s back / forward, faster while held (Shift 1 s, Ctrl 1 min) |
 | ↑ ↓ | previous / next file (zoomed: move) | louder / softer |
 | Space | next file | pause |
-| Mouse wheel | zoom (page with Ctrl, can be swapped) | volume |
+| Mouse wheel | zoom (page with Ctrl, can be swapped) | volume (can be set to seek) |
 | + − | zoom | volume |
 | 0 · 1 · F | fit · 1:1 · fill | — · — · full screen |
 | R · Shift+R · H | rotate right · rotate left · mirror | rotate |
@@ -94,7 +94,9 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 | Ctrl+P | — | picture in picture |
 | Ctrl+V · Ctrl+E · Ctrl+, | paste file or link · show in folder · settings | |
 
-In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches line wrap for text. 3D models turn with dragging or the arrow keys, Shift+drag moves them, Space lets them turn slowly.
+These are the default keys: in the settings tab **Keys & mouse** every action gets keys of your own or is switched off; hints and menu then show your keys.
+
+In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches line wrap for text. Mark text by dragging, double click (word), triple click (line), Shift+click and Ctrl+A; Ctrl+C copies the marked text, without a mark the whole text. 3D models turn with dragging or the arrow keys, Shift+drag moves them, Space lets them turn slowly.
 
 ## Why it is so fast
 
@@ -111,6 +113,7 @@ In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches li
 - **Office files** show through the preview Windows has for them; without Office or a fitting preview handler the area stays empty.
 - **Updates:** Gimbo Viewer installs only packages signed with the Gimbo key. In a portable folder it replaces itself when the folder is writable.
 - **Settings** are in `%APPDATA%\Gimbo Viewer`; thumbnails, unpacked archives (up to 4 GB, deleted after three days unopened) and mpv's shader cache in `%LOCALAPPDATA%\Gimbo Viewer\cache`. To remove it, uninstall (or delete the program folder) and delete these two folders.
+- **Text recognition** in PDFs and pictures uses the one Windows has, in the languages of your user profile; it runs on your PC, no download. Without the Windows language pack for a language nothing is recognised.
 - **Network:** Gimbo Viewer connects only to GitHub for the update check (can be turned off) and to links you open yourself. No account, no telemetry.
 
 <p align="center"><img src="docs/banner.png" width="760" alt="Gimbo Viewer"></p>

@@ -44,6 +44,7 @@ pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
 pub const TIMER_SLEEP: usize = 3;
 pub const TIMER_SLIDE: usize = 4;
+pub const TIMER_TIP: usize = 5;
 
 /// mpv audio filter for "Lautstärke angleichen": evens out quiet and loud passages as it plays
 pub const NORMALIZE: &str = "lavfi=[dynaudnorm=f=250:g=15:p=0.9]";
@@ -259,8 +260,18 @@ pub enum Hit {
     Paste,
     MenuItem(usize),
     Setting(usize),
+    /// a settings row outside its switch or choices (for its hint)
+    SettingRow(usize),
+    SettingsTab(usize),
+    SettingsSearch,
+    /// own window size: 0 width, 1 height
+    SizeField(u8),
+    SizeTake,
     SettingsClose,
     SettingsPanel,
+    /// scroll bars: 0 settings, 1 info panel, 2 overview, 3 right-click menu
+    ScrollThumb(u8),
+    ScrollTrack(u8),
     ConfirmYes,
     ConfirmNo,
     UpdateButton,
@@ -298,7 +309,7 @@ pub enum Hit {
 
 impl Hit {
     pub fn is_button(self) -> bool {
-        !matches!(self, Hit::None | Hit::Caption | Hit::Swallow | Hit::SettingsPanel)
+        !matches!(self, Hit::None | Hit::Caption | Hit::Swallow | Hit::SettingsPanel | Hit::SettingRow(_) | Hit::ScrollThumb(_) | Hit::ScrollTrack(_) | Hit::SizeField(_) | Hit::SettingsSearch)
     }
 }
 
@@ -309,6 +320,8 @@ pub enum Drag {
     Seek,
     Volume,
     Scroll { y: f32, start: f32 },
+    /// dragging a scroll bar's thumb: which bar, mouse y and scroll at the start
+    Thumb { which: u8, y: f32, start: f32 },
     /// drawing a cut-out, from this window point
     Crop { x: f32, y: f32 },
 }
@@ -383,6 +396,24 @@ pub struct Ui {
     pub settings: bool,
     pub settings_scroll: f32,
     pub settings_max_scroll: f32,
+    /// open tab of the settings (not saved: after a start always the first)
+    pub settings_tab: usize,
+    /// search text of the settings
+    pub search: String,
+    /// text field with the keyboard: 0 none, 1 search, 2 width, 3 height
+    pub edit: u8,
+    pub edit_buf: String,
+    /// scroll bars: free track length and the most it scrolls, per bar
+    pub sb: [(f32, f32); 4],
+    /// the right-click menu scrolls when the window is too low for it
+    pub menu_scroll: f32,
+    /// when the pointer came to the button it is on (hints show after a moment)
+    pub hover_at: f64,
+    /// the info panel shows because the mouse is at the right edge, and how far it slid in
+    pub info_peek: bool,
+    pub peek_f: f32,
+    /// buttons and rows whose text did not fit (their hint shows it whole)
+    pub cut: Vec<Hit>,
     pub confirm: Option<PathBuf>,
     pub seek_rect: Rect,
     pub vol_rect: Rect,
@@ -627,6 +658,16 @@ impl App {
                 settings: false,
                 settings_scroll: 0.0,
                 settings_max_scroll: 0.0,
+                settings_tab: 0,
+                search: String::new(),
+                edit: 0,
+                edit_buf: String::new(),
+                sb: [(0.0, 0.0); 4],
+                menu_scroll: 0.0,
+                hover_at: 0.0,
+                info_peek: false,
+                peek_f: 0.0,
+                cut: Vec::new(),
                 confirm: None,
                 seek_rect: gfx::rect(0.0, 0.0, 0.0, 0.0),
                 vol_rect: gfx::rect(0.0, 0.0, 0.0, 0.0),
@@ -729,7 +770,44 @@ impl App {
     }
 
     pub fn info_open(&self) -> bool {
+        (self.s.info_panel || self.ui.peek_f > 0.0) && self.mode != Mode::Start
+    }
+
+    /// The info panel takes its own room (pinned); at the edge it slides over the picture instead.
+    pub fn info_pinned(&self) -> bool {
         self.s.info_panel && self.mode != Mode::Start
+    }
+
+    /// Left edge of the info panel as it shows now (sliding in at the edge).
+    pub fn info_left(&self) -> f32 {
+        let (w, _) = self.size();
+        let pw = self.info_w().min(w * 0.5);
+        if self.info_pinned() {
+            w - pw
+        } else {
+            let f = self.ui.peek_f;
+            w - pw * (1.0 - (1.0 - f) * (1.0 - f))
+        }
+    }
+
+    /// The mouse at the right edge shows the info panel, leaving it hides it again.
+    pub fn edge_peek(&mut self, x: f32, y: f32) {
+        let able = self.s.info_edge
+            && !self.s.info_panel
+            && self.mode != Mode::Start
+            && !self.ui.settings
+            && self.ui.menu.is_none()
+            && self.ui.confirm.is_none()
+            && self.grid.is_none()
+            && !matches!(self.ui.drag, Drag::Seek | Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. });
+        let (w, _) = self.size();
+        let pw = self.info_w().min(w * 0.5);
+        let want = able && if self.ui.info_peek { x >= w - pw - 24.0 } else { x >= w - 14.0 && y > crate::ui::TOP_H };
+        if want != self.ui.info_peek {
+            self.ui.info_peek = want;
+            self.arm_timer();
+            self.redraw();
+        }
     }
 
     /// The part of the window the picture or video uses (left of the info panel).
@@ -745,7 +823,7 @@ impl App {
     /// The whole area for pictures and videos (without the info panel).
     pub fn full_view_area(&self) -> Rect {
         let (w, h) = self.size();
-        let iw = if self.info_open() { self.info_w().min(w * 0.5) } else { 0.0 };
+        let iw = if self.info_pinned() { self.info_w().min(w * 0.5) } else { 0.0 };
         gfx::rect(0.0, 0.0, (w - iw).max(1.0), h)
     }
 
@@ -2121,6 +2199,13 @@ impl App {
             self.ui.fade = if want > self.ui.fade { (self.ui.fade + step).min(1.0) } else { (self.ui.fade - step).max(0.0) };
             more |= self.ui.fade != want;
         }
+        // the info panel sliding in at the edge
+        let peek_want = if self.ui.info_peek { 1.0 } else { 0.0 };
+        if self.ui.peek_f != peek_want {
+            let step = dt / 0.16;
+            self.ui.peek_f = if peek_want > self.ui.peek_f { (self.ui.peek_f + step).min(1.0) } else { (self.ui.peek_f - step).max(0.0) };
+            more |= self.ui.peek_f != peek_want;
+        }
         // on-screen message
         let osd_want = if self.ui.osd.as_ref().is_some_and(|o| now < o.2) { 1.0 } else { 0.0 };
         if self.ui.osd_fade != osd_want {
@@ -2209,6 +2294,32 @@ impl App {
                     '&' => self.save_rotation(),
                     '~' => self.toggle_info_all(),
                     '?' => self.update_click(),
+                    '1'..='7' if self.ui.settings => self.settings_tab(c as usize - '1' as usize),
+                    '/' if self.ui.settings => self.begin_edit(1),
+                    c if self.ui.settings && self.ui.edit != 0 && c.is_alphanumeric() => self.on_char(c),
+                    // the hint of a button: the first one found of these
+                    '=' => {
+                        let want = [Hit::Rotate, Hit::PlayPause, Hit::SizeTake, Hit::Settings];
+                        if let Some(&(r, h)) = want.iter().find_map(|w| self.ui.regions.iter().rev().find(|(_, h)| h == w)) {
+                            self.ui.mx = (r.left + r.right) / 2.0;
+                            self.ui.my = (r.top + r.bottom) / 2.0;
+                            self.ui.inside = true;
+                            self.ui.hover = h;
+                            self.ui.hover_at = 0.0;
+                            self.redraw();
+                        }
+                    }
+                    // a small window, the right-click menu in it, and one turn of the wheel there
+                    '{' => win::set_size_dip(self.hwnd, 760, 420),
+                    '}' => self.open_context_menu(300.0, 120.0),
+                    '|' => self.on_wheel(-120.0, 400.0, 200.0, false),
+                    // the info panel at the edge: the mouse at the right edge
+                    ']' => {
+                        let (w, h) = self.size();
+                        self.s.info_edge = true;
+                        self.ui.inside = true;
+                        self.edge_peek(w - 4.0, h / 2.0);
+                    }
                     // mouse over the seek bar at 40 % (waits until the video is there)
                     '%' => {
                         let r = self.ui.seek_rect;
@@ -3002,7 +3113,7 @@ impl App {
     }
 
     fn fit_allowed(&self) -> bool {
-        self.s.fit_window && !self.user_sized && !self.fullscreen && self.pip.is_none() && !unsafe { IsZoomed(self.hwnd).as_bool() }
+        self.s.start_size == 1 && !self.user_sized && !self.fullscreen && self.pip.is_none() && !unsafe { IsZoomed(self.hwnd).as_bool() }
     }
 
     // ============================================================ thumbnails
@@ -3567,7 +3678,12 @@ impl App {
             }
             Action::Fullscreen => win::toggle_fullscreen(self),
             Action::Settings => {
-                self.ui.settings = !self.ui.settings;
+                if self.ui.settings {
+                    self.close_settings();
+                } else {
+                    self.ui.settings = true;
+                    self.ui.info_peek = false;
+                }
                 self.ui.settings_scroll = 0.0;
                 if self.changelog.is_empty() {
                     self.changelog = crate::update::changelog();
@@ -3727,11 +3843,53 @@ impl App {
             return true;
         }
         if self.ui.settings {
-            match k {
-                VK_ESCAPE => {
-                    self.ui.settings = false;
-                    self.s.save();
+            if ctrl && k == VK_F {
+                self.begin_edit(1);
+                return true;
+            }
+            if ctrl && k == VK_TAB {
+                let n = crate::ui::TABS.len();
+                self.settings_tab(if shift { (self.ui.settings_tab + n - 1) % n } else { (self.ui.settings_tab + 1) % n });
+                return true;
+            }
+            if self.ui.edit != 0 {
+                let size = self.ui.edit >= 2;
+                match k {
+                    VK_BACK => {
+                        if size {
+                            self.ui.edit_buf.pop();
+                        } else {
+                            self.ui.search.pop();
+                            self.ui.settings_scroll = 0.0;
+                        }
+                    }
+                    VK_RETURN | VK_TAB => self.commit_edit(),
+                    VK_ESCAPE => {
+                        if !size && !self.ui.search.is_empty() {
+                            self.ui.search.clear();
+                        } else {
+                            self.ui.edit = 0;
+                            self.ui.edit_buf.clear();
+                        }
+                    }
+                    VK_UP | VK_DOWN if size => {
+                        let cur = if self.ui.edit == 2 { self.s.own_w } else { self.s.own_h };
+                        let v: u32 = self.ui.edit_buf.parse().unwrap_or(cur);
+                        let v = if k == VK_UP { v + 10 } else { v.saturating_sub(10) };
+                        self.ui.edit_buf = v.to_string();
+                    }
+                    // letters and digits come as characters (WM_CHAR)
+                    _ => {}
                 }
+                self.redraw();
+                return true;
+            }
+            match k {
+                VK_ESCAPE if !self.ui.search.is_empty() => {
+                    self.ui.search.clear();
+                    self.ui.settings_scroll = 0.0;
+                }
+                VK_ESCAPE => self.close_settings(),
                 VK_END => self.ui.settings_scroll = 1e6,
                 VK_HOME => self.ui.settings_scroll = 0.0,
                 VK_NEXT | VK_DOWN => self.ui.settings_scroll += if k == VK_NEXT { 400.0 } else { 60.0 },

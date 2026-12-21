@@ -112,9 +112,11 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     }
     win::register();
-    let (x, y, w, h) = win::initial_rect(s.win);
+    let own = (s.start_size == 2).then_some((s.own_w, s.own_h));
+    let (x, y, w, h) = win::initial_rect(s.win, own);
     let on_top = s.on_top && a.shot.is_none();
-    let maximized = s.maximized;
+    // an own size is meant as it is, not maximised
+    let maximized = s.maximized && own.is_none();
     let (hwnd, video) = win::create(x, y, w, h, on_top);
     util::trace("Fenster angelegt");
 
@@ -162,7 +164,7 @@ fn main() {
 
     if let Some(arg) = &open {
         if let Some((iw, ih)) = early.as_ref().and_then(|e| e.size()) {
-            if !maximized && app.s.fit_window {
+            if !maximized && app.s.start_size == 1 {
                 win::fit_window(hwnd, iw, ih);
                 app.first_media = false;
             }

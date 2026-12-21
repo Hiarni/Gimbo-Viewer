@@ -228,23 +228,61 @@ pub fn reset_window(a: &mut App) {
     let wa = monitor_info(hwnd).rcWork;
     let s = dpi_scale(hwnd);
     let (aw, ah) = (wa.right - wa.left, wa.bottom - wa.top);
-    let w = ((1280.0 * s) as i32).min(aw);
-    let h = ((760.0 * s) as i32).min(ah);
+    // the own start size, if one is set
+    let (dw, dh) = if a.s.start_size == 2 { (a.s.own_w as f32, a.s.own_h as f32) } else { (1280.0, 760.0) };
+    let w = ((dw * s) as i32).min(aw);
+    let h = ((dh * s) as i32).min(ah);
     unsafe {
         let _ = SetWindowPos(hwnd, None, wa.left + (aw - w) / 2, wa.top + (ah - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
-/// Initial placement in screen pixels: saved, else 1280 × 760 DIPs centred on the primary screen.
-pub fn initial_rect(saved: Option<(i32, i32, i32, i32)>) -> (i32, i32, i32, i32) {
+/// Test runs: the window to this size in DIPs (a small window shows how menus fit).
+pub fn set_size_dip(hwnd: HWND, w: u32, h: u32) {
+    let s = dpi_scale(hwnd);
     unsafe {
-        if let Some((x, y, w, h)) = saved {
+        let _ = SetWindowPos(hwnd, None, 0, 0, (w as f32 * s) as i32, (h as f32 * s) as i32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// Whether the mouse pointer is over the window (client or border).
+pub fn cursor_in_window(hwnd: HWND) -> bool {
+    let mut pt = POINT::default();
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+}
+
+/// The window's size in DIPs (for "use the current size").
+pub fn window_dip_size(hwnd: HWND) -> (u32, u32) {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    let s = dpi_scale(hwnd);
+    (((r.right - r.left) as f32 / s).round() as u32, ((r.bottom - r.top) as f32 / s).round() as u32)
+}
+
+/// Initial placement in screen pixels: an own size (DIPs) centred on the screen with the mouse,
+/// else the saved place, else 1280 × 760 DIPs centred on the primary screen.
+pub fn initial_rect(saved: Option<(i32, i32, i32, i32)>, own: Option<(u32, u32)>) -> (i32, i32, i32, i32) {
+    unsafe {
+        if let (Some((x, y, w, h)), None) = (saved, own) {
             let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
             if !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() {
                 return (x, y, w, h);
             }
         }
-        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let m = if own.is_some() {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY)
+        } else {
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+        };
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(m, &mut mi);
         let wa = mi.rcWork;
@@ -253,8 +291,9 @@ pub fn initial_rect(saved: Option<(i32, i32, i32, i32)>) -> (i32, i32, i32, i32)
         let _ = windows::Win32::UI::HiDpi::GetDpiForMonitor(m, windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
         let s = dpi as f32 / 96.0;
         let (aw, ah) = (wa.right - wa.left, wa.bottom - wa.top);
-        let w = ((1280.0 * s) as i32).min(aw);
-        let h = ((760.0 * s) as i32).min(ah);
+        let (dw, dh) = own.map(|(w, h)| (w as f32, h as f32)).unwrap_or((1280.0, 760.0));
+        let w = ((dw * s) as i32).min(aw);
+        let h = ((dh * s) as i32).min(ah);
         (wa.left + (aw - w) / 2, wa.top + (ah - h) / 2, w, h)
     }
 }
@@ -601,6 +640,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
             }
+            WM_CHAR => {
+                if let Some(a) = app() {
+                    if let Some(c) = char::from_u32(wp.0 as u32) {
+                        a.on_char(c);
+                    }
+                }
+                return LRESULT(0);
+            }
             WM_SYSKEYUP | WM_KEYUP if wp.0 as u16 == VK_MENU.0 => {
                 if let Some(a) = app() {
                     a.redraw();
@@ -614,6 +661,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         app::TIMER_CLICK => a.on_click_timer(),
                         app::TIMER_SLEEP => a.on_sleep_timer(),
                         app::TIMER_SLIDE => a.on_slide_timer(),
+                        app::TIMER_TIP => a.on_tip_timer(),
                         _ => {}
                     }
                 }

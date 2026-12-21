@@ -77,344 +77,214 @@ pub enum SKind {
     Toggle(fn(&Settings) -> bool, fn(&mut Settings, bool)),
     Choice(&'static [(&'static str, &'static str)], fn(&Settings) -> usize, fn(&mut Settings, usize)),
     Button(&'static str, &'static str),
+    /// own window size: width × height and "use the current size"
+    Size,
 }
 
+type L = (&'static str, &'static str);
+
 pub struct SRow {
-    pub group: (&'static str, &'static str),
-    pub label: (&'static str, &'static str),
-    pub desc: (&'static str, &'static str),
+    pub tab: usize,
+    pub group: L,
+    pub label: L,
+    pub desc: L,
+    /// key or shortcut, shown as a small cap beside the name
+    pub key: L,
+    /// indented under the row above, usable only while this says so
+    pub sub: Option<fn(&Settings) -> bool>,
     pub kind: SKind,
+}
+
+/// Tabs of the settings: name and Segoe Fluent glyph. Rows name theirs by index; the last two
+/// (update, about) are drawn apart.
+pub const TABS: [(L, char); 7] = [
+    (("Allgemein", "General"), '\u{E80F}'),
+    (("Bilder", "Pictures"), '\u{EB9F}'),
+    (("Werkzeuge", "Tools"), '\u{E8FD}'),
+    (("Video & Musik", "Video & music"), '\u{E8B2}'),
+    (("Dokumente & 3D", "Documents & 3D"), '\u{E8A5}'),
+    (("Update", "Update"), '\u{E895}'),
+    (("Über", "About"), '\u{E946}'),
+];
+pub const TAB_UPDATE: usize = 5;
+
+const NOKEY: L = ("", "");
+
+fn row(tab: usize, group: L, label: L, desc: L, key: L, kind: SKind) -> SRow {
+    SRow { tab, group, label, desc, key, sub: None, kind }
 }
 
 pub fn rows() -> Vec<SRow> {
     use SKind::*;
-    let g_gen = ("Allgemein", "General");
-    let g_pic = ("Bilder", "Pictures");
-    let g_av = ("Video und Musik", "Video and music");
-    let g_win = ("Fenster", "Window");
-    let g_doc = ("Dokumente", "Documents");
+    let ui = ("Oberfläche", "Interface");
+    let win = ("Fenster", "Window");
+    let show = ("Anzeige", "Display");
+    let browse = ("Blättern", "Browsing");
+    let grid = ("Übersicht", "Overview");
+    let slide = ("Diashow", "Slideshow");
+    let tools = ("Lupe und Vergleich", "Magnifier and compare");
+    let play = ("Wiedergabe", "Playback");
+    let pip = ("Bild in Bild", "Picture in picture");
+    let sleep = ("Schlaf-Timer", "Sleep timer");
+    let docs = ("Dokumente", "Documents");
+    let text = ("Text", "Text");
+    let model = ("3D-Modelle", "3D models");
     vec![
-        SRow {
-            group: g_gen,
-            label: ("Sprache", "Language"),
-            desc: ("Sprache der Oberfläche", "Language of the interface"),
-            kind: Choice(&[("System", "System"), ("Deutsch", "Deutsch"), ("English", "English")], |s| s.lang as usize, |s, v| s.lang = v as u8),
-        },
-        SRow {
-            group: g_gen,
-            label: ("Hintergrund", "Background"),
-            desc: ("Fläche hinter Bildern und Videos", "Surface behind pictures and videos"),
-            kind: Choice(&[("Dunkel", "Dark"), ("Schwarz", "Black"), ("Grau", "Grey")], |s| s.background as usize, |s, v| s.background = v as u8),
-        },
-        SRow {
-            group: g_gen,
-            label: ("Steuerung ausblenden nach", "Hide controls after"),
-            desc: ("Ohne Mausbewegung verschwinden Leisten und Mauszeiger", "Without mouse movement, bars and pointer disappear"),
-            kind: Choice(
+        // ---- general
+        row(0, ui, ("Sprache", "Language"), ("Sprache der Oberfläche", "Language of the interface"), NOKEY,
+            Choice(&[("System", "System"), ("Deutsch", "Deutsch"), ("English", "English")], |s| s.lang as usize, |s, v| s.lang = v as u8)),
+        row(0, ui, ("Hintergrund", "Background"), ("Fläche hinter Bildern und Videos", "Surface behind pictures and videos"), NOKEY,
+            Choice(&[("Dunkel", "Dark"), ("Schwarz", "Black"), ("Grau", "Grey")], |s| s.background as usize, |s, v| s.background = v as u8)),
+        row(0, ui, ("Steuerung ausblenden nach", "Hide controls after"), ("Ohne Mausbewegung verschwinden Leisten und Mauszeiger", "Without mouse movement, bars and pointer disappear"), NOKEY,
+            Choice(
                 &[("1 s", "1 s"), ("1,5 s", "1.5 s"), ("3 s", "3 s"), ("5 s", "5 s")],
                 |s| [1.0, 1.5, 3.0, 5.0].iter().position(|v| (*v - s.hide_after).abs() < 0.01).unwrap_or(1),
                 |s, v| s.hide_after = [1.0, 1.5, 3.0, 5.0][v],
-            ),
-        },
+            )),
+        row(0, ui, ("Dateien im selben Fenster öffnen", "Open files in the same window"), ("Ein Doppelklick im Explorer nutzt das offene Fenster, das ist schneller", "A double click in Explorer reuses the open window, which is faster"), NOKEY,
+            Toggle(|s| s.single_instance, |s, v| s.single_instance = v)),
+        row(0, win, ("Größe beim Start", "Size at start"), ("„An Medium“ wird höchstens 90 % des Bildschirms groß", "“Fit to media” takes at most 90 % of the screen"), NOKEY,
+            Choice(&[("Wie zuletzt", "As last time"), ("An Medium", "Fit to media"), ("Eigene Größe", "Own size")], |s| s.start_size as usize, |s, v| s.start_size = v as u8)),
         SRow {
-            group: g_gen,
-            label: ("Dateien im selben Fenster öffnen", "Open files in the same window"),
-            desc: ("Ein Doppelklick im Explorer nutzt das offene Fenster, das ist schneller", "A double click in Explorer reuses the open window, which is faster"),
-            kind: Toggle(|s| s.single_instance, |s, v| s.single_instance = v),
+            sub: Some(|s| s.start_size == 2),
+            ..row(0, win, ("Eigene Größe", "Own size"), ("Mittig auf dem Bildschirm mit der Maus; Breite × Höhe", "Centred on the screen with the mouse; width × height"), NOKEY, Size)
         },
-        SRow {
-            group: g_pic,
-            label: ("Filmstreifen", "Film strip"),
-            desc: ("Nachbarbilder unten im Fenster (T)", "Neighbouring pictures at the bottom (T)"),
-            kind: Toggle(|s| s.filmstrip, |s, v| s.filmstrip = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Übersicht: Kachelgröße", "Overview: tile size"),
-            desc: ("Alle Dateien des Ordners als Kacheln, Taste G; auch mit Strg + Mausrad", "All files of the folder as tiles, key G; also with Ctrl + wheel"),
-            kind: Choice(&[("S", "S"), ("M", "M"), ("L", "L"), ("XL", "XL")], |s| s.grid_size as usize, |s, v| s.grid_size = v as u8),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Übersicht nach Monat ordnen", "Overview by month"),
-            desc: ("Neueste zuerst, mit einer Überschrift je Monat; D sucht gleiche Dateien", "Newest first, with a heading per month; D finds equal files"),
-            kind: Toggle(|s| s.grid_group, |s, v| s.grid_group = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Info-Leiste", "Info panel"),
-            desc: ("Größe, Aufnahmedaten und Histogramm rechts (I)", "Size, capture data and histogram on the right (I)"),
-            kind: Toggle(|s| s.info_panel, |s, v| s.info_panel = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Info-Leiste: alle Details", "Info panel: all details"),
-            desc: (
-                "Alle Foto-, Medien- und Dateiangaben, Spuren, Tags und Kapitel (Umschalt+I); ein Klick auf einen Wert kopiert ihn",
-                "All photo, media and file data, tracks, tags and chapters (Shift+I); a click on a value copies it",
-            ),
-            kind: Toggle(|s| s.info_all, |s, v| s.info_all = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Kleine Bilder vergrößern", "Enlarge small pictures"),
-            desc: ("Sonst erscheinen sie in Originalgröße", "Otherwise they show at their original size"),
-            kind: Toggle(|s| s.upscale_small, |s, v| s.upscale_small = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Mausrad", "Mouse wheel"),
-            desc: ("Mit Strg jeweils das andere", "With Ctrl, the other one"),
-            kind: Choice(&[("Zoomen", "Zoom"), ("Blättern", "Browse")], |s| s.wheel_navigates as usize, |s, v| s.wheel_navigates = v == 1),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Reihenfolge", "Order"),
-            desc: ("Wie die Dateien eines Ordners aufeinander folgen", "How the files of a folder follow each other"),
-            kind: Choice(
+        row(0, win, ("Immer im Vordergrund", "Always on top"), ("Das Fenster bleibt über allen anderen", "The window stays above all others"), NOKEY,
+            Toggle(|s| s.on_top, |s, v| s.on_top = v)),
+        row(0, win, ("Fenstergröße zurücksetzen", "Reset window size"), ("Startgröße, mittig auf diesem Bildschirm", "Start size, centred on this screen"), NOKEY,
+            Button("Zurücksetzen", "Reset")),
+        // ---- pictures
+        row(1, show, ("Filmstreifen", "Film strip"), ("Nachbarbilder unten im Fenster", "Neighbouring pictures at the bottom"), ("T", "T"),
+            Toggle(|s| s.filmstrip, |s, v| s.filmstrip = v)),
+        row(1, show, ("Info-Leiste", "Info panel"), ("Rechts; „Am Rand“ zeigt sie, solange die Maus am rechten Rand ist", "On the right; “At the edge” shows it while the mouse is at the right edge"), ("I", "I"),
+            Choice(
+                &[("Aus", "Off"), ("An", "On"), ("Am Rand", "At the edge")],
+                |s| if s.info_panel { 1 } else if s.info_edge { 2 } else { 0 },
+                |s, v| {
+                    s.info_panel = v == 1;
+                    s.info_edge = v == 2;
+                },
+            )),
+        row(1, show, ("Info-Leiste: alle Details", "Info panel: all details"), ("Alle Foto-, Medien- und Dateiangaben, Spuren, Tags und Kapitel; ein Klick auf einen Wert kopiert ihn", "All photo, media and file data, tracks, tags and chapters; a click on a value copies it"), ("Umschalt+I", "Shift+I"),
+            Toggle(|s| s.info_all, |s, v| s.info_all = v)),
+        row(1, show, ("Kleine Bilder vergrößern", "Enlarge small pictures"), ("Sonst erscheinen sie in Originalgröße", "Otherwise they show at their original size"), NOKEY,
+            Toggle(|s| s.upscale_small, |s, v| s.upscale_small = v)),
+        row(1, show, ("Schachbrett hinter Transparenz", "Checkerboard behind transparency"), ("Zeigt durchsichtige Stellen von PNG, WebP und Co.", "Shows see-through parts of PNG, WebP and the like"), NOKEY,
+            Toggle(|s| s.checkerboard, |s, v| s.checkerboard = v)),
+        row(1, show, ("Farbmanagement", "Colour management"), ("Fotos mit eigenem Farbprofil (Display P3, Adobe RGB) richtig zeigen", "Show photos with their own profile (Display P3, Adobe RGB) correctly"), NOKEY,
+            Toggle(|s| s.color_manage, |s, v| s.color_manage = v)),
+        row(1, show, ("Weicher Zoom", "Smooth zoom"), ("Zoomen und Einpassen gleiten statt zu springen", "Zooming and fitting glide instead of jumping"), NOKEY,
+            Toggle(|s| s.smooth, |s, v| s.smooth = v)),
+        row(1, browse, ("Mausrad", "Mouse wheel"), ("Mit Strg jeweils das andere", "With Ctrl, the other one"), NOKEY,
+            Choice(&[("Zoomen", "Zoom"), ("Blättern", "Browse")], |s| s.wheel_navigates as usize, |s, v| s.wheel_navigates = v == 1)),
+        row(1, browse, ("Reihenfolge", "Order"), ("Wie die Dateien eines Ordners aufeinander folgen", "How the files of a folder follow each other"), NOKEY,
+            Choice(
                 &[("Name", "Name"), ("Datum", "Date"), ("Größe", "Size")],
                 |s| s.sort as usize,
                 |s, v| s.sort = [crate::media::Sort::Name, crate::media::Sort::Date, crate::media::Sort::Size][v],
-            ),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Am Ende von vorn beginnen", "Start over at the end"),
-            desc: ("Nach der letzten Datei kommt die erste", "After the last file comes the first"),
-            kind: Toggle(|s| s.wrap_around, |s, v| s.wrap_around = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Schachbrett hinter Transparenz", "Checkerboard behind transparency"),
-            desc: ("Zeigt durchsichtige Stellen von PNG, WebP und Co.", "Shows see-through parts of PNG, WebP and the like"),
-            kind: Toggle(|s| s.checkerboard, |s, v| s.checkerboard = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Farbmanagement", "Colour management"),
-            desc: ("Fotos mit eigenem Farbprofil (Display P3, Adobe RGB) richtig zeigen", "Show photos with their own profile (Display P3, Adobe RGB) correctly"),
-            kind: Toggle(|s| s.color_manage, |s, v| s.color_manage = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Weicher Zoom", "Smooth zoom"),
-            desc: ("Zoomen und Einpassen gleiten statt zu springen", "Zooming and fitting glide instead of jumping"),
-            kind: Toggle(|s| s.smooth, |s, v| s.smooth = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Diashow-Takt", "Slideshow pace"),
-            desc: ("Sekunden je Bild (F5 startet, Esc beendet)", "Seconds per picture (F5 starts, Esc ends)"),
-            kind: Choice(
+            )),
+        row(1, browse, ("Am Ende von vorn beginnen", "Start over at the end"), ("Nach der letzten Datei kommt die erste", "After the last file comes the first"), NOKEY,
+            Toggle(|s| s.wrap_around, |s, v| s.wrap_around = v)),
+        row(1, browse, ("Ordner beobachten", "Watch the folder"), ("Neue, geänderte und gelöschte Dateien erscheinen sofort", "New, changed and deleted files show up at once"), NOKEY,
+            Toggle(|s| s.watch_folder, |s, v| s.watch_folder = v)),
+        row(1, browse, ("Vor dem Löschen fragen", "Ask before deleting"), ("Löschen verschiebt in den Papierkorb", "Deleting moves to the recycle bin"), ("Entf", "Del"),
+            Toggle(|s| s.confirm_delete, |s, v| s.confirm_delete = v)),
+        // ---- tools
+        row(2, grid, ("Kachelgröße", "Tile size"), ("Alle Dateien des Ordners als Kacheln; auch mit Strg + Mausrad", "All files of the folder as tiles; also with Ctrl + wheel"), ("G", "G"),
+            Choice(&[("S", "S"), ("M", "M"), ("L", "L"), ("XL", "XL")], |s| s.grid_size as usize, |s, v| s.grid_size = v as u8)),
+        row(2, grid, ("Nach Monat ordnen", "Group by month"), ("Neueste zuerst, mit einer Überschrift je Monat; D sucht gleiche Dateien", "Newest first, with a heading per month; D finds equal files"), NOKEY,
+            Toggle(|s| s.grid_group, |s, v| s.grid_group = v)),
+        row(2, slide, ("Takt", "Pace"), ("Sekunden je Bild; Esc beendet", "Seconds per picture; Esc ends"), ("F5", "F5"),
+            Choice(
                 &[("2 s", "2 s"), ("3 s", "3 s"), ("5 s", "5 s"), ("10 s", "10 s")],
                 |s| [2.0, 3.0, 5.0, 10.0].iter().position(|v| (*v - s.slide_secs).abs() < 0.01).unwrap_or(1),
                 |s, v| s.slide_secs = [2.0, 3.0, 5.0, 10.0][v],
-            ),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Diashow im Vollbild", "Slideshow in full screen"),
-            desc: ("Danach kommt das Fenster zurück wie vorher", "Afterwards the window returns as it was"),
-            kind: Toggle(|s| s.slide_full, |s, v| s.slide_full = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Lupe mit Alt", "Magnifier with Alt"),
-            desc: ("Vergrößert unter der Maus und zeigt Farbe und Position des Pixels", "Magnifies under the mouse and shows the pixel's colour and position"),
-            kind: Toggle(|s| s.loupe, |s, v| s.loupe = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Karte für Aufnahmeorte", "Map for photo places"),
-            desc: ("Wo der Ort aus den Fotodaten geöffnet wird (Info-Leiste)", "Where the place from the photo data opens (info panel)"),
-            kind: Choice(&[("OpenStreetMap", "OpenStreetMap"), ("Google Maps", "Google Maps"), ("Bing", "Bing")], |s| s.map_service as usize, |s, v| s.map_service = v as u8),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Vergleichen: Zoom koppeln", "Compare: link the zoom"),
-            desc: ("Beim Vergleich (K) zoomt und verschiebt sich das zweite Bild mit", "When comparing (K), the second picture zooms and moves along"),
-            kind: Toggle(|s| s.compare_sync, |s, v| s.compare_sync = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Ordner beobachten", "Watch the folder"),
-            desc: ("Neue, geänderte und gelöschte Dateien erscheinen sofort", "New, changed and deleted files show up at once"),
-            kind: Toggle(|s| s.watch_folder, |s, v| s.watch_folder = v),
-        },
-        SRow {
-            group: g_pic,
-            label: ("Vor dem Löschen fragen", "Ask before deleting"),
-            desc: ("Entf verschiebt in den Papierkorb", "Del moves to the recycle bin"),
-            kind: Toggle(|s| s.confirm_delete, |s, v| s.confirm_delete = v),
-        },
-        SRow {
-            group: g_doc,
-            label: ("Beim Blättern auch Dokumente", "Browse documents too"),
-            desc: ("Texte, PDFs und Schriften des Ordners kommen in die Reihe der Bilder und Videos", "Texts, PDFs and fonts of the folder join the pictures and videos"),
-            kind: Toggle(|s| s.browse_docs, |s, v| s.browse_docs = v),
-        },
-        SRow {
-            group: g_doc,
-            label: ("PDF selbst darstellen", "Show PDF directly"),
-            desc: ("Mit der PDF-Engine von Windows, schnell und ohne weiteres Programm", "With Windows' PDF engine, fast and without another program"),
-            kind: Toggle(|s| s.pdf_own, |s, v| s.pdf_own = v),
-        },
-        SRow {
-            group: g_doc,
-            label: ("3D-Modelle anzeigen", "Show 3D models"),
-            desc: ("STL, OBJ, PLY und glTF: Ziehen dreht, Umschalt+Ziehen verschiebt, Mausrad zoomt, 0 setzt zurück", "STL, OBJ, PLY and glTF: drag turns, Shift+drag moves, the wheel zooms, 0 resets"),
-            kind: Toggle(|s| s.models, |s, v| s.models = v),
-        },
-        SRow {
-            group: g_doc,
-            label: ("3D-Modelle langsam drehen", "Turn 3D models slowly"),
-            desc: ("Das Modell dreht sich von selbst, Leertaste hält es an", "The model turns by itself, Space stops it"),
-            kind: Toggle(|s| s.model_spin, |s, v| s.model_spin = v),
-        },
-        SRow {
-            group: g_doc,
-            label: ("Live-Fotos abspielen", "Play live photos"),
-            desc: ("Fotos mit kurzem Video (iPhone, Pixel, Galaxy) bekommen einen Abspielknopf, Taste L", "Photos with a short video (iPhone, Pixel, Galaxy) get a play button, key L"),
-            kind: Toggle(|s| s.live_photos, |s, v| s.live_photos = v),
-        },
-        SRow {
-            group: g_doc,
-            label: ("Archive und Comics öffnen", "Open archives and comics"),
-            desc: ("ZIP, 7z, RAR, CBZ, CBR und EPUB wie einen Ordner durchblättern", "Browse ZIP, 7z, RAR, CBZ, CBR and EPUB like a folder"),
-            kind: Toggle(|s| s.archives, |s, v| s.archives = v),
-        },
-        SRow {
-            group: g_doc,
-            label: ("Windows-Vorschau nutzen", "Use Windows previews"),
-            desc: ("PDF, Office, XPS und weitere Dateien mit den Vorschauen von Windows", "PDF, Office, XPS and more through the previews Windows has"),
-            kind: Toggle(|s| s.preview_handlers, |s, v| s.preview_handlers = v),
-        },
-        SRow {
-            group: g_doc,
-            label: ("Text: Zeilen umbrechen", "Text: wrap lines"),
-            desc: ("Lange Zeilen laufen in die nächste (W)", "Long lines continue on the next (W)"),
-            kind: Toggle(|s| s.text_wrap, |s, v| s.text_wrap = v),
-        },
-        SRow {
-            group: g_doc,
-            label: ("Text: Schriftgröße", "Text: size"),
-            desc: ("Auch mit Strg + Mausrad oder Plus und Minus", "Also with Ctrl + wheel or plus and minus"),
-            kind: Choice(&[("12", "12"), ("14", "14"), ("16", "16"), ("18", "18")], |s| s.text_size as usize, |s, v| s.text_size = v as u8),
-        },
-        SRow {
-            group: g_av,
-            label: ("Hardware-Dekodierung", "Hardware decoding"),
-            desc: ("Die Grafikkarte entlastet den Prozessor (empfohlen)", "The graphics card relieves the processor (recommended)"),
-            kind: Toggle(|s| s.hwdec, |s, v| s.hwdec = v),
-        },
-        SRow {
-            group: g_av,
-            label: ("Dort weitermachen, wo ich war", "Resume where I left off"),
-            desc: ("Videos ab einer Minute merken sich die Stelle", "Videos of a minute or more remember the spot"),
-            kind: Toggle(|s| s.resume, |s, v| s.resume = v),
-        },
-        SRow {
-            group: g_av,
-            label: ("Nächsten Titel abspielen", "Play the next song"),
-            desc: ("Musik läuft im Ordner weiter", "Music continues through the folder"),
-            kind: Toggle(|s| s.next_audio, |s, v| s.next_audio = v),
-        },
-        SRow {
-            group: g_av,
-            label: ("Nächstes Video abspielen", "Play the next video"),
-            desc: ("Nach dem Ende startet das folgende Video im Ordner", "After the end, the following video of the folder starts"),
-            kind: Toggle(|s| s.next_video, |s, v| s.next_video = v),
-        },
-        SRow {
-            group: g_av,
-            label: ("Vorschaubild über der Suchleiste", "Picture above the seek bar"),
-            desc: ("Zeigt beim Überfahren das Bild an dieser Stelle", "Shows the picture at that spot when hovering"),
-            kind: Toggle(|s| s.seek_preview, |s, v| s.seek_preview = v),
-        },
-        SRow {
-            group: g_av,
-            label: ("Ton- und Untertitelspur merken", "Remember audio and subtitle track"),
-            desc: ("Jedes Video startet mit der zuletzt gewählten Spur (A, S)", "Each video starts with the track chosen last (A, S)"),
-            kind: Toggle(|s| s.remember_tracks, |s, v| s.remember_tracks = v),
-        },
-        SRow {
-            group: g_av,
-            label: ("Taskleiste", "Taskbar"),
-            desc: ("Fortschritt am Symbol, Zurück, Pause und Weiter in der Vorschau", "Progress on the button, back, pause and next in its preview"),
-            kind: Toggle(|s| s.taskbar, |s, v| s.taskbar = v),
-        },
-        SRow {
-            group: g_av,
-            label: ("Videobilder speichern in", "Save video frames to"),
-            desc: ("Strg+S speichert das aktuelle Bild als PNG", "Ctrl+S saves the current frame as PNG"),
-            kind: Choice(&[("Bilder", "Pictures"), ("Desktop", "Desktop"), ("Beim Video", "Next to video")], |s| s.frame_dir as usize, |s, v| s.frame_dir = v as u8),
-        },
-        SRow {
-            group: g_av,
-            label: ("Bild in Bild: Ecke", "Picture in picture: corner"),
-            desc: ("Wohin das kleine Fenster geht (Strg+P)", "Where the small window goes (Ctrl+P)"),
-            kind: Choice(
+            )),
+        row(2, slide, ("Im Vollbild", "In full screen"), ("Danach kommt das Fenster zurück wie vorher", "Afterwards the window returns as it was"), NOKEY,
+            Toggle(|s| s.slide_full, |s, v| s.slide_full = v)),
+        row(2, tools, ("Lupe", "Magnifier"), ("Vergrößert unter der Maus und zeigt Farbe und Position des Pixels", "Magnifies under the mouse and shows the pixel's colour and position"), ("Alt", "Alt"),
+            Toggle(|s| s.loupe, |s, v| s.loupe = v)),
+        row(2, tools, ("Vergleichen: Zoom koppeln", "Compare: link the zoom"), ("Das zweite Bild zoomt und verschiebt sich mit", "The second picture zooms and moves along"), ("K", "K"),
+            Toggle(|s| s.compare_sync, |s, v| s.compare_sync = v)),
+        row(2, tools, ("Karte für Aufnahmeorte", "Map for photo places"), ("Wo der Ort aus den Fotodaten geöffnet wird (Info-Leiste)", "Where the place from the photo data opens (info panel)"), NOKEY,
+            Choice(&[("OpenStreetMap", "OpenStreetMap"), ("Google Maps", "Google Maps"), ("Bing", "Bing")], |s| s.map_service as usize, |s, v| s.map_service = v as u8)),
+        // ---- video and music
+        row(3, play, ("Hardware-Dekodierung", "Hardware decoding"), ("Die Grafikkarte entlastet den Prozessor (empfohlen)", "The graphics card relieves the processor (recommended)"), NOKEY,
+            Toggle(|s| s.hwdec, |s, v| s.hwdec = v)),
+        row(3, play, ("Dort weitermachen, wo ich war", "Resume where I left off"), ("Videos ab einer Minute merken sich die Stelle", "Videos of a minute or more remember the spot"), NOKEY,
+            Toggle(|s| s.resume, |s, v| s.resume = v)),
+        row(3, play, ("Nächsten Titel abspielen", "Play the next song"), ("Musik läuft im Ordner weiter", "Music continues through the folder"), NOKEY,
+            Toggle(|s| s.next_audio, |s, v| s.next_audio = v)),
+        row(3, play, ("Nächstes Video abspielen", "Play the next video"), ("Nach dem Ende startet das folgende Video im Ordner", "After the end, the following video of the folder starts"), NOKEY,
+            Toggle(|s| s.next_video, |s, v| s.next_video = v)),
+        row(3, play, ("Lautstärke angleichen", "Even out loudness"), ("Leise Stellen lauter, laute leiser, etwa für Filme am Abend", "Quiet passages louder, loud ones softer, e.g. for films at night"), NOKEY,
+            Toggle(|s| s.normalize, |s, v| s.normalize = v)),
+        row(3, play, ("Beim Halten schneller spulen", "Seek faster while held"), ("Gehalten: erst 5, dann 15, dann 60 Sekunden je Schritt", "Held: 5, then 15, then 60 seconds a step"), ("← →", "← →"),
+            Toggle(|s| s.seek_accel, |s, v| s.seek_accel = v)),
+        row(3, show, ("Vorschaubild über der Suchleiste", "Picture above the seek bar"), ("Zeigt beim Überfahren das Bild an dieser Stelle", "Shows the picture at that spot when hovering"), NOKEY,
+            Toggle(|s| s.seek_preview, |s, v| s.seek_preview = v)),
+        row(3, show, ("Ton- und Untertitelspur merken", "Remember audio and subtitle track"), ("Jedes Video startet mit der zuletzt gewählten Spur", "Each video starts with the track chosen last"), ("A S", "A S"),
+            Toggle(|s| s.remember_tracks, |s, v| s.remember_tracks = v)),
+        row(3, show, ("Taskleiste", "Taskbar"), ("Fortschritt am Symbol, Zurück, Pause und Weiter in der Vorschau", "Progress on the button, back, pause and next in its preview"), NOKEY,
+            Toggle(|s| s.taskbar, |s, v| s.taskbar = v)),
+        row(3, show, ("Videobilder speichern in", "Save video frames to"), ("Speichert das aktuelle Bild als PNG", "Saves the current frame as PNG"), ("Strg+S", "Ctrl+S"),
+            Choice(&[("Bilder", "Pictures"), ("Desktop", "Desktop"), ("Beim Video", "Next to video")], |s| s.frame_dir as usize, |s, v| s.frame_dir = v as u8)),
+        row(3, pip, ("Ecke", "Corner"), ("Wohin das kleine Fenster geht", "Where the small window goes"), ("Strg+P", "Ctrl+P"),
+            Choice(
                 &[("Unten rechts", "Bottom right"), ("Unten links", "Bottom left"), ("Oben rechts", "Top right"), ("Oben links", "Top left")],
                 |s| s.pip_corner as usize,
                 |s, v| s.pip_corner = v as u8,
-            ),
-        },
+            )),
+        row(3, pip, ("Größe", "Size"), ("Breite des kleinen Fensters", "Width of the small window"), NOKEY,
+            Choice(&[("Klein", "Small"), ("Mittel", "Medium"), ("Groß", "Large")], |s| s.pip_size as usize, |s, v| s.pip_size = v as u8)),
+        row(3, sleep, ("Zeiten", "Times"), ("Durch diese Zeiten schaltet die Taste der Reihe nach", "The key steps through these times"), ("Z", "Z"),
+            Choice(&[("15–90 min", "15–90 min"), ("10–45 min", "10–45 min"), ("30–120 min", "30–120 min")], |s| s.sleep_steps as usize, |s, v| s.sleep_steps = v as u8)),
+        row(3, sleep, ("Danach", "Then"), ("Anhalten oder Gimbo Viewer ganz schließen", "Pause or close Gimbo Viewer entirely"), NOKEY,
+            Choice(&[("Anhalten", "Pause"), ("Schließen", "Close")], |s| s.sleep_quit as usize, |s, v| s.sleep_quit = v == 1)),
+        // ---- documents and 3D
+        row(4, docs, ("Beim Blättern auch Dokumente", "Browse documents too"), ("Texte, PDFs und Schriften des Ordners kommen in die Reihe der Bilder und Videos", "Texts, PDFs and fonts of the folder join the pictures and videos"), NOKEY,
+            Toggle(|s| s.browse_docs, |s, v| s.browse_docs = v)),
+        row(4, docs, ("PDF selbst darstellen", "Show PDF directly"), ("Mit der PDF-Engine von Windows, schnell und ohne weiteres Programm", "With Windows' PDF engine, fast and without another program"), NOKEY,
+            Toggle(|s| s.pdf_own, |s, v| s.pdf_own = v)),
+        row(4, docs, ("Windows-Vorschau nutzen", "Use Windows previews"), ("PDF, Office, XPS und weitere Dateien mit den Vorschauen von Windows", "PDF, Office, XPS and more through the previews Windows has"), NOKEY,
+            Toggle(|s| s.preview_handlers, |s, v| s.preview_handlers = v)),
+        row(4, docs, ("Archive und Comics öffnen", "Open archives and comics"), ("ZIP, 7z, RAR, CBZ, CBR und EPUB wie einen Ordner durchblättern", "Browse ZIP, 7z, RAR, CBZ, CBR and EPUB like a folder"), NOKEY,
+            Toggle(|s| s.archives, |s, v| s.archives = v)),
+        row(4, docs, ("Live-Fotos abspielen", "Play live photos"), ("Fotos mit kurzem Video (iPhone, Pixel, Galaxy) bekommen einen Abspielknopf", "Photos with a short video (iPhone, Pixel, Galaxy) get a play button"), ("L", "L"),
+            Toggle(|s| s.live_photos, |s, v| s.live_photos = v)),
+        row(4, text, ("Zeilen umbrechen", "Wrap lines"), ("Lange Zeilen laufen in die nächste", "Long lines continue on the next"), ("W", "W"),
+            Toggle(|s| s.text_wrap, |s, v| s.text_wrap = v)),
+        row(4, text, ("Schriftgröße", "Font size"), ("Auch mit Strg + Mausrad oder Plus und Minus", "Also with Ctrl + wheel or plus and minus"), NOKEY,
+            Choice(&[("12", "12"), ("14", "14"), ("16", "16"), ("18", "18")], |s| s.text_size as usize, |s, v| s.text_size = v as u8)),
+        row(4, model, ("3D-Modelle anzeigen", "Show 3D models"), ("STL, OBJ, PLY und glTF: Ziehen dreht, Umschalt+Ziehen verschiebt, Mausrad zoomt, 0 setzt zurück", "STL, OBJ, PLY and glTF: drag turns, Shift+drag moves, the wheel zooms, 0 resets"), NOKEY,
+            Toggle(|s| s.models, |s, v| s.models = v)),
         SRow {
-            group: g_av,
-            label: ("Bild in Bild: Größe", "Picture in picture: size"),
-            desc: ("Breite des kleinen Fensters", "Width of the small window"),
-            kind: Choice(&[("Klein", "Small"), ("Mittel", "Medium"), ("Groß", "Large")], |s| s.pip_size as usize, |s, v| s.pip_size = v as u8),
-        },
-        SRow {
-            group: g_av,
-            label: ("Schlaf-Timer", "Sleep timer"),
-            desc: ("Zeiten, durch die Z der Reihe nach schaltet", "Times that Z steps through"),
-            kind: Choice(&[("15–90 min", "15–90 min"), ("10–45 min", "10–45 min"), ("30–120 min", "30–120 min")], |s| s.sleep_steps as usize, |s, v| s.sleep_steps = v as u8),
-        },
-        SRow {
-            group: g_av,
-            label: ("Nach dem Schlaf-Timer", "When the sleep timer ends"),
-            desc: ("Anhalten oder Gimbo Viewer ganz schließen", "Pause or close Gimbo Viewer entirely"),
-            kind: Choice(&[("Anhalten", "Pause"), ("Schließen", "Close")], |s| s.sleep_quit as usize, |s, v| s.sleep_quit = v == 1),
-        },
-        SRow {
-            group: g_av,
-            label: ("Lautstärke angleichen", "Even out loudness"),
-            desc: ("Leise Stellen lauter, laute leiser, etwa für Filme am Abend", "Quiet passages louder, loud ones softer, e.g. for films at night"),
-            kind: Toggle(|s| s.normalize, |s, v| s.normalize = v),
-        },
-        SRow {
-            group: g_av,
-            label: ("Beim Halten schneller spulen", "Seek faster while held"),
-            desc: ("← / → gehalten: erst 5, dann 15, dann 60 Sekunden je Schritt", "← / → held: 5, then 15, then 60 seconds a step"),
-            kind: Toggle(|s| s.seek_accel, |s, v| s.seek_accel = v),
-        },
-        SRow {
-            group: g_win,
-            label: ("Fenster an das Medium anpassen", "Fit the window to the media"),
-            desc: ("Beim Start so groß wie Bild oder Video, höchstens 90 % des Bildschirms", "At start as large as the picture or video, at most 90 % of the screen"),
-            kind: Toggle(|s| s.fit_window, |s, v| s.fit_window = v),
-        },
-        SRow {
-            group: g_win,
-            label: ("Immer im Vordergrund", "Always on top"),
-            desc: ("Das Fenster bleibt über allen anderen", "The window stays above all others"),
-            kind: Toggle(|s| s.on_top, |s, v| s.on_top = v),
-        },
-        SRow {
-            group: g_win,
-            label: ("Fenstergröße", "Window size"),
-            desc: ("Ursprüngliche Größe, mittig auf diesem Bildschirm", "Original size, centred on this screen"),
-            kind: Button("Zurücksetzen", "Reset"),
+            sub: Some(|s| s.models),
+            ..row(4, model, ("Langsam drehen", "Turn slowly"), ("Das Modell dreht sich von selbst, Leertaste hält es an", "The model turns by itself, Space stops it"), NOKEY,
+                Toggle(|s| s.model_spin, |s, v| s.model_spin = v))
         },
     ]
+}
+
+/// Rows of a tab, or the rows that match a search (name, text, key and group, any case).
+pub fn visible_rows(rows: &[SRow], tab: usize, query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return (0..rows.len()).filter(|&i| rows[i].tab == tab).collect();
+    }
+    let words: Vec<&str> = q.split_whitespace().collect();
+    (0..rows.len())
+        .filter(|&i| {
+            let r = &rows[i];
+            let hay = [r.label, r.desc, r.group, r.key, TABS[r.tab].0].iter().flat_map(|(de, en)| [*de, *en]).collect::<Vec<_>>().join(" ").to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect()
 }
 
 fn pick(p: (&'static str, &'static str)) -> &'static str {
     tx(p.0, p.1)
 }
-
-// ---------------------------------------------------------------- drawing helpers
 
 fn icon_button(g: &Gfx, reg: &mut Reg, r: Rect, glyph: char, hit: Hit, hover: Hit, on: bool, enabled: bool) {
     if enabled {
@@ -502,6 +372,7 @@ impl App {
         let more = self.tick(now);
         let Some(mut g) = self.gfx.take() else { return };
         self.thumb_used.get_mut().clear();
+        self.ui.cut.clear();
         self.sync_preview();
         let video = (self.mode == Mode::Player && self.video_shown) || (self.mode == Mode::Doc && self.preview_shown);
         let busy = self.mode == Mode::Player && (!self.play.loaded || self.play.buffering);
@@ -541,8 +412,12 @@ impl App {
             g.alpha = 1.0;
             if self.info_open() {
                 self.draw_info(&mut g, &mut reg, w, h);
-                // window buttons stay reachable above the panel
-                if self.ui.fade == 0.0 {
+                // the bar's buttons (window buttons too) stay above the panel, fading with the rest
+                if self.ui.fade > 0.0 {
+                    g.alpha = self.ui.fade;
+                    g.push_clip(rect(self.info_left(), 0.0, w, TOP_H));
+                    self.draw_top(&mut g, &mut reg, w);
+                    g.pop_clip();
                     g.alpha = 1.0;
                 }
             }
@@ -554,10 +429,13 @@ impl App {
             }
             if self.ui.settings {
                 self.draw_settings(&mut g, &mut reg, w, h);
+                // minimise, maximise and close stay usable above the dimmed window
+                self.draw_top(&mut g, &mut reg, w);
             }
             if self.ui.confirm.is_some() {
                 self.draw_confirm(&mut g, &mut reg, w, h);
             }
+            self.draw_tip(&mut g, w, h, now);
             g.end();
             if !self.first_paint_logged {
                 self.first_paint_logged = true;
@@ -613,6 +491,72 @@ impl App {
     /// Caption drag stays possible while the controls are hidden.
     fn caption_only(&self, reg: &mut Reg, w: f32) {
         reg.push((rect(0.0, 0.0, w, TOP_H), Hit::Caption));
+    }
+
+    // ============================================================ scroll bars
+
+    /// Slim scroll bar as in Gimbo Stats: only when the page is taller than its view, 3 px, under
+    /// the mouse 6 px with its track; the thumb drags, a click on the track pages. `right` is the
+    /// right edge of the view, `top` and `view` its top and height.
+    #[allow(clippy::too_many_arguments)]
+    fn scrollbar(&mut self, g: &mut Gfx, reg: &mut Reg, which: u8, right: f32, top: f32, view: f32, content: f32, scroll: f32) {
+        let max = content - view;
+        let i = which as usize;
+        if max < 1.0 || view < 60.0 {
+            self.ui.sb[i] = (0.0, 0.0);
+            return;
+        }
+        let (t0, len) = (top + 4.0, view - 8.0);
+        let th = (len * view / content).max(28.0).min(len);
+        let ty = t0 + (len - th) * (scroll.clamp(0.0, max) / max);
+        self.ui.sb[i] = (len - th, max);
+        let hot = matches!(self.ui.hover, Hit::ScrollThumb(k) | Hit::ScrollTrack(k) if k == which) || matches!(self.ui.drag, Drag::Thumb { which: k, .. } if k == which);
+        let bw = if hot { 6.0 } else { 3.0 };
+        let x = right - 4.0 - bw;
+        if hot {
+            g.fill_round(rect(x - 1.0, t0, bw + 2.0, len), (bw + 2.0) / 2.0, hexa(0xFFFFFF, 0.06));
+        }
+        g.fill_round(rect(x, ty, bw, th), bw / 2.0, hexa(0xFFFFFF, if hot { 0.5 } else { 0.28 }));
+        reg.push((rect(right - 14.0, t0, 14.0, len), Hit::ScrollTrack(which)));
+        reg.push((rect(right - 14.0, ty, 14.0, th), Hit::ScrollThumb(which)));
+    }
+
+    fn scroll_of(&self, which: u8) -> f32 {
+        match which {
+            0 => self.ui.settings_scroll.min(self.ui.settings_max_scroll),
+            1 => self.ui.info_scroll,
+            3 => self.ui.menu_scroll,
+            _ => self.grid.as_ref().map(|g| g.scroll).unwrap_or(0.0),
+        }
+    }
+
+    fn set_scroll(&mut self, which: u8, v: f32) {
+        let max = self.ui.sb[which as usize].1;
+        let v = v.clamp(0.0, max);
+        match which {
+            0 => self.ui.settings_scroll = v,
+            1 => self.ui.info_scroll = v,
+            3 => self.ui.menu_scroll = v,
+            _ => {
+                if let Some(g) = &mut self.grid {
+                    g.scroll = v;
+                }
+            }
+        }
+        self.redraw();
+    }
+
+    /// A click on the track beside the thumb: one page towards the click.
+    fn scroll_page(&mut self, which: u8, y: f32) {
+        let thumb = self.ui.regions.iter().rev().find(|(_, h)| *h == Hit::ScrollThumb(which)).map(|(r, _)| *r);
+        let track = self.ui.regions.iter().rev().find(|(_, h)| *h == Hit::ScrollTrack(which)).map(|(r, _)| *r);
+        let (Some(t), Some(tr)) = (thumb, track) else { return };
+        let max = self.ui.sb[which as usize].1;
+        // one page is about the view: the track's length plus its margins
+        let page = (gfx::rh(&tr) + 8.0) * 0.9;
+        let at = self.scroll_of(which);
+        let v = if y < t.top { at - page } else { at + page };
+        self.set_scroll(which, v.clamp(0.0, max));
     }
 
     // ============================================================ content
@@ -1048,7 +992,7 @@ impl App {
 
     /// The overview: tiles grouped by month (or the groups of equal files).
     fn draw_grid(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32, now: f64) -> bool {
-        let right = if self.info_open() { self.full_view_area().right } else { w };
+        let right = if self.info_pinned() { self.full_view_area().right } else { w };
         let (left, top, bottom) = (16.0, TOP_H + 4.0, h);
         let width = right - 16.0 - left;
         let tile0 = [104.0f32, 148.0, 204.0, 290.0][self.s.grid_size.min(3) as usize];
@@ -1196,12 +1140,8 @@ impl App {
             let cy = (top + bottom) / 2.0;
             g.text(tx("Keine doppelten Dateien in dieser Liste", "No equal files in this list"), Font::Ui, rect(left, cy - 11.0, width, 22.0), T2, Align::Center);
         }
-        if gr_max(&self.grid) > 0.0 {
-            let max = gr_max(&self.grid);
-            let bh = (view_h * view_h / (max + view_h)).max(30.0);
-            let by = top + (view_h - bh) * (scroll / max);
-            g.fill_round(rect(right - 7.0, by, 4.0, bh), 2.0, hexa(0xFFFFFF, 0.2));
-        }
+        let max = gr_max(&self.grid);
+        self.scrollbar(g, reg, 2, right, top, view_h, view_h + max, scroll);
         // the bar
         let dup_on = self.grid.as_ref().is_some_and(|gr| gr.dupes.is_some() || gr.scanning);
         let items: Vec<(char, Hit, bool)> = vec![
@@ -1853,7 +1793,11 @@ impl App {
 
     fn draw_info(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32) {
         let pw = self.info_w().min(w * 0.5);
-        let r = rect(w - pw, 0.0, pw, h);
+        let r = rect(self.info_left(), 0.0, pw, h);
+        if !self.info_pinned() {
+            // slid in at the edge: lies over the picture
+            g.shadow(r, 0.0, 1.2);
+        }
         g.fill(r, hex(0x101217));
         g.fill(rect(r.left, 0.0, 1.0, h), STROKE);
         reg.push((rect(r.left, TOP_H, pw, h - TOP_H), Hit::Swallow));
@@ -2116,14 +2060,8 @@ impl App {
         if self.ui.info_scroll > self.ui.info_max_scroll {
             self.ui.info_scroll = self.ui.info_max_scroll;
         }
-        // a thin bar shows where in the panel one is
-        if self.ui.info_max_scroll > 0.0 {
-            let view = h - TOP_H;
-            let total = view + self.ui.info_max_scroll;
-            let bh = (view * view / total).max(24.0);
-            let by = TOP_H + (view - bh) * (self.ui.info_scroll / self.ui.info_max_scroll);
-            g.fill_round(rect(r.right - 5.0, by, 3.0, bh), 1.5, hexa(0xFFFFFF, 0.18));
-        }
+        let view = h - TOP_H;
+        self.scrollbar(g, reg, 1, r.right, TOP_H, view, view + self.ui.info_max_scroll, self.ui.info_scroll);
     }
 
     /// One "name: value" row; long values wrap. A click copies the value.
@@ -2419,6 +2357,177 @@ impl App {
 
     // ============================================================ messages and overlays
 
+    /// What a button does and its key, for the hint that shows after the pointer rests on it.
+    /// (title, longer text, key)
+    fn tip_for(&self, h: Hit) -> Option<(String, String, String)> {
+        let t = |de: &'static str, en: &'static str, kde: &'static str, ken: &'static str| Some((tx(de, en).to_string(), String::new(), tx(kde, ken).to_string()));
+        let player = self.mode == Mode::Player && !self.play.still;
+        let file = |i: usize| {
+            self.list.get(i).map(|e| {
+                let name = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut facts = Vec::new();
+                if e.size > 0 {
+                    facts.push(util::fmt_bytes(e.size));
+                }
+                if e.mtime > 0 {
+                    facts.push(crate::decode::fmt_filetime(e.mtime));
+                }
+                (name, facts.join(" · "), String::new())
+            })
+        };
+        match h {
+            Hit::Min => t("Minimieren", "Minimise", "", ""),
+            Hit::Max => {
+                if unsafe { IsZoomed(self.hwnd).as_bool() } {
+                    t("Wiederherstellen", "Restore", "", "")
+                } else {
+                    t("Maximieren", "Maximise", "", "")
+                }
+            }
+            Hit::Close => t("Schließen", "Close", "Esc", "Esc"),
+            Hit::Fullscreen => {
+                if self.fullscreen {
+                    t("Vollbild beenden", "Leave full screen", "F11", "F11")
+                } else {
+                    t("Vollbild", "Full screen", "F11", "F11")
+                }
+            }
+            Hit::Settings => t("Einstellungen", "Settings", "Strg+,", "Ctrl+,"),
+            Hit::Info => t("Info-Leiste", "Info panel", "I", "I"),
+            Hit::Open => t("Datei öffnen", "Open a file", "Strg+O", "Ctrl+O"),
+            Hit::Paste => t("Link oder Datei einfügen", "Paste a link or file", "Strg+V", "Ctrl+V"),
+            Hit::OpenExternal => t("Mit Standard-App öffnen", "Open with the default app", "", ""),
+            Hit::Prev if player => t("Vorherige Datei", "Previous file", "Bild ↑", "PgUp"),
+            Hit::Next if player => t("Nächste Datei", "Next file", "Bild ↓", "PgDn"),
+            Hit::Prev => t("Vorherige Datei", "Previous file", "←", "←"),
+            Hit::Next => t("Nächste Datei", "Next file", "→", "→"),
+            Hit::PlayPause => {
+                if self.play.paused || self.play.eof {
+                    t("Abspielen", "Play", "Leertaste", "Space")
+                } else {
+                    t("Pause", "Pause", "Leertaste", "Space")
+                }
+            }
+            Hit::Mute => {
+                if self.s.muted {
+                    t("Ton an", "Sound on", "M", "M")
+                } else {
+                    t("Ton aus", "Mute", "M", "M")
+                }
+            }
+            Hit::Volume => t("Lautstärke", "Volume", "↑ ↓", "↑ ↓"),
+            Hit::Subs => t("Untertitel", "Subtitles", "S", "S"),
+            Hit::AudioTrack => t("Tonspur", "Audio track", "A", "A"),
+            Hit::Speed => t("Geschwindigkeit", "Speed", "", ""),
+            Hit::Loop => t("Wiederholen", "Repeat", "L", "L"),
+            Hit::ZoomIn => t("Vergrößern", "Zoom in", "+", "+"),
+            Hit::ZoomOut => t("Verkleinern", "Zoom out", "−", "−"),
+            Hit::ZoomLabel | Hit::Actual => t("Originalgröße (1:1)", "Actual size (1:1)", "1", "1"),
+            Hit::Fit => t("Einpassen", "Fit", "0", "0"),
+            Hit::Rotate => Some((tx("Drehen", "Rotate").into(), tx("Strg+S speichert die Drehung in der Datei", "Ctrl+S saves the rotation in the file").into(), "R".into())),
+            Hit::Flip => t("Spiegeln", "Mirror", "H", "H"),
+            Hit::Delete => t("In den Papierkorb", "Move to the recycle bin", "Entf", "Del"),
+            Hit::Live => {
+                if self.live_playing() {
+                    t("Live-Foto anhalten", "Stop the live photo", "L", "L")
+                } else {
+                    t("Live-Foto abspielen", "Play the live photo", "L", "L")
+                }
+            }
+            Hit::StripToggle => t("Filmstreifen", "Film strip", "T", "T"),
+            Hit::Strip(i) | Hit::Grid(i) => file(i),
+            Hit::Recent(i) => self.recent.get(i).map(|r| (r.path.clone(), String::new(), String::new())),
+            Hit::GridClose if self.grid.is_some() => t("Übersicht schließen", "Close the overview", "G", "G"),
+            Hit::GridClose => t("Übersicht aller Dateien", "Overview of all files", "G", "G"),
+            Hit::GridSmaller => t("Kleinere Kacheln", "Smaller tiles", "Strg+Mausrad", "Ctrl+wheel"),
+            Hit::GridLarger => t("Größere Kacheln", "Larger tiles", "Strg+Mausrad", "Ctrl+wheel"),
+            Hit::GridGroup => t("Nach Monat ordnen", "Group by month", "", ""),
+            Hit::GridDupes => t("Gleiche Dateien suchen", "Find equal files", "D", "D"),
+            Hit::GridOpen => t("Gewählte Datei öffnen", "Open the chosen file", "Enter", "Enter"),
+            Hit::MapLink => t("Ort auf der Karte öffnen", "Open the place on a map", "", ""),
+            Hit::InfoAll => t("Alle Details", "All details", "Umschalt+I", "Shift+I"),
+            Hit::Checksum => t("Prüfsummen berechnen", "Compute checksums", "", ""),
+            Hit::InfoRow(i) => {
+                let v = self.ui.info_vals.get(i).cloned().unwrap_or_default();
+                let body = if v.chars().count() > 90 { v } else { String::new() };
+                Some((tx("Klick kopiert den Wert", "A click copies the value").into(), body, String::new()))
+            }
+            Hit::ModelSmaller => t("Verkleinern", "Zoom out", "−", "−"),
+            Hit::ModelLarger => t("Vergrößern", "Zoom in", "+", "+"),
+            Hit::ModelReset => t("Ansicht zurücksetzen", "Reset the view", "0", "0"),
+            Hit::ModelSpin => t("Langsam drehen", "Turn slowly", "Leertaste", "Space"),
+            Hit::PdfSmaller => t("Verkleinern", "Zoom out", "−", "−"),
+            Hit::PdfLarger => t("Vergrößern", "Zoom in", "+", "+"),
+            Hit::PdfFit => t("Seitenbreite", "Page width", "Strg+0", "Ctrl+0"),
+            Hit::TextSmaller => t("Kleinere Schrift", "Smaller text", "−", "−"),
+            Hit::TextLarger => t("Größere Schrift", "Larger text", "+", "+"),
+            Hit::TextWrap => t("Zeilen umbrechen", "Wrap lines", "W", "W"),
+            Hit::TextCopy => t("Text kopieren", "Copy the text", "Strg+C", "Ctrl+C"),
+            Hit::SizeField(0) => t("Breite in Pixeln (bei 100 %)", "Width in pixels (at 100 %)", "", ""),
+            Hit::SizeField(_) => t("Höhe in Pixeln (bei 100 %)", "Height in pixels (at 100 %)", "", ""),
+            Hit::SizeTake => t("Jetzige Größe des Fensters übernehmen", "Use the window's present size", "", ""),
+            Hit::SettingsSearch => t("Einstellung suchen", "Find a setting", "Strg+F", "Ctrl+F"),
+            Hit::SettingRow(i) | Hit::Setting(i) if self.ui.cut.contains(&h) => {
+                let r = rows();
+                let row = r.get(if matches!(h, Hit::Setting(_)) { i / 16 } else { i })?;
+                Some((pick(row.label).to_string(), pick(row.desc).to_string(), pick(row.key).to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The hint for the button under the resting pointer: dark, rounded, with its key as a cap.
+    fn draw_tip(&mut self, g: &mut Gfx, w: f32, h: f32, now: f64) {
+        if !self.ui.inside || self.ui.drag != Drag::None || now - self.ui.hover_at < 0.45 || self.ui.menu.is_some() {
+            return;
+        }
+        let hit = self.ui.hover;
+        // the dimmed area around the settings closes them: no hint for that
+        let Some(&(hr, _)) = self.ui.regions.iter().rev().find(|(_, k)| *k == hit) else { return };
+        if hit == Hit::SettingsClose && gfx::rw(&hr) > 80.0 {
+            return;
+        }
+        let Some((title, body, key)) = self.tip_for(hit) else { return };
+        let pad = 10.0;
+        let kw = if key.is_empty() { 0.0 } else { g.measure(&key, Font::Caps) + 10.0 };
+        let tw = g.measure(&title, Font::SmallSemi);
+        let max_w = 340.0f32.min(w - 16.0);
+        let mut bw = (tw + if kw > 0.0 { kw + 8.0 } else { 0.0 }).min(max_w - 2.0 * pad);
+        let bh = if body.is_empty() { 0.0 } else { g.measure_wrap(&body, Font::Small, max_w - 2.0 * pad) };
+        if !body.is_empty() {
+            bw = bw.max((g.measure(&body, Font::Small) + 2.0).min(max_w - 2.0 * pad));
+        }
+        let box_w = bw + 2.0 * pad;
+        let box_h = 28.0 + if bh > 0.0 { bh + 4.0 } else { 0.0 };
+        // below the button, or above it near the bottom; inside the window
+        let cx = (hr.left + hr.right) / 2.0;
+        let mut x = (cx - box_w / 2.0).clamp(8.0, (w - 8.0 - box_w).max(8.0));
+        let mut y = hr.bottom + 6.0;
+        if y + box_h > h - 8.0 {
+            y = hr.top - 6.0 - box_h;
+        }
+        // rows of the settings and the info panel are wide: beside the pointer instead
+        if gfx::rw(&hr) > 200.0 {
+            x = (self.ui.mx + 14.0).min(w - 8.0 - box_w).max(8.0);
+            y = if self.ui.my + 22.0 + box_h < h - 8.0 { self.ui.my + 22.0 } else { self.ui.my - 12.0 - box_h };
+        }
+        let r = rect(x, y.max(4.0), box_w, box_h);
+        g.shadow(r, 8.0, 0.8);
+        g.fill_round(r, 8.0, hex(0x23262F));
+        g.stroke_round(r, 8.0, hexa(0xFFFFFF, 0.1), 1.0);
+        let tw = tw.min(bw - if kw > 0.0 { kw + 8.0 } else { 0.0 });
+        g.text(&title, Font::SmallSemi, rect(r.left + pad, r.top + 5.0, tw + 2.0, 18.0), T1, Align::Left);
+        if kw > 0.0 {
+            let kr = rect(r.left + pad + tw + 8.0, r.top + 5.0, kw, 18.0);
+            g.fill_round(kr, 4.0, hexa(0xFFFFFF, 0.08));
+            g.stroke_round(kr, 4.0, hexa(0xFFFFFF, 0.08), 1.0);
+            g.text(&key, Font::Caps, kr, T2, Align::Center);
+        }
+        if bh > 0.0 {
+            g.text_wrap(&body, Font::Small, rect(r.left + pad, r.top + 26.0, bw, bh + 2.0), T2);
+        }
+    }
+
     fn draw_osd(&mut self, g: &mut Gfx) {
         let Some((text, icon, _)) = self.ui.osd.clone() else { return };
         let area = self.view_area();
@@ -2434,16 +2543,27 @@ impl App {
         g.alpha = 1.0;
     }
 
-    pub fn menu_layout(m: &Menu, w: f32, h: f32) -> (Rect, Vec<Rect>) {
+    /// Where the menu and its items are; `scroll` moves the items when the window is too low for
+    /// all of them. Returns the menu, the items and how far it can scroll.
+    pub fn menu_layout(m: &Menu, w: f32, h: f32, scroll: f32) -> (Rect, Vec<Rect>, f32) {
         let mw = 268.0;
         let ih = 32.0;
         let head = if m.title.is_some() { 30.0 } else { 0.0 };
-        let mh = 8.0 + head + m.items.len() as f32 * ih + m.seps.len() as f32 * 9.0 + 8.0;
+        let full = 8.0 + head + m.items.len() as f32 * ih + m.seps.len() as f32 * 9.0 + 8.0;
+        let mh = full.min((h - 12.0).max(80.0));
         let x = m.x.min(w - mw - 6.0).max(6.0);
-        let y = if m.y + mh > h - 6.0 { (m.y - mh).max(6.0) } else { m.y };
+        // below the pointer, else above it, else as high as fits
+        let y = if m.y + mh <= h - 6.0 {
+            m.y
+        } else if m.y - mh >= 6.0 {
+            m.y - mh
+        } else {
+            (h - 6.0 - mh).max(6.0)
+        };
         let r = rect(x, y, mw, mh);
+        let max = full - mh;
         let mut items = Vec::new();
-        let mut cy = y + 8.0 + head;
+        let mut cy = y + 8.0 + head - scroll.clamp(0.0, max);
         for i in 0..m.items.len() {
             if m.seps.contains(&i) {
                 cy += 9.0;
@@ -2451,13 +2571,13 @@ impl App {
             items.push(rect(x + 5.0, cy, mw - 10.0, ih));
             cy += ih;
         }
-        (r, items)
+        (r, items, max)
     }
 
     fn draw_menu(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32) {
         let Some(m) = &self.ui.menu else { return };
         reg.push((rect(0.0, 0.0, w, h), Hit::Swallow));
-        let (r, items) = Self::menu_layout(m, w, h);
+        let (r, items, max) = Self::menu_layout(m, w, h, self.ui.menu_scroll);
         g.shadow(r, 10.0, 1.2);
         g.fill_round(r, 10.0, hex(0x1E2129));
         g.stroke_round(r, 10.0, STROKE, 1.0);
@@ -2465,6 +2585,10 @@ impl App {
         if let Some(t) = &m.title {
             g.text(t, Font::Caps, rect(r.left + 16.0, r.top + 8.0, gfx::rw(&r) - 32.0, 24.0), T3, Align::Left);
         }
+        // too low a window: the items scroll inside the menu
+        let head = if m.title.is_some() { 30.0 } else { 0.0 };
+        let inner = rect(r.left, r.top + 4.0 + head, gfx::rw(&r), gfx::rh(&r) - 8.0 - head);
+        g.push_clip(inner);
         for (i, (it, ir)) in m.items.iter().zip(items.iter()).enumerate() {
             if m.seps.contains(&i) {
                 g.fill(rect(r.left + 12.0, ir.top - 5.0, gfx::rw(&r) - 24.0, 1.0), STROKE);
@@ -2483,16 +2607,29 @@ impl App {
             if !it.key.is_empty() {
                 g.text(it.key, Font::Small, rect(ir.right - 112.0, ir.top, 102.0, gfx::rh(ir)), T3, Align::Right);
             }
-            if it.enabled {
+            if it.enabled && ir.bottom > inner.top + 4.0 && ir.top < inner.bottom - 4.0 {
                 reg.push((*ir, Hit::MenuItem(i)));
             }
+        }
+        g.pop_clip();
+        if max > 0.0 {
+            let full = gfx::rh(&inner) + max;
+            let scroll = self.ui.menu_scroll.clamp(0.0, max);
+            self.scrollbar(g, reg, 3, r.right - 2.0, inner.top, gfx::rh(&inner), full, scroll);
+        } else {
+            self.ui.sb[3] = (0.0, 0.0);
         }
     }
 
     fn settings_frame(w: f32, h: f32) -> Rect {
-        let cw = (w - 48.0).min(640.0);
-        let ch = (h - 72.0).min(820.0);
+        let cw = (w - 48.0).min(940.0);
+        let ch = (h - 72.0).min(700.0);
         rect((w - cw) / 2.0, (h - ch) / 2.0 + 8.0, cw, ch)
+    }
+
+    /// Width of the tab column for a dialog this wide.
+    fn settings_nav_w(fw: f32) -> f32 {
+        (fw * 0.24).clamp(150.0, 214.0)
     }
 
     fn draw_settings(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32) {
@@ -2503,96 +2640,238 @@ impl App {
         g.fill_round(fr, 14.0, hex(0x15171D));
         g.stroke_round(fr, 14.0, STROKE, 1.0);
         reg.push((fr, Hit::SettingsPanel));
-        g.icon('\u{E713}', Font::IconBig, fr.left + 34.0, fr.top + 34.0, ACCENT);
-        g.text(tx("Einstellungen", "Settings"), Font::Title, rect(fr.left + 56.0, fr.top + 20.0, 300.0, 28.0), T1, Align::Left);
+        let hv = self.ui.hover;
+        // head: title, search, close
+        g.icon('\u{E713}', Font::IconBig, fr.left + 34.0, fr.top + 31.0, ACCENT);
+        let title = tx("Einstellungen", "Settings");
+        g.text(title, Font::Title, rect(fr.left + 56.0, fr.top + 17.0, 300.0, 28.0), T1, Align::Left);
         let close = rect(fr.right - 48.0, fr.top + 14.0, 34.0, 34.0);
-        icon_button(g, reg, close, '\u{E711}', Hit::SettingsClose, self.ui.hover, false, true);
-        let body = rect(fr.left + 1.0, fr.top + 64.0, gfx::rw(&fr) - 2.0, gfx::rh(&fr) - 66.0);
-        g.push_clip(body);
-        let x = body.left + 24.0;
-        let cw = gfx::rw(&body) - 48.0;
-        let mut y = body.top + 4.0 - self.ui.settings_scroll;
+        icon_button(g, reg, close, '\u{E711}', Hit::SettingsClose, hv, false, true);
+        let sx = fr.left + 56.0 + g.measure(title, Font::Title) + 28.0;
+        let sw = (close.left - 16.0 - sx).min(300.0);
+        if sw > 120.0 {
+            let sr = rect(sx, fr.top + 15.0, sw, 32.0);
+            let focus = self.ui.edit == 1;
+            g.fill_round(sr, 7.0, hex(0x0F1116));
+            g.stroke_round(sr, 7.0, if focus { ACCENT.with_a(0.7) } else if hv == Hit::SettingsSearch { hexa(0xFFFFFF, 0.18) } else { STROKE }, 1.0);
+            g.icon('\u{E721}', Font::IconSmall, sr.left + 16.0, sr.top + 16.0, T3);
+            let tr = rect(sr.left + 32.0, sr.top, sw - 40.0, 32.0);
+            if self.ui.search.is_empty() && !focus {
+                g.text(tx("Einstellung suchen (Strg+F)", "Find a setting (Ctrl+F)"), Font::Small, tr, T3, Align::Left);
+            } else {
+                g.text(&self.ui.search, Font::Ui, tr, T1, Align::Left);
+                if focus {
+                    let cx = (tr.left + g.measure(&self.ui.search, Font::Ui) + 1.0).min(tr.right);
+                    g.fill(rect(cx, sr.top + 8.0, 1.5, 16.0), T1);
+                }
+            }
+            reg.push((sr, Hit::SettingsSearch));
+        }
+        let top = fr.top + 62.0;
+        g.fill(rect(fr.left + 1.0, top, gfx::rw(&fr) - 2.0, 1.0), STROKE);
+        // tabs
+        let nav_w = Self::settings_nav_w(gfx::rw(&fr));
+        let searching = !self.ui.search.trim().is_empty();
         let rows = rows();
-        let mut group = "";
-        let mut box_start = 0.0;
-        let s = self.s.clone();
-        let mut i = 0;
-        while i < rows.len() {
-            let row = &rows[i];
-            let gname = pick(row.group);
-            if gname != group {
-                group = gname;
-                y += if i == 0 { 4.0 } else { 18.0 };
-                g.text(gname, Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);
+        let mut ty = top + 12.0;
+        for (i, (name, glyph)) in TABS.iter().enumerate() {
+            let tr = rect(fr.left + 10.0, ty, nav_w - 20.0, 36.0);
+            let on = i == self.ui.settings_tab && !searching;
+            if on {
+                g.fill_round(tr, 7.0, hex(0x2A3142));
+                g.fill_round(rect(tr.left, tr.top + 10.0, 3.0, 16.0), 1.5, ACCENT);
+            } else if hv == Hit::SettingsTab(i) {
+                g.fill_round(tr, 7.0, HOVER);
+            }
+            g.icon(*glyph, Font::IconSmall, tr.left + 20.0, tr.top + 18.0, if on { T1 } else { T2 });
+            let n = rows.iter().filter(|r| r.tab == i).count();
+            g.text(pick(*name), Font::Ui, rect(tr.left + 38.0, tr.top, gfx::rw(&tr) - 38.0 - if n > 0 { 24.0 } else { 6.0 }, 36.0), if on { T1 } else { T2 }, Align::Left);
+            if n > 0 {
+                g.text(&n.to_string(), Font::Small, rect(tr.right - 28.0, tr.top, 20.0, 36.0), T3, Align::Right);
+            }
+            reg.push((tr, Hit::SettingsTab(i)));
+            ty += 38.0;
+        }
+        g.fill(rect(fr.left + nav_w, top + 1.0, 1.0, fr.bottom - top - 2.0), STROKE);
+        // the page
+        let body = rect(fr.left + nav_w + 1.0, top + 1.0, fr.right - fr.left - nav_w - 2.0, fr.bottom - top - 2.0);
+        g.push_clip(body);
+        let x = body.left + 22.0;
+        let cw = gfx::rw(&body) - 22.0 - 24.0;
+        let mut y = body.top + 6.0 - self.ui.settings_scroll;
+        let tab = self.ui.settings_tab;
+        if searching || tab < TAB_UPDATE {
+            let shown = visible_rows(&rows, tab, &self.ui.search);
+            if shown.is_empty() {
+                g.text(tx("Keine Einstellung gefunden", "No setting found"), Font::Ui, rect(x, y + 40.0, cw, 22.0), T2, Align::Center);
+                y += 80.0;
+            }
+            let mut k = 0;
+            while k < shown.len() {
+                // a group: rows that follow each other with the same heading (and, searching, the same tab)
+                let first = &rows[shown[k]];
+                let n = shown[k..].iter().take_while(|&&i| rows[i].group == first.group && rows[i].tab == first.tab).count();
+                y += if k == 0 { 4.0 } else { 16.0 };
+                let head = if searching { format!("{} · {}", pick(TABS[first.tab].0), pick(first.group)) } else { pick(first.group).to_string() };
+                g.text(&head, Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);
                 y += 28.0;
-                box_start = y;
-                // the group box: count its rows first
-                let n = rows[i..].iter().take_while(|r| pick(r.group) == gname).count();
-                let bh = n as f32 * 60.0;
+                let bh: f32 = shown[k..k + n].iter().map(|&i| if rows[i].sub.is_some() { 48.0 } else { 54.0 }).sum();
                 g.fill_round(rect(x, y, cw, bh), 8.0, hex(0x1C1F27));
                 g.stroke_round(rect(x, y, cw, bh), 8.0, STROKE, 1.0);
-            }
-            let rr = rect(x, y, cw, 60.0);
-            if y > box_start + 1.0 {
-                g.fill(rect(x + 1.0, y, cw - 2.0, 1.0), hexa(0xFFFFFF, 0.06));
-            }
-            let visible = rr.bottom > body.top && rr.top < body.bottom;
-            g.text(pick(row.label), Font::Ui, rect(x + 18.0, y + 10.0, cw * 0.62, 20.0), T1, Align::Left);
-            g.text(pick(row.desc), Font::Small, rect(x + 18.0, y + 30.0, cw * 0.62, 18.0), T2, Align::Left);
-            match &row.kind {
-                SKind::Toggle(get, _) => {
-                    toggle(g, rr.right - 58.0, y + 30.0, get(&s), true);
-                    if visible {
-                        reg.push((rr, Hit::Setting(i * 16)));
+                for (j, &i) in shown[k..k + n].iter().enumerate() {
+                    if j > 0 {
+                        g.fill(rect(x + 1.0, y, cw - 2.0, 1.0), hexa(0xFFFFFF, 0.06));
                     }
+                    y = self.draw_setting_row(g, reg, &rows[i], i, x, y, cw, &body);
                 }
-                SKind::Choice(opts, get, _) => {
-                    let cur = get(&s);
-                    let widths: Vec<f32> = opts.iter().map(|o| g.measure(pick(*o), Font::Small) + 18.0).collect();
-                    let total: f32 = widths.iter().sum::<f32>() + 4.0;
-                    let mut cx = rr.right - 18.0 - total;
-                    let seg = rect(cx, y + 16.0, total, 28.0);
-                    g.fill_round(seg, 7.0, hexa(0xFFFFFF, 0.05));
-                    g.stroke_round(seg, 7.0, STROKE, 1.0);
-                    cx += 2.0;
-                    for (k, o) in opts.iter().enumerate() {
-                        let cr = rect(cx, y + 18.0, widths[k], 24.0);
-                        let on = k == cur;
-                        let hov = self.ui.hover == Hit::Setting(i * 16 + k);
-                        if on {
-                            g.fill_round(cr, 5.5, hex(0x2A3142));
-                        } else if hov {
-                            g.fill_round(cr, 5.5, HOVER);
-                        }
-                        g.text(pick(*o), if on { Font::SmallSemi } else { Font::Small }, cr, if on { T1 } else { T2 }, Align::Center);
-                        if visible {
-                            reg.push((cr, Hit::Setting(i * 16 + k)));
-                        }
-                        cx += widths[k];
-                    }
-                }
-                SKind::Button(de, en) => {
-                    let t = tx(de, en);
-                    let bw = g.measure(t, Font::Ui) + 28.0;
-                    let br = rect(rr.right - 18.0 - bw, y + 15.0, bw, 30.0);
-                    let hov = self.ui.hover == Hit::Setting(i * 16);
-                    g.fill_round(br, 7.0, hexa(0xFFFFFF, if hov { 0.12 } else { 0.07 }));
-                    g.stroke_round(br, 7.0, STROKE, 1.0);
-                    g.text(t, Font::Ui, br, T1, Align::Center);
-                    if visible {
-                        reg.push((br, Hit::Setting(i * 16)));
-                    }
-                }
+                k += n;
             }
-            y += 60.0;
-            i += 1;
+        } else if tab == TAB_UPDATE {
+            y -= 14.0;
+            y = self.draw_update(g, reg, x, y, cw, &body);
+            y = self.draw_changelog(g, reg, x, y, cw, &body);
+        } else {
+            y = self.draw_about(g, x, y, cw);
         }
-        y = self.draw_update(g, reg, x, y, cw, &body);
-        y = self.draw_changelog(g, reg, x, y, cw, &body);
-        // about
-        y += 22.0;
-        g.text(tx("Über", "About"), Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);
-        y += 28.0;
+        y += 18.0;
+        let view = gfx::rh(&body);
+        let content_h = y + self.ui.settings_scroll - body.top;
+        self.ui.settings_max_scroll = (content_h - view).max(0.0);
+        if self.ui.settings_scroll > self.ui.settings_max_scroll {
+            // jumped past the end (End key): settle there on the next frame
+            self.ui.settings_scroll = self.ui.settings_max_scroll;
+            self.redraw();
+        }
+        g.pop_clip();
+        let scroll = self.ui.settings_scroll;
+        self.scrollbar(g, reg, 0, body.right, body.top, view, content_h, scroll);
+    }
+
+    /// One row of the settings at `y`; returns the y below it.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_setting_row(&mut self, g: &mut Gfx, reg: &mut Reg, row: &SRow, i: usize, x: f32, y: f32, cw: f32, body: &Rect) -> f32 {
+        let s = self.s.clone();
+        let hv = self.ui.hover;
+        let rh = if row.sub.is_some() { 48.0 } else { 54.0 };
+        let rr = rect(x, y, cw, rh);
+        let visible = rr.bottom > body.top && rr.top < body.bottom;
+        let enabled = row.sub.is_none_or(|f| f(&s));
+        let a = if enabled { 1.0 } else { 0.4 };
+        let tx0 = x + if row.sub.is_some() { 38.0 } else { 18.0 };
+        if visible {
+            reg.push((rr, Hit::SettingRow(i)));
+        }
+        // the control on the right first: the texts get what is left
+        let ctrl_w = match &row.kind {
+            SKind::Toggle(..) => 40.0,
+            SKind::Choice(opts, ..) => opts.iter().map(|o| g.measure(pick(*o), Font::Small) + 18.0).sum::<f32>() + 4.0,
+            SKind::Button(de, en) => g.measure(tx(de, en), Font::Ui) + 28.0,
+            SKind::Size => 64.0 * 2.0 + 20.0 + 10.0 + g.measure(tx("Aktuelle Größe", "Current size"), Font::Small) + 24.0,
+        };
+        let text_w = (rr.right - 18.0 - ctrl_w - 16.0 - tx0).max(40.0);
+        let (ly, dy) = if row.sub.is_some() { (y + 6.0, y + 25.0) } else { (y + 8.0, y + 28.0) };
+        let label = pick(row.label);
+        let lw = g.measure(label, Font::Ui).min(text_w);
+        g.text(label, Font::Ui, rect(tx0, ly, lw + 2.0, 20.0), T1.with_a(a), Align::Left);
+        let key = pick(row.key);
+        if !key.is_empty() && lw + 60.0 < text_w {
+            let kw = g.measure(key, Font::Caps) + 10.0;
+            let kr = rect(tx0 + lw + 8.0, ly + 1.0, kw, 18.0);
+            g.fill_round(kr, 4.0, hexa(0xFFFFFF, 0.08 * a));
+            g.stroke_round(kr, 4.0, hexa(0xFFFFFF, 0.08 * a), 1.0);
+            g.text(key, Font::Caps, kr, T2.with_a(a), Align::Center);
+        }
+        let desc = pick(row.desc);
+        g.text(desc, Font::Small, rect(tx0, dy, text_w, 18.0), T2.with_a(a), Align::Left);
+        if visible && g.measure(desc, Font::Small) > text_w {
+            self.ui.cut.push(Hit::SettingRow(i));
+            self.ui.cut.push(Hit::Setting(i * 16));
+        }
+        let cy = y + rh / 2.0;
+        match &row.kind {
+            SKind::Toggle(get, _) => {
+                toggle(g, rr.right - 58.0, cy, get(&s), enabled);
+                if visible && enabled {
+                    reg.push((rr, Hit::Setting(i * 16)));
+                }
+            }
+            SKind::Choice(opts, get, _) => {
+                let cur = get(&s);
+                let widths: Vec<f32> = opts.iter().map(|o| g.measure(pick(*o), Font::Small) + 18.0).collect();
+                let mut cx = rr.right - 18.0 - ctrl_w;
+                let seg = rect(cx, cy - 14.0, ctrl_w, 28.0);
+                g.fill_round(seg, 7.0, hexa(0xFFFFFF, 0.05 * a));
+                g.stroke_round(seg, 7.0, STROKE, 1.0);
+                cx += 2.0;
+                for (k, o) in opts.iter().enumerate() {
+                    let cr = rect(cx, cy - 12.0, widths[k], 24.0);
+                    let on = k == cur;
+                    if on {
+                        g.fill_round(cr, 5.5, hex(0x2A3142).with_a(a));
+                    } else if enabled && hv == Hit::Setting(i * 16 + k) {
+                        g.fill_round(cr, 5.5, HOVER);
+                    }
+                    g.text(pick(*o), if on { Font::SmallSemi } else { Font::Small }, cr, if on { T1.with_a(a) } else { T2.with_a(a) }, Align::Center);
+                    if visible && enabled {
+                        reg.push((cr, Hit::Setting(i * 16 + k)));
+                    }
+                    cx += widths[k];
+                }
+            }
+            SKind::Button(de, en) => {
+                let t = tx(de, en);
+                let br = rect(rr.right - 18.0 - ctrl_w, cy - 15.0, ctrl_w, 30.0);
+                let hov = hv == Hit::Setting(i * 16);
+                g.fill_round(br, 7.0, hexa(0xFFFFFF, if hov { 0.12 } else { 0.07 }));
+                g.stroke_round(br, 7.0, STROKE, 1.0);
+                g.text(t, Font::Ui, br, T1, Align::Center);
+                if visible {
+                    reg.push((br, Hit::Setting(i * 16)));
+                }
+            }
+            SKind::Size => {
+                let mut fx = rr.right - 18.0 - ctrl_w;
+                for k in 0..2u8 {
+                    let fr = rect(fx, cy - 14.0, 64.0, 28.0);
+                    let focus = self.ui.edit == 2 + k;
+                    g.fill_round(fr, 6.0, hex(0x0F1116).with_a(a));
+                    g.stroke_round(fr, 6.0, if focus { ACCENT.with_a(0.7) } else if enabled && hv == Hit::SizeField(k) { hexa(0xFFFFFF, 0.18) } else { STROKE }, 1.0);
+                    let v = if focus { self.ui.edit_buf.clone() } else if k == 0 { s.own_w.to_string() } else { s.own_h.to_string() };
+                    g.text(&v, Font::Ui, fr, T1.with_a(a), Align::Center);
+                    if focus {
+                        let cx = (fr.left + gfx::rw(&fr) / 2.0 + g.measure(&v, Font::Ui) / 2.0 + 1.0).min(fr.right - 4.0);
+                        g.fill(rect(cx, fr.top + 6.0, 1.5, 16.0), T1);
+                    }
+                    if visible && enabled {
+                        reg.push((fr, Hit::SizeField(k)));
+                    }
+                    fx += 64.0;
+                    if k == 0 {
+                        g.text("×", Font::Ui, rect(fx, cy - 14.0, 20.0, 28.0), T2.with_a(a), Align::Center);
+                        fx += 20.0;
+                    }
+                }
+                fx += 10.0;
+                let t = tx("Aktuelle Größe", "Current size");
+                let br = rect(fx, cy - 14.0, rr.right - 18.0 - fx, 28.0);
+                let hov = enabled && hv == Hit::SizeTake;
+                g.fill_round(br, 7.0, hexa(0xFFFFFF, if hov { 0.12 } else { 0.07 } * a));
+                g.stroke_round(br, 7.0, STROKE, 1.0);
+                g.text(t, Font::Small, br, T1.with_a(a), Align::Center);
+                if visible && enabled {
+                    reg.push((br, Hit::SizeTake));
+                }
+            }
+        }
+        y + rh
+    }
+
+    fn draw_about(&self, g: &mut Gfx, x: f32, mut y: f32, cw: f32) -> f32 {
+        y += 4.0;
+        draw_logo(g, rect(x, y, 56.0, 56.0));
+        g.text(&format!("Gimbo Viewer {}", env!("CARGO_PKG_VERSION")), Font::Title, rect(x + 72.0, y + 4.0, cw - 72.0, 26.0), T1, Align::Left);
+        g.text(tx("Bilder, Videos und Musik in einem schlanken, sehr schnellen Fenster", "Pictures, videos and music in one lean, very fast window"), Font::Small, rect(x + 72.0, y + 32.0, cw - 72.0, 18.0), T2, Align::Left);
+        y += 76.0;
         let player = match &self.mpv_state {
             MpvState::Ready => tx("libmpv geladen", "libmpv loaded").to_string(),
             MpvState::Loading => tx("libmpv lädt …", "libmpv loading …").to_string(),
@@ -2600,25 +2879,24 @@ impl App {
             MpvState::Off => tx("libmpv-2.dll fehlt", "libmpv-2.dll is missing").to_string(),
             MpvState::Failed(m) => m.clone(),
         };
-        let lines = [
-            format!("Gimbo Viewer {}", env!("CARGO_PKG_VERSION")),
-            format!("{} · GPL-3.0", player),
-            tx("Wiedergabe mit mpv/ffmpeg, Bilder mit Windows Imaging (WIC)", "Playback by mpv/ffmpeg, pictures by Windows Imaging (WIC)").to_string(),
-            "github.com/Hiarni/Gimbo-Viewer".to_string(),
+        let lines: [(&str, String); 4] = [
+            (tx("Wiedergabe", "Playback"), player),
+            (tx("Bilder", "Pictures"), tx("Windows Imaging (WIC), zune-jpeg", "Windows Imaging (WIC), zune-jpeg").to_string()),
+            (tx("Lizenz", "Licence"), "GPL-3.0".to_string()),
+            ("GitHub", "github.com/Hiarni/Gimbo-Viewer".to_string()),
         ];
-        for (k, l) in lines.iter().enumerate() {
-            g.text(l, if k == 0 { Font::UiSemi } else { Font::Small }, rect(x, y, cw, 20.0), if k == 0 { T1 } else { T2 }, Align::Left);
-            y += 21.0;
+        let bh = lines.len() as f32 * 44.0;
+        g.fill_round(rect(x, y, cw, bh), 8.0, hex(0x1C1F27));
+        g.stroke_round(rect(x, y, cw, bh), 8.0, STROKE, 1.0);
+        for (k, (name, val)) in lines.iter().enumerate() {
+            if k > 0 {
+                g.fill(rect(x + 1.0, y, cw - 2.0, 1.0), hexa(0xFFFFFF, 0.06));
+            }
+            g.text(name, Font::Ui, rect(x + 18.0, y, 160.0, 44.0), T2, Align::Left);
+            g.text(val, Font::Ui, rect(x + 180.0, y, cw - 198.0, 44.0), T1, Align::Left);
+            y += 44.0;
         }
-        y += 16.0;
-        let content_h = y + self.ui.settings_scroll - body.top;
-        self.ui.settings_max_scroll = (content_h - gfx::rh(&body)).max(0.0);
-        if self.ui.settings_scroll > self.ui.settings_max_scroll {
-            // jumped past the end (End key): settle there on the next frame
-            self.ui.settings_scroll = self.ui.settings_max_scroll;
-            self.redraw();
-        }
-        g.pop_clip();
+        y
     }
 
     /// Group "Programm-Update": version with a badge, last check, one button, what is new, the
@@ -3041,6 +3319,12 @@ impl App {
                 self.ui.settings_scroll = (start - (y - sy)).clamp(0.0, self.ui.settings_max_scroll);
                 self.redraw();
             }
+            Drag::Thumb { which, y: sy, start } => {
+                let (free, max) = self.ui.sb[which as usize];
+                if free > 0.0 {
+                    self.set_scroll(which, start + (y - sy) * max / free);
+                }
+            }
             Drag::Crop { x: sx, y: sy } => {
                 if let (Some(a), Some(b)) = (self.screen_to_pic(sx, sy), self.screen_to_pic(x, y)) {
                     self.crop = Some((a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)));
@@ -3053,9 +3337,16 @@ impl App {
         if moved && self.s.loupe && self.mode == Mode::Picture && alt_held() {
             self.redraw();
         }
+        self.edge_peek(x, y);
         let h = self.hit_at(x, y);
         if h != self.ui.hover {
             self.ui.hover = h;
+            self.ui.hover_at = util::now();
+            if self.tip_for(h).is_some() {
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), crate::app::TIMER_TIP, 480, None);
+                }
+            }
             self.redraw();
         } else if h == Hit::Seek {
             self.redraw();
@@ -3066,6 +3357,10 @@ impl App {
     pub fn on_mouse_leave(&mut self) {
         self.ui.tracking = false;
         self.ui.inside = false;
+        // off the window (not only onto its resize border): the panel at the edge goes too
+        if self.ui.info_peek && !win::cursor_in_window(self.hwnd) {
+            self.ui.info_peek = false;
+        }
         if self.ui.hover != Hit::None {
             self.ui.hover = Hit::None;
         }
@@ -3077,6 +3372,12 @@ impl App {
         self.on_mouse_move(x, y);
         let h = self.hit_at(x, y);
         self.ui.pressed = h;
+        // a click hides the hint until the pointer moves to something else
+        self.ui.hover_at = f64::INFINITY;
+        // a click beside a text field ends typing in it
+        if self.ui.edit != 0 && !matches!(h, Hit::SettingsSearch | Hit::SizeField(_)) {
+            self.commit_edit();
+        }
         unsafe {
             SetCapture(self.hwnd);
         }
@@ -3095,6 +3396,10 @@ impl App {
             Hit::SettingsPanel => {
                 self.ui.drag = Drag::Scroll { y, start: self.ui.settings_scroll };
             }
+            Hit::ScrollThumb(w) => {
+                self.ui.drag = Drag::Thumb { which: w, y, start: self.scroll_of(w) };
+            }
+            Hit::ScrollTrack(w) => self.scroll_page(w, y),
             Hit::None if self.crop_mode && self.mode == Mode::Picture => {
                 self.ui.drag = Drag::Crop { x, y };
                 self.crop = None;
@@ -3122,7 +3427,7 @@ impl App {
                 self.seek_abs(f * self.play.duration, true);
                 return;
             }
-            Drag::Volume | Drag::Crop { .. } => return,
+            Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. } => return,
             Drag::Pan { moved: true, .. } => {
                 self.update_cursor();
                 return;
@@ -3190,7 +3495,16 @@ impl App {
             self.redraw();
             return;
         }
-        if self.ui.menu.is_some() || self.ui.confirm.is_some() {
+        if let Some(m) = &self.ui.menu {
+            let (w, h) = self.size();
+            let max = Self::menu_layout(m, w, h, 0.0).2;
+            if max > 0.0 {
+                self.ui.menu_scroll = (self.ui.menu_scroll - notches * 64.0).clamp(0.0, max);
+                self.redraw();
+            }
+            return;
+        }
+        if self.ui.confirm.is_some() {
             return;
         }
         if self.grid.is_some() {
@@ -3203,7 +3517,7 @@ impl App {
             return;
         }
         // over the info panel the wheel scrolls it
-        if self.info_open() && x >= self.full_view_area().right {
+        if self.info_open() && x >= self.info_left() {
             self.ui.info_scroll = (self.ui.info_scroll - notches * 60.0).clamp(0.0, self.ui.info_max_scroll);
             self.redraw();
             return;
@@ -3334,16 +3648,24 @@ impl App {
                     // a click beside the menu closes it
                     let (x, y) = (self.ui.mx, self.ui.my);
                     let (w, hh) = self.size();
-                    let inside = self.ui.menu.as_ref().map(|m| gfx::contains(&Self::menu_layout(m, w, hh).0, x, y)).unwrap_or(false);
+                    let inside = self.ui.menu.as_ref().map(|m| gfx::contains(&Self::menu_layout(m, w, hh, 0.0).0, x, y)).unwrap_or(false);
                     if !inside {
                         self.ui.menu = None;
                     }
                 }
             }
             Hit::Setting(code) => self.setting_click(code / 16, code % 16),
-            Hit::SettingsClose => {
-                self.ui.settings = false;
+            Hit::SettingsClose => self.close_settings(),
+            Hit::SettingsTab(i) => self.settings_tab(i),
+            Hit::SettingsSearch => self.begin_edit(1),
+            Hit::SizeField(k) => self.begin_edit(2 + k),
+            Hit::SizeTake => {
+                self.commit_edit();
+                let (w, h) = win::window_dip_size(self.hwnd);
+                self.s.own_w = w.clamp(crate::settings::MIN_W, 7680);
+                self.s.own_h = h.clamp(crate::settings::MIN_H, 4320);
                 self.s.save();
+                self.osd(&format!("{} {} × {}", tx("Startgröße:", "Start size:"), self.s.own_w, self.s.own_h), '\u{E740}');
             }
             Hit::ConfirmYes => {
                 if let Some(p) = self.ui.confirm.clone() {
@@ -3398,7 +3720,7 @@ impl App {
             }
             Hit::ChangelogEarlier => self.cl_earlier = !self.cl_earlier,
             Hit::ChangelogMore => self.cl_all = !self.cl_all,
-            Hit::None | Hit::Caption | Hit::Seek | Hit::Volume | Hit::SettingsPanel => {}
+            Hit::None | Hit::Caption | Hit::Seek | Hit::Volume | Hit::SettingsPanel | Hit::SettingRow(_) | Hit::ScrollThumb(_) | Hit::ScrollTrack(_) => {}
         }
         self.redraw();
     }
@@ -3416,6 +3738,83 @@ impl App {
         }
     }
 
+    pub fn close_settings(&mut self) {
+        self.commit_edit();
+        self.ui.settings = false;
+        self.ui.search.clear();
+        self.s.save();
+        self.redraw();
+    }
+
+    pub fn settings_tab(&mut self, i: usize) {
+        self.commit_edit();
+        self.ui.settings_tab = i.min(TABS.len() - 1);
+        self.ui.search.clear();
+        self.ui.settings_scroll = 0.0;
+        self.redraw();
+    }
+
+    /// Typing goes to a text field: 1 the search, 2 the width, 3 the height of the own size.
+    pub fn begin_edit(&mut self, field: u8) {
+        if self.ui.edit == field {
+            return;
+        }
+        self.commit_edit();
+        self.ui.edit = field;
+        self.ui.edit_buf.clear();
+        self.redraw();
+    }
+
+    /// Ends typing; a width or height typed in is taken (within sane limits).
+    pub fn commit_edit(&mut self) {
+        let f = std::mem::replace(&mut self.ui.edit, 0);
+        if f >= 2 {
+            if let Ok(v) = self.ui.edit_buf.trim().parse::<u32>() {
+                if f == 2 {
+                    self.s.own_w = v.clamp(crate::settings::MIN_W, 7680);
+                } else {
+                    self.s.own_h = v.clamp(crate::settings::MIN_H, 4320);
+                }
+                self.s.save();
+            }
+        }
+        self.ui.edit_buf.clear();
+        self.redraw();
+    }
+
+    /// A typed character (WM_CHAR): into the search or a size field; in the settings, typing
+    /// without a field starts a search.
+    pub fn on_char(&mut self, c: char) {
+        if !self.ui.settings || c.is_control() {
+            return;
+        }
+        match self.ui.edit {
+            2 | 3 => {
+                if c.is_ascii_digit() && self.ui.edit_buf.len() < 4 {
+                    self.ui.edit_buf.push(c);
+                }
+            }
+            1 => {
+                self.ui.search.push(c);
+                self.ui.settings_scroll = 0.0;
+            }
+            _ if !c.is_whitespace() => {
+                self.ui.edit = 1;
+                self.ui.search.push(c);
+                self.ui.settings_scroll = 0.0;
+            }
+            _ => return,
+        }
+        self.redraw();
+    }
+
+    pub fn on_tip_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), crate::app::TIMER_TIP);
+        }
+        self.redraw();
+    }
+
     fn setting_click(&mut self, row: usize, chip: usize) {
         let rows = rows();
         let Some(r) = rows.get(row) else { return };
@@ -3430,6 +3829,7 @@ impl App {
                 win::reset_window(self);
                 return;
             }
+            SKind::Size => return,
         }
         self.apply_settings(&before);
     }
@@ -3495,7 +3895,7 @@ impl App {
 
     // ============================================================ menus
 
-    fn open_context_menu(&mut self, x: f32, y: f32) {
+    pub fn open_context_menu(&mut self, x: f32, y: f32) {
         let pic = matches!(self.mode, Mode::Picture | Mode::Svg);
         let player = self.mode == Mode::Player;
         let has_file = self.cur.as_ref().is_some_and(|c| c.url.is_none());
@@ -3584,6 +3984,7 @@ impl App {
             }
         }
         self.ui.menu = Some(Menu { x, y, items, seps, title: None });
+        self.ui.menu_scroll = 0.0;
         self.redraw();
     }
 
@@ -3628,6 +4029,7 @@ impl App {
         let mh = 16.0 + 30.0 + n * 32.0;
         let y = (h - 18.0 - ISLAND_H - 8.0 - mh).max(8.0);
         self.ui.menu = Some(Menu { x: self.ui.mx - 134.0, y, items, seps: vec![], title: Some(title.to_string()) });
+        self.ui.menu_scroll = 0.0;
         self.redraw();
     }
 }

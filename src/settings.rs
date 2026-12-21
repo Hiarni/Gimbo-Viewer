@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use crate::media::Sort;
 use crate::util;
 
+/// smallest own window size (DIPs)
+pub const MIN_W: u32 = 480;
+pub const MIN_H: u32 = 320;
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// 0 system, 1 German, 2 English
@@ -13,6 +17,8 @@ pub struct Settings {
     pub background: u8,
     pub filmstrip: bool,
     pub info_panel: bool,
+    /// the info panel slides in while the mouse is at the right edge
+    pub info_edge: bool,
     pub upscale_small: bool,
     pub checkerboard: bool,
     pub color_manage: bool,
@@ -85,7 +91,11 @@ pub struct Settings {
     pub volume: f64,
     pub muted: bool,
     pub single_instance: bool,
-    pub fit_window: bool,
+    /// window size at start: 0 as last time, 1 fitted to the media, 2 own size
+    pub start_size: u8,
+    /// own start size in DIPs
+    pub own_w: u32,
+    pub own_h: u32,
     pub on_top: bool,
     /// seconds without mouse movement before the controls hide
     pub hide_after: f32,
@@ -104,6 +114,7 @@ impl Default for Settings {
             background: 0,
             filmstrip: true,
             info_panel: false,
+            info_edge: false,
             upscale_small: false,
             checkerboard: true,
             color_manage: true,
@@ -147,7 +158,9 @@ impl Default for Settings {
             volume: 100.0,
             muted: false,
             single_instance: true,
-            fit_window: true,
+            start_size: 1,
+            own_w: 1280,
+            own_h: 760,
             on_top: false,
             hide_after: 1.5,
             win: None,
@@ -179,11 +192,20 @@ fn test_run() -> bool {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings::default();
         if test_run() {
-            return s;
+            return Settings::default();
         }
-        let Ok(text) = std::fs::read_to_string(path()) else { return s };
+        match std::fs::read_to_string(path()) {
+            Ok(text) => Settings::parse(&text),
+            Err(_) => Settings::default(),
+        }
+    }
+
+    fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        // before 1.1.0 there was only "fit_window"
+        let mut old_fit: Option<bool> = None;
+        let mut start_seen = false;
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
@@ -192,6 +214,7 @@ impl Settings {
                 "background" => s.background = v.parse().unwrap_or(0).min(2),
                 "filmstrip" => s.filmstrip = b(v),
                 "info_panel" => s.info_panel = b(v),
+                "info_edge" => s.info_edge = b(v),
                 "upscale_small" => s.upscale_small = b(v),
                 "checkerboard" => s.checkerboard = b(v),
                 "color_manage" => s.color_manage = b(v),
@@ -241,7 +264,17 @@ impl Settings {
                 "volume" => s.volume = v.parse().unwrap_or(100.0f64).clamp(0.0, 150.0),
                 "muted" => s.muted = b(v),
                 "single_instance" => s.single_instance = b(v),
-                "fit_window" => s.fit_window = b(v),
+                "fit_window" => old_fit = Some(b(v)),
+                "start_size" => {
+                    s.start_size = v.parse().unwrap_or(1).min(2);
+                    start_seen = true;
+                }
+                "own_size" => {
+                    if let Some((w, h)) = v.split_once('x') {
+                        s.own_w = w.trim().parse().unwrap_or(1280).clamp(MIN_W, 7680);
+                        s.own_h = h.trim().parse().unwrap_or(760).clamp(MIN_H, 4320);
+                    }
+                }
                 "on_top" => s.on_top = b(v),
                 "hide_after" => s.hide_after = v.parse().unwrap_or(1.5f32).clamp(0.5, 10.0),
                 "maximized" => s.maximized = b(v),
@@ -254,6 +287,11 @@ impl Settings {
                     }
                 }
                 _ => {}
+            }
+        }
+        if !start_seen {
+            if let Some(f) = old_fit {
+                s.start_size = if f { 1 } else { 0 };
             }
         }
         s
@@ -275,6 +313,7 @@ impl Settings {
         kv("background", self.background.to_string());
         kv("filmstrip", o(self.filmstrip).into());
         kv("info_panel", o(self.info_panel).into());
+        kv("info_edge", o(self.info_edge).into());
         kv("upscale_small", o(self.upscale_small).into());
         kv("checkerboard", o(self.checkerboard).into());
         kv("color_manage", o(self.color_manage).into());
@@ -326,7 +365,8 @@ impl Settings {
         kv("volume", format!("{:.0}", self.volume));
         kv("muted", o(self.muted).into());
         kv("single_instance", o(self.single_instance).into());
-        kv("fit_window", o(self.fit_window).into());
+        kv("start_size", self.start_size.to_string());
+        kv("own_size", format!("{}x{}", self.own_w, self.own_h));
         kv("on_top", o(self.on_top).into());
         kv("hide_after", format!("{:.1}", self.hide_after));
         kv("maximized", o(self.maximized).into());
@@ -428,4 +468,27 @@ pub fn resume_pos(list: &[Recent], path: &str) -> Option<f64> {
     // not at the very start, not in the last 3 % / 10 s (then it was finished)
     let end_gap = (r.duration * 0.03).max(10.0);
     (r.pos > 5.0 && (r.duration <= 0.0 || r.pos < r.duration - end_gap)).then_some(r.pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn old_fit_window_becomes_start_size() {
+        assert_eq!(Settings::parse("fit_window=0\n").start_size, 0);
+        assert_eq!(Settings::parse("fit_window=1\n").start_size, 1);
+        // the new key wins, wherever it stands
+        assert_eq!(Settings::parse("start_size=2\nfit_window=1\n").start_size, 2);
+    }
+
+    #[test]
+    fn own_size_is_kept_sane() {
+        let s = Settings::parse("own_size=1600x900\n");
+        assert_eq!((s.own_w, s.own_h), (1600, 900));
+        let s = Settings::parse("own_size=10x99999\n");
+        assert_eq!((s.own_w, s.own_h), (super::MIN_W, 4320));
+        let s = Settings::parse("own_size=kaputt\n");
+        assert_eq!((s.own_w, s.own_h), (1280, 760));
+    }
 }

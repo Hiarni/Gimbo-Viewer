@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use windows::Win32::Foundation::{GENERIC_READ, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::StructuredStorage::{
-    PROPVARIANT, PropVariantClear, PropVariantToDouble, PropVariantToStringAlloc, PropVariantToUInt16, PropVariantToUInt32,
+    PROPVARIANT, PropVariantClear, PropVariantToDouble, PropVariantToDoubleVector, PropVariantToStringAlloc, PropVariantToUInt16, PropVariantToUInt32,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Variant::VT_FILETIME;
@@ -47,6 +47,8 @@ pub struct Meta {
     pub focal: String,
     pub iso: String,
     pub taken: String,
+    /// where the photo was taken (latitude, longitude in degrees)
+    pub gps: Option<(f64, f64)>,
 }
 
 pub struct Decoded {
@@ -327,7 +329,7 @@ fn container_name(g: &GUID) -> Option<&'static str> {
 }
 
 /// Name of an ICC profile ('desc' tag, v2 text or v4 multi-language).
-fn icc_name(icc: &[u8]) -> Option<String> {
+pub(crate) fn icc_name(icc: &[u8]) -> Option<String> {
     let be32 = |o: usize| icc.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
     let count = be32(128)? as usize;
     for i in 0..count.min(64) {
@@ -519,45 +521,74 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
         emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride, pixels, opaque, is_full, hist, ms }));
 
         if job.meta {
-            let mut m = Meta { profile, ..Default::default() };
-            m.format = container_name(&container).map(str::to_string).unwrap_or_else(|| {
-                dec.GetDecoderInfo()
-                    .ok()
-                    .and_then(|i| {
-                        let mut n = 0u32;
-                        i.GetFriendlyName(&mut [], &mut n).ok()?;
-                        let mut b = vec![0u16; n as usize];
-                        i.GetFriendlyName(&mut b, &mut n).ok()?;
-                        Some(String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1)]).replace(" Decoder", "").replace("-Decoder", ""))
-                    })
-                    .unwrap_or_default()
-            });
-            m.bits = pixel_bits(f, &pf);
-            let make = q_str(&frame, "System.Photo.CameraManufacturer").unwrap_or_default();
-            let model = q_str(&frame, "System.Photo.CameraModel").unwrap_or_default();
-            m.camera = if model.to_ascii_lowercase().starts_with(&make.to_ascii_lowercase()) || make.is_empty() {
-                model
-            } else {
-                format!("{make} {model}")
-            };
-            m.lens = q_str(&frame, "System.Photo.LensModel").unwrap_or_default();
-            let fnum = q_f64(&frame, "System.Photo.FNumber");
-            let exp = q_f64(&frame, "System.Photo.ExposureTime");
-            let mut parts = Vec::new();
-            if let Some(e) = exp.filter(|e| *e > 0.0) {
-                parts.push(if e < 0.5 { format!("1/{:.0} s", 1.0 / e) } else { format!("{} s", util::dec(e, 1)) });
-            }
-            if let Some(n) = fnum.filter(|n| *n > 0.0) {
-                parts.push(format!("ƒ/{}", util::dec(n, 1)));
-            }
-            m.exposure = parts.join(" · ");
-            m.focal = q_f64(&frame, "System.Photo.FocalLength").filter(|v| *v > 0.0).map(|v| format!("{:.0} mm", v)).unwrap_or_default();
-            m.iso = q_u32(&frame, "System.Photo.ISOSpeed").filter(|v| *v > 0).map(|v| format!("ISO {v}")).unwrap_or_default();
-            m.taken = q_date(&frame, "System.Photo.DateTaken").unwrap_or_default();
-            emit(Outcome::Meta(job.path.clone(), m));
+            emit(Outcome::Meta(job.path.clone(), read_meta(f, &dec, &frame, &container, &pf, profile)));
         }
         Ok(())
     }
+}
+
+unsafe fn read_meta(f: &IWICImagingFactory, dec: &IWICBitmapDecoder, frame: &IWICBitmapFrameDecode, container: &GUID, pf: &GUID, profile: String) -> Meta {
+    let mut m = Meta { profile, ..Default::default() };
+    unsafe {
+        m.format = container_name(container).map(str::to_string).unwrap_or_else(|| {
+            dec.GetDecoderInfo()
+                .ok()
+                .and_then(|i| {
+                    let mut n = 0u32;
+                    i.GetFriendlyName(&mut [], &mut n).ok()?;
+                    let mut b = vec![0u16; n as usize];
+                    i.GetFriendlyName(&mut b, &mut n).ok()?;
+                    Some(String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1)]).replace(" Decoder", "").replace("-Decoder", ""))
+                })
+                .unwrap_or_default()
+        });
+        m.bits = pixel_bits(f, pf);
+        let make = q_str(&frame, "System.Photo.CameraManufacturer").unwrap_or_default();
+        let model = q_str(&frame, "System.Photo.CameraModel").unwrap_or_default();
+        m.camera = if model.to_ascii_lowercase().starts_with(&make.to_ascii_lowercase()) || make.is_empty() {
+            model
+        } else {
+            format!("{make} {model}")
+        };
+        m.lens = q_str(&frame, "System.Photo.LensModel").unwrap_or_default();
+        let fnum = q_f64(&frame, "System.Photo.FNumber");
+        let exp = q_f64(&frame, "System.Photo.ExposureTime");
+        let mut parts = Vec::new();
+        if let Some(e) = exp.filter(|e| *e > 0.0) {
+            parts.push(if e < 0.5 { format!("1/{:.0} s", 1.0 / e) } else { format!("{} s", util::dec(e, 1)) });
+        }
+        if let Some(n) = fnum.filter(|n| *n > 0.0) {
+            parts.push(format!("ƒ/{}", util::dec(n, 1)));
+        }
+        m.exposure = parts.join(" · ");
+        m.focal = q_f64(&frame, "System.Photo.FocalLength").filter(|v| *v > 0.0).map(|v| format!("{:.0} mm", v)).unwrap_or_default();
+        m.iso = q_u32(&frame, "System.Photo.ISOSpeed").filter(|v| *v > 0).map(|v| format!("ISO {v}")).unwrap_or_default();
+        m.taken = q_date(&frame, "System.Photo.DateTaken").unwrap_or_default();
+    }
+    m.gps = gps(frame);
+    m
+}
+
+/// GPS position from EXIF (degrees, minutes, seconds plus N/S, E/W).
+fn gps(frame: &IWICBitmapFrameDecode) -> Option<(f64, f64)> {
+    let dms = |name: &str| -> Option<f64> {
+        let mut v = query(frame, name)?;
+        let mut a = [0f64; 3];
+        let mut n = 0u32;
+        let r = unsafe { PropVariantToDoubleVector(&v, &mut a, &mut n) };
+        unsafe {
+            let _ = PropVariantClear(&mut v);
+        }
+        r.ok()?;
+        (n >= 1).then(|| a[0] + a[1] / 60.0 + a[2] / 3600.0)
+    };
+    let lat = dms("System.GPS.Latitude")?;
+    let lon = dms("System.GPS.Longitude")?;
+    let lat_ref = q_str(frame, "System.GPS.LatitudeRef").unwrap_or_default();
+    let lon_ref = q_str(frame, "System.GPS.LongitudeRef").unwrap_or_default();
+    let lat = if lat_ref.starts_with('S') { -lat } else { lat };
+    let lon = if lon_ref.starts_with('W') { -lon } else { lon };
+    (lat.abs() <= 90.0 && lon.abs() <= 180.0 && (lat != 0.0 || lon != 0.0)).then_some((lat, lon))
 }
 
 fn pixel_bits(f: &IWICImagingFactory, pf: &GUID) -> u32 {

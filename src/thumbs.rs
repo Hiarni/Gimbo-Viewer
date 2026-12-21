@@ -79,7 +79,11 @@ fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
                 j = q.cv.wait(j).unwrap();
             }
         };
-        let r = match load(&path, size, false) {
+        // songs without an embedded cover: the folder's cover picture
+        let t = load(&path, size, false).or_else(|| {
+            (crate::media::kind_of(&path) == crate::media::Kind::Audio).then(|| folder_cover(&path).and_then(|c| load(&c, size, false))).flatten()
+        });
+        let r = match t {
             Some(t) => ThumbResult::Done(t),
             None => ThumbResult::Failed(path, size),
         };
@@ -90,6 +94,12 @@ fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
             let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
         }
     }
+}
+
+/// cover.jpg, folder.jpg … beside a song.
+pub fn folder_cover(song: &std::path::Path) -> Option<PathBuf> {
+    let dir = song.parent()?;
+    ["cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png", "AlbumArtSmall.jpg"].iter().map(|n| dir.join(n)).find(|p| p.is_file())
 }
 
 /// Thumbnail (or, with `icon_ok`, the file icon) at about `size` pixels.

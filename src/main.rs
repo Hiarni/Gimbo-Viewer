@@ -4,6 +4,7 @@
 mod app;
 mod decode;
 mod gfx;
+mod jpeg;
 mod media;
 mod mpv;
 mod settings;

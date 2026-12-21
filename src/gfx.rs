@@ -667,6 +667,38 @@ impl Gfx {
         }
     }
 
+    /// A small picture of an SVG (longest side `size` pixels), for the film strip.
+    pub fn svg_thumb(&self, data: &[u8], size: u32) -> Option<(ID2D1Bitmap1, u32, u32)> {
+        let (vw, vh) = svg_size(data);
+        let k = size as f32 / vw.max(vh);
+        let (w, h) = (((vw * k).round() as u32).max(1), ((vh * k).round() as u32).max(1));
+        let doc = self.svg(data, vw, vh)?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        unsafe {
+            let bmp = self.ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &props).ok()?;
+            let old = self.ctx.GetTarget().ok();
+            let mut old_tf = Matrix3x2::identity();
+            self.ctx.GetTransform(&mut old_tf);
+            self.ctx.SetTarget(&bmp);
+            self.ctx.BeginDraw();
+            self.ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            self.ctx.SetTransform(&Matrix3x2::scale(k, k));
+            if let Ok(ctx5) = self.ctx.cast::<ID2D1DeviceContext5>() {
+                ctx5.DrawSvgDocument(&doc);
+            }
+            let ok = self.ctx.EndDraw(None, None).is_ok();
+            self.ctx.SetTransform(&old_tf);
+            self.ctx.SetTarget(old.as_ref());
+            ok.then_some((bmp, w, h))
+        }
+    }
+
     /// Window client area in pixels.
     pub fn client_px(hwnd: HWND) -> (u32, u32) {
         let mut r = RECT::default();

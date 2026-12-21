@@ -1667,20 +1667,7 @@ impl App {
         }
         let path = cur.path.clone();
         // embedded cover through the shell; folder.jpg/cover.jpg beside it otherwise
-        let mut t = crate::thumbs::load(&path, 600, false);
-        if t.is_none() {
-            if let Some(dir) = path.parent() {
-                for n in ["cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png", "AlbumArtSmall.jpg"] {
-                    let p = dir.join(n);
-                    if p.is_file() {
-                        t = crate::thumbs::load(&p, 600, false);
-                        if t.is_some() {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        let t = crate::thumbs::load(&path, 600, false).or_else(|| crate::thumbs::folder_cover(&path).and_then(|c| crate::thumbs::load(&c, 600, false)));
         let g = self.gfx.as_ref();
         let bmp = t.as_ref().and_then(|t| g?.bitmap(t.w, t.h, t.w * 4, &t.pixels, t.opaque));
         // 12 × 12 average: drawn stretched with linear filtering it is a soft, free blur
@@ -1883,7 +1870,11 @@ impl App {
                 }
                 ThumbResult::Failed(p, s) => {
                     self.thumb_wanted.borrow_mut().remove(&(p.clone(), s));
-                    self.thumb_cache.insert((p, s), None);
+                    // SVG has no Explorer thumbnail: Direct2D draws a small one
+                    let svg = (media::kind_of(&p) == Kind::Svg)
+                        .then(|| std::fs::read(&p).ok().and_then(|d| self.gfx.as_ref()?.svg_thumb(&d, s)))
+                        .flatten();
+                    self.thumb_cache.insert((p, s), svg);
                 }
             }
         }

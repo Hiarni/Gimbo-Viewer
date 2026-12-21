@@ -29,6 +29,8 @@ pub const WM_FRAME: u32 = WM_APP + 6;
 pub const WM_GPU: u32 = WM_APP + 7;
 pub const WM_UPDATE: u32 = WM_APP + 8;
 pub const WM_SEEKPREV: u32 = WM_APP + 9;
+/// details or a checksum for the info panel are ready
+pub const WM_DETAILS: u32 = WM_APP + 10;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
@@ -79,7 +81,6 @@ pub struct Pic {
 
 /// The picture pinned for comparing, shown on the right half.
 pub struct Compare {
-    pub path: PathBuf,
     pub name: String,
     pub bmp: ID2D1Bitmap1,
     pub w: u32,
@@ -127,6 +128,9 @@ pub struct Play {
     pub album: String,
     pub year: String,
     pub chapters: Vec<(f64, String)>,
+    /// everything mpv says about the tracks and the tags, for "all details"
+    pub track_raw: mpv::Node,
+    pub meta_raw: mpv::Node,
     pub chapter: i64,
     pub tracks: Vec<Track>,
     pub loop_file: bool,
@@ -199,6 +203,10 @@ pub enum Hit {
     UpdateButton,
     UpdateMode(usize),
     MapLink,
+    /// a value in the info panel (click copies it)
+    InfoRow(usize),
+    InfoAll,
+    Checksum,
     ChangelogEntry(usize),
     ChangelogEarlier,
     ChangelogMore,
@@ -298,6 +306,10 @@ pub struct Ui {
     pub tracking: bool,
     /// last painted time text and progress pixel, to repaint only when they change
     pub painted_time: (u64, i32),
+    pub info_scroll: f32,
+    pub info_max_scroll: f32,
+    /// values of the info panel rows, for copying
+    pub info_vals: Vec<String>,
 }
 
 pub struct App {
@@ -388,6 +400,10 @@ pub struct App {
     pub watched: Option<PathBuf>,
     /// comparing: the pinned picture on the right (path, bitmap, full size)
     pub compare: Option<Compare>,
+    /// "all details" of the info panel, read in the background
+    pub details: crate::details::Shared,
+    pub details_asked: Option<PathBuf>,
+    pub checksum: crate::details::SharedSum,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -499,6 +515,9 @@ impl App {
                 last_frame: util::now(),
                 tracking: false,
                 painted_time: (u64::MAX, -1),
+                info_scroll: 0.0,
+                info_max_scroll: 0.0,
+                info_vals: Vec::new(),
             },
             fullscreen: false,
             saved_place: None,
@@ -531,6 +550,9 @@ impl App {
             watch_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             watched: None,
             compare: None,
+            details: Default::default(),
+            details_asked: None,
+            checksum: Default::default(),
         }
     }
 
@@ -583,8 +605,55 @@ impl App {
     /// The whole area for pictures and videos (without the info panel).
     pub fn full_view_area(&self) -> Rect {
         let (w, h) = self.size();
-        let iw = if self.info_open() { INFO_W.min(w * 0.5) } else { 0.0 };
+        let iw = if self.info_open() { self.info_w().min(w * 0.5) } else { 0.0 };
         gfx::rect(0.0, 0.0, (w - iw).max(1.0), h)
+    }
+
+    /// The info panel is wider when it shows all details.
+    pub fn info_w(&self) -> f32 {
+        if self.s.info_all { INFO_W + 60.0 } else { INFO_W }
+    }
+
+    /// Shift+I or the panel's heading: all details on or off.
+    pub fn toggle_info_all(&mut self) {
+        self.s.info_all = !self.s.info_all;
+        if self.s.info_all && !self.s.info_panel {
+            self.s.info_panel = true;
+        }
+        self.s.save();
+        self.reset_view(false);
+        self.redraw();
+    }
+
+    /// Starts reading the details of the current file once.
+    pub fn want_details(&mut self) {
+        let Some(c) = &self.cur else { return };
+        if c.url.is_some() || self.details_asked.as_ref() == Some(&c.path) {
+            return;
+        }
+        let path = c.path.clone();
+        self.details_asked = Some(path.clone());
+        if let Ok(mut g) = self.details.lock() {
+            *g = None;
+        }
+        crate::details::fetch(path, self.details.clone(), self.hwnd, WM_DETAILS);
+    }
+
+    /// SHA-256 of the current file, on request (it reads the whole file).
+    pub fn start_checksum(&mut self) {
+        let Some(c) = &self.cur else { return };
+        if c.url.is_some() {
+            return;
+        }
+        let path = c.path.clone();
+        if let Ok(mut g) = self.checksum.lock() {
+            if g.as_ref().is_some_and(|(p, _)| *p == path) {
+                return;
+            }
+            *g = Some((path.clone(), None));
+        }
+        crate::details::checksum(path, self.checksum.clone(), self.hwnd, WM_DETAILS);
+        self.redraw();
     }
 
     /// K: pins this picture on the right; the arrows browse the others on the left.
@@ -600,7 +669,7 @@ impl App {
         let Some(c) = self.cur.clone() else { return };
         let Some(p) = self.cur_pic() else { return };
         let Some(bmp) = p.bmp.clone() else { return };
-        self.compare = Some(Compare { path: c.path.clone(), name: c.name.clone(), bmp, w: p.full_w, h: p.full_h });
+        self.compare = Some(Compare { name: c.name.clone(), bmp, w: p.full_w, h: p.full_h });
         self.reset_view(true);
         self.osd(tx("Vergleich: Pfeiltasten wählen das andere Bild · K beendet", "Compare: arrows pick the other picture · K ends"), '\u{E89F}');
         // straight to the next picture, so there are two to see
@@ -763,6 +832,7 @@ impl App {
         self.ui.confirm = None;
         self.crop_mode = false;
         self.crop = None;
+        self.ui.info_scroll = 0.0;
         match e.kind {
             Kind::Image => self.show_picture(&e.path),
             Kind::Svg => self.show_svg(&e.path),
@@ -1374,6 +1444,7 @@ impl App {
                     '^' => _ = self.on_key(VK_PRIOR.0, false, false),
                     '#' => _ = self.on_key(VK_NEXT.0, false, false),
                     '&' => self.save_rotation(),
+                    '~' => self.toggle_info_all(),
                     '?' => self.update_click(),
                     // mouse over the seek bar at 40 % (waits until the video is there)
                     '%' => {
@@ -1680,6 +1751,7 @@ impl App {
                 PROP_TRACKS => {
                     if let Val::Node(n) = v {
                         self.read_tracks(&n);
+                        self.play.track_raw = n;
                     }
                 }
                 PROP_CHAPTERS => {
@@ -1703,6 +1775,7 @@ impl App {
                 }
                 PROP_META => {
                     if let Val::Node(n) = v {
+                        p.meta_raw = n.clone();
                         p.artist = n.get_ci("artist");
                         if p.artist.is_empty() {
                             p.artist = n.get_ci("album_artist");
@@ -2914,6 +2987,7 @@ impl App {
             }
             VK_R => self.rotate(!shift),
             VK_H => self.flip_h(),
+            VK_I if shift => self.toggle_info_all(),
             VK_I => self.do_action(Action::Info),
             VK_T => self.do_action(Action::Filmstrip),
             VK_M if player => self.toggle_mute(),

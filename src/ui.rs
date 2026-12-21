@@ -133,6 +133,15 @@ pub fn rows() -> Vec<SRow> {
         },
         SRow {
             group: g_pic,
+            label: ("Info-Leiste: alle Details", "Info panel: all details"),
+            desc: (
+                "Alle Foto-, Medien- und Dateiangaben, Spuren, Tags und Kapitel (Umschalt+I); ein Klick auf einen Wert kopiert ihn",
+                "All photo, media and file data, tracks, tags and chapters (Shift+I); a click on a value copies it",
+            ),
+            kind: Toggle(|s| s.info_all, |s, v| s.info_all = v),
+        },
+        SRow {
+            group: g_pic,
             label: ("Kleine Bilder vergrößern", "Enlarge small pictures"),
             desc: ("Sonst erscheinen sie in Originalgröße", "Otherwise they show at their original size"),
             kind: Toggle(|s| s.upscale_small, |s, v| s.upscale_small = v),
@@ -1271,15 +1280,20 @@ impl App {
     // ============================================================ info panel
 
     fn draw_info(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32) {
-        let pw = INFO_W.min(w * 0.5);
+        let pw = self.info_w().min(w * 0.5);
         let r = rect(w - pw, 0.0, pw, h);
         g.fill(r, hex(0x101217));
         g.fill(rect(r.left, 0.0, 1.0, h), STROKE);
         reg.push((rect(r.left, TOP_H, pw, h - TOP_H), Hit::Swallow));
         let x = r.left + 18.0;
         let cw = pw - 36.0;
-        let mut y = TOP_H + 12.0;
         let Some(c) = self.cur.clone() else { return };
+        let scroll = self.ui.info_scroll;
+        let top = TOP_H + 12.0;
+        let mut y = top - scroll;
+        let clip = rect(r.left + 1.0, TOP_H, pw - 1.0, h - TOP_H);
+        g.push_clip(clip);
+        let mut vals: Vec<String> = Vec::new();
         g.text(&c.name, Font::UiSemi, rect(x, y, cw, 20.0), T1, Align::Left);
         y += 20.0;
         let folder = c.path.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1423,12 +1437,7 @@ impl App {
             g.text(head, Font::Caps, rect(x, y, cw, 16.0), T3, Align::Left);
             y += 20.0;
             for (k, v) in rows {
-                if v.is_empty() {
-                    continue;
-                }
-                g.text(&k, Font::Small, rect(x, y, 96.0, 20.0), T2, Align::Left);
-                g.text(&v, Font::Small, rect(x + 98.0, y, cw - 98.0, 20.0), T1, Align::Left);
-                y += 21.0;
+                y = self.info_row(g, reg, &mut vals, x, y, cw, 96.0, &k, &v);
             }
         }
         if let Some((lat, lon)) = place {
@@ -1438,8 +1447,7 @@ impl App {
             let ns = if lat >= 0.0 { "N" } else { "S" };
             let ew = if lon >= 0.0 { tx("O", "E") } else { "W" };
             let coords = format!("{}° {ns}, {}° {ew}", util::dec(lat.abs(), 5), util::dec(lon.abs(), 5));
-            g.text(&coords, Font::Small, rect(x, y, cw, 20.0), T1, Align::Left);
-            y += 22.0;
+            y = self.info_row(g, reg, &mut vals, x, y, cw, 0.0, "", &coords);
             let link = tx("Auf der Karte zeigen ↗", "Show on the map ↗");
             let lw = g.measure(link, Font::Small) + 16.0;
             let lr = rect(x - 8.0, y, lw, 26.0);
@@ -1447,7 +1455,9 @@ impl App {
                 g.fill_round(lr, 6.0, HOVER);
             }
             g.text(link, Font::Small, rect(x, y, lw, 26.0), ACCENT, Align::Left);
-            reg.push((lr, Hit::MapLink));
+            if lr.top >= TOP_H {
+                reg.push((lr, Hit::MapLink));
+            }
             y += 28.0;
         }
         if let Some(hs) = hist {
@@ -1470,7 +1480,218 @@ impl App {
                 let vh = (*v as f32 / max).sqrt() * hh;
                 g.fill(rect(x + i as f32 * bw, y + hh - vh, bw + 0.3, 1.5), hexa(0xFFFFFF, 0.7));
             }
+            y += hh + 4.0;
         }
+        // ---- all details, folded in or out
+        y += 18.0;
+        let head = rect(x - 8.0, y, cw + 16.0, 30.0);
+        if self.ui.hover == Hit::InfoAll {
+            g.fill_round(head, 6.0, HOVER);
+        }
+        g.text(tx("ALLE DETAILS", "ALL DETAILS"), Font::Caps, rect(x, y, cw, 30.0), T2, Align::Left);
+        g.icon(if self.s.info_all { '\u{E70D}' } else { '\u{E76C}' }, Font::IconSmall, x + cw - 10.0, y + 15.0, T2);
+        if head.top >= TOP_H {
+            reg.push((head, Hit::InfoAll));
+        }
+        y += 34.0;
+        if self.s.info_all {
+            y = self.draw_all_details(g, reg, &mut vals, &c, x, y, cw);
+        }
+        g.pop_clip();
+        self.ui.info_vals = vals;
+        self.ui.info_max_scroll = (y + scroll + 16.0 - h).max(0.0);
+        if self.ui.info_scroll > self.ui.info_max_scroll {
+            self.ui.info_scroll = self.ui.info_max_scroll;
+        }
+        // a thin bar shows where in the panel one is
+        if self.ui.info_max_scroll > 0.0 {
+            let view = h - TOP_H;
+            let total = view + self.ui.info_max_scroll;
+            let bh = (view * view / total).max(24.0);
+            let by = TOP_H + (view - bh) * (self.ui.info_scroll / self.ui.info_max_scroll);
+            g.fill_round(rect(r.right - 5.0, by, 3.0, bh), 1.5, hexa(0xFFFFFF, 0.18));
+        }
+    }
+
+    /// One "name: value" row; long values wrap. A click copies the value.
+    #[allow(clippy::too_many_arguments)]
+    fn info_row(&self, g: &mut Gfx, reg: &mut Reg, vals: &mut Vec<String>, x: f32, y: f32, cw: f32, kw: f32, k: &str, v: &str) -> f32 {
+        if v.is_empty() {
+            return y;
+        }
+        let vx = if kw > 0.0 { x + kw + 2.0 } else { x };
+        let vw = cw - (vx - x);
+        let kh = if k.is_empty() { 0.0 } else { g.measure_wrap(k, Font::Small, kw) };
+        let vh = g.measure_wrap(v, Font::Small, vw).min(16.0 * 6.0);
+        let rh = kh.max(vh).max(17.0) + 4.0;
+        let row = rect(x - 8.0, y, cw + 16.0, rh);
+        let i = vals.len();
+        vals.push(v.to_string());
+        // only rows that can be seen take part in painting and clicking
+        if row.bottom >= TOP_H && row.top <= g.size().1 {
+            if self.ui.hover == Hit::InfoRow(i) {
+                g.fill_round(row, 5.0, HOVER);
+            }
+            if !k.is_empty() {
+                g.text_wrap(k, Font::Small, rect(x, y + 2.0, kw, rh), T2);
+            }
+            g.text_wrap(v, Font::Small, rect(vx, y + 2.0, vw, vh + 2.0), T1);
+            if row.top >= TOP_H {
+                reg.push((row, Hit::InfoRow(i)));
+            }
+        }
+        y + rh
+    }
+
+    /// File data, every track with all values, tags, chapters, and what Windows knows.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_all_details(&mut self, g: &mut Gfx, reg: &mut Reg, vals: &mut Vec<String>, c: &crate::app::Cur, x: f32, mut y: f32, cw: f32) -> f32 {
+        let kw = 116.0;
+        let caps = |g: &mut Gfx, y: &mut f32, t: &str| {
+            *y += 10.0;
+            g.text(t, Font::Caps, rect(x, *y, cw, 16.0), T3, Align::Left);
+            *y += 20.0;
+        };
+        if c.url.is_none() {
+            caps(g, &mut y, tx("DATEI", "FILE"));
+            for (k, v) in crate::details::file_rows(&c.path) {
+                y = self.info_row(g, reg, vals, x, y, cw, kw, &k, &v);
+            }
+            // checksum on request: it reads the whole file
+            let sum = self.checksum.lock().ok().and_then(|g| g.as_ref().filter(|(p, _)| *p == c.path).map(|(_, s)| s.clone()));
+            match sum {
+                Some(Some(s)) => y = self.info_row(g, reg, vals, x, y, cw, kw, "SHA-256", &s),
+                Some(None) => y = self.info_row(g, reg, vals, x, y, cw, kw, "SHA-256", tx("wird berechnet …", "computing …")),
+                None => {
+                    g.text("SHA-256", Font::Small, rect(x, y + 2.0, kw, 20.0), T2, Align::Left);
+                    let t = tx("Berechnen", "Compute");
+                    let lw = g.measure(t, Font::Small) + 16.0;
+                    let lr = rect(x + kw + 2.0 - 8.0, y, lw, 24.0);
+                    if self.ui.hover == Hit::Checksum {
+                        g.fill_round(lr, 6.0, HOVER);
+                    }
+                    g.text(t, Font::Small, rect(x + kw + 2.0, y, lw, 24.0), ACCENT, Align::Left);
+                    if lr.top >= TOP_H {
+                        reg.push((lr, Hit::Checksum));
+                    }
+                    y += 26.0;
+                }
+            }
+        }
+        if self.mode == Mode::Player {
+            let tracks = self.play.track_raw.list().to_vec();
+            for t in &tracks {
+                let kind = t.get("type").str();
+                let name = match kind.as_str() {
+                    "video" if t.get("albumart").flag() => tx("COVER", "COVER"),
+                    "video" => "VIDEO",
+                    "audio" => "AUDIO",
+                    "sub" => tx("UNTERTITEL", "SUBTITLES"),
+                    _ => continue,
+                };
+                let sel = if t.get("selected").flag() { tx(" · AKTIV", " · ACTIVE") } else { "" };
+                caps(g, &mut y, &format!("{} {} {}{sel}", tx("SPUR", "TRACK"), t.get("id").i64(), name));
+                let mut rows: Vec<(String, String)> = Vec::new();
+                let codec = t.get("codec").str();
+                let desc = t.get("codec-desc").str();
+                rows.push(("Codec".into(), if desc.is_empty() || desc == codec { codec.clone() } else { format!("{desc} ({codec})") }));
+                let prof = t.get("codec-profile").str();
+                if !prof.is_empty() {
+                    rows.push((tx("Profil", "Profile").into(), prof));
+                }
+                rows.push((tx("Titel", "Title").into(), t.get("title").str()));
+                let lang = t.get("lang").str();
+                if !lang.is_empty() {
+                    rows.push((tx("Sprache", "Language").into(), format!("{} ({lang})", lang_name(&lang))));
+                }
+                let (dw, dh) = (t.get("demux-w").i64(), t.get("demux-h").i64());
+                if dw > 0 {
+                    rows.push((tx("Auflösung", "Resolution").into(), format!("{dw} × {dh}")));
+                }
+                let fps = t.get("demux-fps").f64();
+                if fps > 0.0 {
+                    rows.push((tx("Bildrate", "Frame rate").into(), format!("{} fps", util::dec(fps, if fps.fract().abs() < 0.01 { 0 } else { 3 }))));
+                }
+                let chs = t.get("demux-channels").str();
+                let chn = t.get("demux-channel-count").i64();
+                if chn > 0 {
+                    rows.push((tx("Kanäle", "Channels").into(), if chs.is_empty() { channels(chn) } else { format!("{} ({chs})", channels(chn)) }));
+                }
+                let sr = t.get("demux-samplerate").i64();
+                if sr > 0 {
+                    rows.push((tx("Abtastrate", "Sample rate").into(), format!("{} Hz", sr)));
+                }
+                let br = t.get("demux-bitrate").i64();
+                if br > 0 {
+                    rows.push(("Bitrate".into(), format!("{} kbit/s", br / 1000)));
+                }
+                let mut flags = Vec::new();
+                if t.get("default").flag() {
+                    flags.push(tx("Standard", "default"));
+                }
+                if t.get("forced").flag() {
+                    flags.push(tx("erzwungen", "forced"));
+                }
+                if t.get("hearing-impaired").flag() {
+                    flags.push(tx("für Hörgeschädigte", "hearing impaired"));
+                }
+                if t.get("visual-impaired").flag() {
+                    flags.push(tx("Audiodeskription", "audio description"));
+                }
+                if !flags.is_empty() {
+                    rows.push((tx("Merkmale", "Flags").into(), flags.join(" · ")));
+                }
+                rows.push((tx("Externe Datei", "External file").into(), t.get("external-filename").str()));
+                for (k, v) in rows {
+                    y = self.info_row(g, reg, vals, x, y, cw, kw, &k, &v);
+                }
+            }
+            if let mpv::Node::Map(tags) = self.play.meta_raw.clone() {
+                if !tags.is_empty() {
+                    caps(g, &mut y, "TAGS");
+                    for (k, v) in tags.iter().take(200) {
+                        let v = match v {
+                            mpv::Node::Str(s) => s.clone(),
+                            mpv::Node::I64(i) => i.to_string(),
+                            mpv::Node::F64(f) => util::dec(*f, 3),
+                            mpv::Node::Flag(b) => b.to_string(),
+                            _ => continue,
+                        };
+                        y = self.info_row(g, reg, vals, x, y, cw, kw, &k.to_lowercase(), &v);
+                    }
+                }
+            }
+            if !self.play.chapters.is_empty() {
+                caps(g, &mut y, tx("KAPITEL", "CHAPTERS"));
+                let chapters = self.play.chapters.clone();
+                for (i, (t, title)) in chapters.iter().enumerate() {
+                    let title = if title.is_empty() { format!("{} {}", tx("Kapitel", "Chapter"), i + 1) } else { title.clone() };
+                    y = self.info_row(g, reg, vals, x, y, cw, 64.0, &util::fmt_time(*t), &title);
+                }
+            }
+        }
+        if c.url.is_none() {
+            self.want_details();
+            let props = self.details.lock().ok().and_then(|g| g.as_ref().filter(|(p, _)| *p == c.path).map(|(_, v)| v.iter().map(|p| (p.group, p.name.clone(), p.value.clone())).collect::<Vec<_>>()));
+            match props {
+                None => {
+                    y += 8.0;
+                    g.text(tx("Windows-Angaben werden gelesen …", "Reading what Windows knows …"), Font::Small, rect(x, y, cw, 20.0), T3, Align::Left);
+                    y += 24.0;
+                }
+                Some(list) => {
+                    let mut last = None;
+                    for (grp, k, v) in list {
+                        if last != Some(grp) {
+                            caps(g, &mut y, grp.title());
+                            last = Some(grp);
+                        }
+                        y = self.info_row(g, reg, vals, x, y, cw, kw, &k, &v);
+                    }
+                }
+            }
+        }
+        y
     }
 
     // ============================================================ start page
@@ -2343,6 +2564,12 @@ impl App {
         if self.ui.menu.is_some() || self.ui.confirm.is_some() {
             return;
         }
+        // over the info panel the wheel scrolls it
+        if self.info_open() && x >= self.full_view_area().right {
+            self.ui.info_scroll = (self.ui.info_scroll - notches * 60.0).clamp(0.0, self.ui.info_max_scroll);
+            self.redraw();
+            return;
+        }
         let h = self.hit_at(x, y);
         if matches!(h, Hit::Strip(_)) {
             self.go(if notches > 0.0 { -1 } else { 1 });
@@ -2450,6 +2677,15 @@ impl App {
             Hit::ConfirmNo => self.ui.confirm = None,
             Hit::UpdateButton => self.update_click(),
             Hit::MapLink => self.open_map(),
+            Hit::InfoAll => self.toggle_info_all(),
+            Hit::Checksum => self.start_checksum(),
+            Hit::InfoRow(i) => {
+                if let Some(v) = self.ui.info_vals.get(i).cloned() {
+                    win::set_clipboard_text(self.hwnd, &v);
+                    let short: String = v.chars().take(48).collect();
+                    self.osd_text(format!("{} {short}{}", tx("Kopiert:", "Copied:"), if v.chars().count() > 48 { " …" } else { "" }), '\u{E8C8}');
+                }
+            }
             Hit::UpdateMode(m) => {
                 self.s.update_mode = m as u8;
                 self.s.save();
@@ -2535,7 +2771,7 @@ impl App {
                 m.set_str("hwdec", if s.hwdec { "auto-safe" } else { "no" });
             }
         }
-        if s.info_panel != before.info_panel || s.upscale_small != before.upscale_small {
+        if s.info_panel != before.info_panel || s.upscale_small != before.upscale_small || s.info_all != before.info_all {
             self.after_layout_change();
         }
         if s.sort != before.sort && !self.list.is_empty() {

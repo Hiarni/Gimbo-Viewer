@@ -3447,10 +3447,11 @@ impl App {
             return;
         }
         if h == Hit::None {
-            // a click on the video pauses, once it is clear it is no double click
+            // a click on the video pauses, once it is clear it is no double click: as long as Windows
+            // itself waits for the second click (shorter and a quick double click paused as well)
             if self.mode == Mode::Player && !self.play.still && self.ui.menu.is_none() {
                 self.ui.click_pending = true;
-                let t = unsafe { GetDoubleClickTime() }.min(260);
+                let t = unsafe { GetDoubleClickTime() }.clamp(200, 900);
                 unsafe {
                     let _ = SetTimer(Some(self.hwnd), TIMER_CLICK, t, None);
                 }

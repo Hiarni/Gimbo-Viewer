@@ -73,16 +73,25 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
             } else if let Some(why) = too_large(&archive) {
                 Err(why)
             } else {
-                let _ = std::fs::remove_dir_all(&dir);
-                let _ = std::fs::create_dir_all(&dir);
+                // into a folder of this window's own, which takes the shared name only when
+                // complete: another window opening the same archive meanwhile never sees a half
+                let work = dir.with_extension(format!("part{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&work);
+                let _ = std::fs::create_dir_all(&work);
                 let t = util::now();
-                if util::untar(&archive, &dir) || walk(&dir, &archive).first().is_some() {
+                if util::untar(&archive, &work) || walk(&work, &archive).first().is_some() {
                     // (a damaged archive may still give its first pictures)
-                    let _ = std::fs::write(&mark, b"");
+                    let _ = std::fs::write(work.join(".gimbo-done"), b"");
+                    if !mark.exists() {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        let _ = std::fs::rename(&work, &dir);
+                    }
+                    // still here when another window was done first
+                    let _ = std::fs::remove_dir_all(&work);
                     util::trace(&format!("Archiv entpackt in {:.0} ms", (util::now() - t) * 1000.0));
-                    Ok(dir)
+                    if mark.exists() { Ok(dir) } else { Err(util::tx("Das Archiv lässt sich nicht im Zwischenspeicher ablegen", "The archive cannot be put in the cache").to_string()) }
                 } else {
-                    let _ = std::fs::remove_dir_all(&dir);
+                    let _ = std::fs::remove_dir_all(&work);
                     Err(util::tx(
                         "Das Archiv lässt sich nicht entpacken (beschädigt, mit Kennwort oder in einem Format, das Windows nicht kennt)",
                         "The archive cannot be unpacked (damaged, protected by a password, or in a format Windows does not know)",
@@ -135,14 +144,19 @@ pub fn cleanup() {
             let Ok(rd) = std::fs::read_dir(util::cache_dir().join("archive")) else { return };
             let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 3600);
             for e in rd.flatten() {
-                let mark = e.path().join(".gimbo-done");
-                let used = std::fs::metadata(&mark).and_then(|m| m.modified()).ok();
-                if used.is_none_or(|t| t < old) {
+                if stale(&e.path(), old) {
                     let _ = std::fs::remove_dir_all(e.path());
                 }
             }
         })
         .ok();
+}
+
+/// Not used since `old`: by the mark of the last opening, or (while another window still
+/// unpacks, or after a crash in the middle) by the folder's own last change.
+fn stale(dir: &Path, old: std::time::SystemTime) -> bool {
+    let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    changed(&dir.join(".gimbo-done")).or_else(|| changed(dir)).is_none_or(|t| t < old)
 }
 
 /// Opening counts as use (for the cleanup).
@@ -153,6 +167,20 @@ pub fn touch(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unpacking_now_is_not_stale() {
+        let d = std::env::temp_dir().join("gimbo-stale-test");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 3600);
+        // just begun (no mark yet): stays
+        assert!(!stale(&d, old));
+        // done and used: stays; and everything counts as old against a later day
+        touch(&d);
+        assert!(!stale(&d, old));
+        assert!(stale(&d, std::time::SystemTime::now() + std::time::Duration::from_secs(60)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[test]
     fn sizes_from_the_list() {
         let list = "-rw-rw-r--  0 0      0           6 Dez 21 11:03 sub dir/a.txt\ndrwxr-xr-x  0 0      0           0 Dez 21 11:03 sub dir/\n-rw-rw-r--  0 0      0      123456 Dez 21 11:03 a b.bin\n";

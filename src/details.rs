@@ -264,7 +264,7 @@ pub fn file_rows(path: &Path) -> Vec<(String, String)> {
     rows
 }
 
-fn group_digits(v: u64) -> String {
+pub fn group_digits(v: u64) -> String {
     let s = v.to_string();
     let sep = if util::german() { '.' } else { ',' };
     let mut out = String::new();

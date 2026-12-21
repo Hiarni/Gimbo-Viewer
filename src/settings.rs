@@ -28,6 +28,10 @@ pub struct Settings {
     pub next_video: bool,
     /// even out loud and quiet passages (dynaudnorm)
     pub normalize: bool,
+    /// 3D models turn slowly by themselves
+    pub model_spin: bool,
+    /// 3D models are shown
+    pub models: bool,
     /// live and motion photos get a play button
     pub live_photos: bool,
     /// archives and comics open like a folder
@@ -107,6 +111,8 @@ impl Default for Settings {
             next_audio: true,
             next_video: false,
             normalize: false,
+            model_spin: false,
+            models: true,
             live_photos: true,
             archives: true,
             pdf_own: true,
@@ -196,6 +202,8 @@ impl Settings {
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
                 "normalize" => s.normalize = b(v),
+                "model_spin" => s.model_spin = b(v),
+                "models" => s.models = b(v),
                 "live_photos" => s.live_photos = b(v),
                 "archives" => s.archives = b(v),
                 "pdf_own" => s.pdf_own = b(v),
@@ -276,6 +284,8 @@ impl Settings {
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
         kv("normalize", o(self.normalize).into());
+        kv("model_spin", o(self.model_spin).into());
+        kv("models", o(self.models).into());
         kv("live_photos", o(self.live_photos).into());
         kv("archives", o(self.archives).into());
         kv("pdf_own", o(self.pdf_own).into());

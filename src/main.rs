@@ -11,6 +11,7 @@ mod gfx;
 mod jpeg;
 mod json;
 mod media;
+mod model;
 mod mpv;
 mod net;
 mod pdf;

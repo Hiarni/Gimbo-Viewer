@@ -249,6 +249,18 @@ pub fn rows() -> Vec<SRow> {
         },
         SRow {
             group: g_doc,
+            label: ("3D-Modelle anzeigen", "Show 3D models"),
+            desc: ("STL, OBJ, PLY und glTF: Ziehen dreht, Umschalt+Ziehen verschiebt, Mausrad zoomt, 0 setzt zurück", "STL, OBJ, PLY and glTF: drag turns, Shift+drag moves, the wheel zooms, 0 resets"),
+            kind: Toggle(|s| s.models, |s, v| s.models = v),
+        },
+        SRow {
+            group: g_doc,
+            label: ("3D-Modelle langsam drehen", "Turn 3D models slowly"),
+            desc: ("Das Modell dreht sich von selbst, Leertaste hält es an", "The model turns by itself, Space stops it"),
+            kind: Toggle(|s| s.model_spin, |s, v| s.model_spin = v),
+        },
+        SRow {
+            group: g_doc,
             label: ("Live-Fotos abspielen", "Play live photos"),
             desc: ("Fotos mit kurzem Video (iPhone, Pixel, Galaxy) bekommen einen Abspielknopf, Taste L", "Photos with a short video (iPhone, Pixel, Galaxy) get a play button, key L"),
             kind: Toggle(|s| s.live_photos, |s, v| s.live_photos = v),
@@ -458,7 +470,7 @@ impl App {
         BG[self.s.background.min(2) as usize]
     }
 
-    fn strip_visible(&self) -> bool {
+    pub fn strip_visible(&self) -> bool {
         self.s.filmstrip
             && self.list.len() > 1
             && (matches!(self.mode, Mode::Picture | Mode::Svg | Mode::Doc) || (self.mode == Mode::Player && self.play.still) || self.mode == Mode::Failed)
@@ -486,6 +498,7 @@ impl App {
         let mut reg: Reg = Vec::new();
         let mut anim = more;
         if needed {
+            anim |= self.render_model(&g, now);
             g.begin(if video { hexa(0, 0.0) } else { self.bg() });
             let (w, h) = g.size();
             anim |= self.draw_content(&mut g, &mut reg, now);
@@ -838,6 +851,14 @@ impl App {
             Some(Doc::Text(_)) => self.draw_text_doc(g, area, top, bottom),
             Some(Doc::Font(_)) => self.draw_font_doc(g, area, top, bottom),
             Some(Doc::Pdf(_)) => self.draw_pdf(g, area, top, bottom),
+            Some(Doc::Model(m)) => {
+                let r = rect(area.left, top, gfx::rw(&area), bottom - top);
+                if let Some(b) = m.gpu.as_ref().and_then(|x| x.bitmap()) {
+                    g.draw_bitmap(b, r, 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                } else if m.failed {
+                    g.text(tx("Die Grafikkarte kann das Modell nicht darstellen", "The graphics card cannot draw the model"), Font::Ui, rect(r.left, (r.top + r.bottom) / 2.0 - 11.0, gfx::rw(&r), 22.0), T2, Align::Center);
+                }
+            }
             Some(Doc::Busy(_)) | None => {}
         }
     }
@@ -1003,7 +1024,14 @@ impl App {
         let hv = self.ui.hover;
         let text = matches!(self.doc, Some(Doc::Text(_)));
         let pdf = matches!(self.doc, Some(Doc::Pdf(_)));
+        let model = matches!(self.doc, Some(Doc::Model(_)));
         let mut items: Vec<(char, Hit, bool)> = Vec::new();
+        if model {
+            items.push(('\u{E71F}', Hit::ModelSmaller, false));
+            items.push(('\u{E8A3}', Hit::ModelLarger, false));
+            items.push(('\u{E72C}', Hit::ModelReset, false));
+            items.push(('\u{E7AD}', Hit::ModelSpin, self.s.model_spin));
+        }
         if pdf {
             items.push(('\u{E71F}', Hit::PdfSmaller, false));
             items.push(('\u{E8A3}', Hit::PdfLarger, false));
@@ -1016,7 +1044,7 @@ impl App {
             items.push(('\u{E8C8}', Hit::TextCopy, false));
         }
         items.push(('\u{E8A7}', Hit::OpenExternal, false));
-        let width = items.len() as f32 * 32.0 + 12.0 + if text || pdf { 9.0 } else { 0.0 };
+        let width = items.len() as f32 * 32.0 + 12.0 + if text || pdf || model { 9.0 } else { 0.0 };
         let x0 = area.left + (gfx::rw(&area) - width) / 2.0;
         let y0 = bottom - 16.0 - 42.0;
         let r = rect(x0, y0, width, 42.0);
@@ -1026,7 +1054,7 @@ impl App {
         reg.push((r, Hit::Swallow));
         let mut x = x0 + 6.0;
         for (i, (glyph, hit, on)) in items.into_iter().enumerate() {
-            if (text && i == 4) || (pdf && i == 3) {
+            if (text && i == 4) || (pdf && i == 3) || (model && i == 4) {
                 g.fill(rect(x + 4.0, y0 + 12.0, 1.0, 18.0), STROKE);
                 x += 9.0;
             }
@@ -1263,6 +1291,10 @@ impl App {
                 Some(Doc::Font(f)) => parts.push(format!("{} {}", f.faces.len(), if f.faces.len() == 1 { tx("Schnitt", "style") } else { tx("Schnitte", "styles") })),
                 Some(Doc::Preview(_)) => parts.push(util::ext_lower(&c.path).to_ascii_uppercase()),
                 Some(Doc::Pdf(v)) => parts.push(format!("{} {} / {}", tx("Seite", "Page"), v.current + 1, v.pdf.pages)),
+                Some(Doc::Model(m)) => {
+                    parts.push(m.mesh.format.to_string());
+                    parts.push(format!("{} {}", crate::details::group_digits(m.mesh.tris() as u64), tx("Dreiecke", "triangles")));
+                }
                 Some(Doc::Busy(_)) | None => {}
             },
             Mode::Player => {
@@ -1584,6 +1616,7 @@ impl App {
                     Kind::Font => '\u{E8D2}',
                     Kind::Archive => '\u{F012}',
                     Kind::Disc => '\u{E958}',
+                    Kind::Model => '\u{F158}',
                     _ => '\u{E91B}',
                 };
                 g.icon(glyph, Font::IconSmall, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, T3);
@@ -1777,6 +1810,13 @@ impl App {
                     Some(Doc::Preview(_)) => {
                         rows.push((tx("Art", "Kind").into(), util::ext_lower(&c.path).to_ascii_uppercase()));
                         rows.push((tx("Anzeige", "Shown by").into(), tx("Vorschau von Windows", "Windows preview").into()));
+                    }
+                    Some(Doc::Model(m)) => {
+                        rows.push((tx("Format", "Format").into(), m.mesh.format.into()));
+                        rows.push((tx("Dreiecke", "Triangles").into(), crate::details::group_digits(m.mesh.tris() as u64)));
+                        rows.push((tx("Punkte", "Points").into(), crate::details::group_digits(m.mesh.points as u64)));
+                        let d = m.mesh.dims;
+                        rows.push((tx("Maße", "Dimensions").into(), format!("{} × {} × {}", num3(d[0]), num3(d[1]), num3(d[2]))));
                     }
                     Some(Doc::Busy(_)) | None => {}
                 }
@@ -2751,6 +2791,11 @@ impl App {
                 let f = ((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64;
                 self.set_volume(f * 100.0);
             }
+            Drag::Pan { x: px, y: py, .. } if self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Model(_))) => {
+                let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
+                self.model_orbit(x - px, y - py, shift);
+                self.ui.drag = Drag::Pan { x, y, moved: true };
+            }
             Drag::Pan { x: px, y: py, moved: m } => {
                 let (dx, dy) = (x - px, y - py);
                 if m || dx.abs() + dy.abs() > 3.0 {
@@ -2945,6 +2990,7 @@ impl App {
             Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) && ctrl => self.change_text_size(if notches > 0.0 { 1 } else { -1 }),
             Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) => self.doc_scroll_by(-notches * 3.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Font(_))) => self.doc_scroll_by(-notches * 90.0),
+            Mode::Doc if matches!(self.doc, Some(Doc::Model(_))) => self.model_zoom(if notches > 0.0 { 1.12 } else { 1.0 / 1.12 }),
             Mode::Doc if matches!(self.doc, Some(Doc::Pdf(_))) && ctrl => self.pdf_zoom(if notches > 0.0 { 1.1 } else { 1.0 / 1.1 }),
             Mode::Doc if matches!(self.doc, Some(Doc::Pdf(_))) => self.doc_scroll_by(-notches * 120.0),
             _ => {
@@ -3048,6 +3094,14 @@ impl App {
             Hit::UpdateButton => self.update_click(),
             Hit::MapLink => self.open_map(),
             Hit::OpenExternal => self.open_external(),
+            Hit::ModelSmaller => self.model_zoom(0.8),
+            Hit::ModelLarger => self.model_zoom(1.25),
+            Hit::ModelReset => self.model_zoom(0.0),
+            Hit::ModelSpin => {
+                self.s.model_spin = !self.s.model_spin;
+                self.s.save();
+                self.redraw();
+            }
             Hit::PdfSmaller => self.pdf_zoom(0.8),
             Hit::PdfLarger => self.pdf_zoom(1.25),
             Hit::PdfFit => self.pdf_zoom(0.0),
@@ -3342,4 +3396,11 @@ fn paper(w_pt: f32, h_pt: f32) -> String {
         .map(|(_, _, n)| format!(" ({n})"))
         .unwrap_or_default();
     format!("{w:.0} × {h:.0} mm{name}")
+}
+
+/// A length with three significant digits (the file's own unit is not known).
+fn num3(v: f32) -> String {
+    let a = v.abs();
+    let d = if a >= 100.0 { 0 } else if a >= 10.0 { 1 } else { 2 };
+    format!("{v:.d$}").replace('.', if crate::util::german() { "," } else { "." })
 }

@@ -30,6 +30,8 @@ pub enum Kind {
     Archive,
     /// disc image: a DVD or Blu-ray plays, anything else opens like an archive
     Disc,
+    /// STL, OBJ, PLY, glTF
+    Model,
     Other,
 }
 
@@ -85,6 +87,8 @@ pub fn kind_of_ext(ext: &str) -> Kind {
         Kind::Font
     } else if crate::docs::PREVIEW.contains(&ext) {
         Kind::Doc
+    } else if crate::model::MODEL.contains(&ext) {
+        Kind::Model
     } else if ext == "iso" {
         Kind::Disc
     } else if crate::archive::ARCHIVE.contains(&ext) {
@@ -290,6 +294,7 @@ mod tests {
         assert_eq!(kind_of(Path::new("a.docx")), Kind::Doc);
         assert_eq!(kind_of(Path::new("a.xyz")), Kind::Other);
         assert_eq!(kind_of(Path::new("a.iso")), Kind::Disc);
+        assert_eq!(kind_of(Path::new("a.STL")), Kind::Model);
         assert!(is_url("https://example.com/v.mp4"));
     }
     #[test]

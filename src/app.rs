@@ -35,6 +35,8 @@ pub const WM_DETAILS: u32 = WM_APP + 10;
 pub const WM_PDF: u32 = WM_APP + 11;
 /// an archive is unpacked
 pub const WM_ARCHIVE: u32 = WM_APP + 12;
+/// a 3D model is read
+pub const WM_MODEL: u32 = WM_APP + 13;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
@@ -63,7 +65,23 @@ pub enum Doc {
     Pdf(PdfView),
     /// waiting for something (an archive being unpacked)
     Busy(String),
+    Model(ModelView),
 }
+
+/// A 3D model on screen and how it is looked at.
+pub struct ModelView {
+    pub mesh: crate::model::Mesh,
+    pub gpu: Option<crate::model::Gpu>,
+    pub failed: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+    pub pan: (f32, f32),
+    pub spun: f64,
+}
+
+pub const MODEL_YAW: f32 = 0.6;
+pub const MODEL_PITCH: f32 = 0.35;
 
 /// A PDF on screen: pages as bitmaps in the width they were asked for.
 pub struct PdfView {
@@ -235,6 +253,10 @@ pub enum Hit {
     Checksum,
     OpenExternal,
     Live,
+    ModelSmaller,
+    ModelLarger,
+    ModelReset,
+    ModelSpin,
     PdfSmaller,
     PdfLarger,
     PdfFit,
@@ -457,6 +479,8 @@ pub struct App {
     /// playing a live photo: back to the picture at the end
     live_playing: bool,
     arc_tx: Sender<crate::archive::Done>,
+    model_tx: Sender<crate::model::Loaded>,
+    model_rx: Receiver<crate::model::Loaded>,
     arc_rx: Receiver<crate::archive::Done>,
 }
 
@@ -505,6 +529,7 @@ impl App {
         let (list_tx, list_rx) = channel();
         let (pdf_tx, pdf_rx) = std::sync::mpsc::channel();
         let (arc_tx, arc_rx) = std::sync::mpsc::channel();
+        let (model_tx, model_rx) = std::sync::mpsc::channel();
         let (mpv_tx, mpv_rx) = channel();
         App {
             hwnd,
@@ -622,6 +647,8 @@ impl App {
             live: None,
             live_playing: false,
             arc_tx,
+            model_tx,
+            model_rx,
             arc_rx,
         }
     }
@@ -712,6 +739,97 @@ impl App {
                 self.redraw();
             }
             None => self.fail(tx("Diese Schriftdatei kann Windows nicht lesen", "Windows cannot read this font file").into()),
+        }
+    }
+
+    fn open_model(&mut self, path: &Path) {
+        self.stop_player();
+        self.svg = None;
+        self.mode = Mode::Doc;
+        self.doc = Some(Doc::Busy(tx("Modell wird gelesen …", "Reading the model …").into()));
+        crate::model::load(path.to_path_buf(), self.model_tx.clone(), self.hwnd, WM_MODEL);
+        self.redraw();
+    }
+
+    pub fn on_model(&mut self) {
+        while let Ok((path, r)) = self.model_rx.try_recv() {
+            if self.cur.as_ref().map(|c| &c.path) != Some(&path) || self.mode != Mode::Doc {
+                continue;
+            }
+            match r {
+                Ok(mesh) => {
+                    self.doc = Some(Doc::Model(ModelView { mesh, gpu: None, failed: false, yaw: MODEL_YAW, pitch: MODEL_PITCH, zoom: 1.0, pan: (0.0, 0.0), spun: util::now() }));
+                    self.redraw();
+                }
+                Err(e) => self.fail(e),
+            }
+        }
+    }
+
+    /// Draws the model into its texture (before the 2D frame starts).
+    pub fn render_model(&mut self, g: &crate::gfx::Gfx, now: f64) -> bool {
+        if self.mode != Mode::Doc {
+            return false;
+        }
+        let a = self.view_area();
+        let strip = if self.strip_visible() { crate::ui::STRIP_H } else { 0.0 };
+        let (w, h) = (((gfx::rw(&a)) * g.scale) as u32, ((a.bottom - strip - crate::ui::TOP_H) * g.scale).max(1.0) as u32);
+        let spin = self.s.model_spin && !matches!(self.ui.drag, Drag::Pan { moved: true, .. });
+        let Some(Doc::Model(m)) = &mut self.doc else { return false };
+        if spin {
+            m.yaw += ((now - m.spun).min(0.1) * 0.45) as f32;
+        }
+        m.spun = now;
+        if m.failed {
+            return false;
+        }
+        if m.gpu.as_ref().is_some_and(|x| !x.same_device(&g.d3d)) {
+            m.gpu = None;
+        }
+        if m.gpu.is_none() {
+            match crate::model::Gpu::new(&g.d3d, &m.mesh) {
+                Ok(x) => m.gpu = Some(x),
+                Err(e) => {
+                    util::trace(&format!("3D: {}", e.message()));
+                    m.failed = true;
+                    return false;
+                }
+            }
+        }
+        let (yaw, pitch, zoom, pan) = (m.yaw, m.pitch, m.zoom, m.pan);
+        if let Some(x) = &mut m.gpu {
+            if let Err(e) = x.render(&g.d3d, &g.ctx, w, h, yaw, pitch, zoom, pan) {
+                util::trace(&format!("3D: {}", e.message()));
+            }
+        }
+        spin
+    }
+
+    pub fn model_orbit(&mut self, dx: f32, dy: f32, shift: bool) {
+        let k = 2.0 / gfx::rh(&self.full_view_area()).max(100.0);
+        if let Some(Doc::Model(m)) = &mut self.doc {
+            if shift {
+                m.pan.0 += dx * k;
+                m.pan.1 -= dy * k;
+            } else {
+                m.yaw -= dx * 0.008;
+                m.pitch = (m.pitch - dy * 0.008).clamp(-1.55, 1.55);
+            }
+            self.redraw();
+        }
+    }
+
+    pub fn model_zoom(&mut self, f: f32) {
+        if let Some(Doc::Model(m)) = &mut self.doc {
+            if f == 0.0 {
+                m.zoom = 1.0;
+                m.yaw = MODEL_YAW;
+                m.pitch = MODEL_PITCH;
+                m.pan = (0.0, 0.0);
+            } else {
+                m.zoom = (m.zoom * f).clamp(0.2, 40.0);
+            }
+            self.redraw();
         }
     }
 
@@ -956,6 +1074,22 @@ impl App {
     fn doc_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
         if self.mode != Mode::Doc || matches!(self.doc, Some(Doc::Preview(_)) | None) {
             return false;
+        }
+        if matches!(self.doc, Some(Doc::Model(_))) {
+            match k {
+                VK_UP => self.model_orbit(0.0, -40.0, false),
+                VK_DOWN => self.model_orbit(0.0, 40.0, false),
+                VK_OEM_PLUS | VK_ADD => self.model_zoom(1.25),
+                VK_OEM_MINUS | VK_SUBTRACT => self.model_zoom(0.8),
+                VK_0 | VK_NUMPAD0 => self.model_zoom(0.0),
+                VK_SPACE => {
+                    self.s.model_spin = !self.s.model_spin;
+                    self.s.save();
+                }
+                _ => return false,
+            }
+            self.redraw();
+            return true;
         }
         if matches!(self.doc, Some(Doc::Pdf(_))) {
             match k {
@@ -1271,6 +1405,8 @@ impl App {
             Kind::MpvImage => self.play_av(e.path.to_string_lossy().into_owned(), true),
             Kind::Text => self.show_text(&e.path),
             Kind::Font => self.show_font(&e.path),
+            Kind::Model if self.s.models => self.open_model(&e.path),
+            Kind::Model => self.fail(tx("3D-Modelle sind in den Einstellungen ausgeschaltet", "3D models are turned off in the settings").into()),
             Kind::Disc if media::disc(&e.path).is_some() => self.play_av(e.path.to_string_lossy().into_owned(), false),
             Kind::Archive | Kind::Disc if self.s.archives => self.open_archive(&e.path),
             Kind::Archive | Kind::Disc => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),

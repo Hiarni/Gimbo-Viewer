@@ -2450,7 +2450,7 @@ impl App {
         if self.shot.is_some() {
             return true;
         }
-        if self.mode == Mode::Start || self.mode == Mode::Failed || self.ui.menu.is_some() || self.ui.settings || self.ui.confirm.is_some() {
+        if self.mode == Mode::Start || self.mode == Mode::Failed || self.grid.is_some() || self.ui.menu.is_some() || self.ui.settings || self.ui.confirm.is_some() {
             return true;
         }
         if self.ui.drag != Drag::None && !matches!(self.ui.drag, Drag::Pan { .. }) {

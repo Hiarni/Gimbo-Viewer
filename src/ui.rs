@@ -436,7 +436,9 @@ impl App {
         self.sync_preview();
         let video = (self.mode == Mode::Player && self.video_shown) || (self.mode == Mode::Doc && self.preview_shown);
         let busy = self.mode == Mode::Player && (!self.play.loaded || self.play.buffering);
+        // the overview covers the video: it stays, also while the video plays on behind it
         let needed = !video
+            || self.grid.is_some()
             || self.ui.fade > 0.0
             || self.ui.osd_fade > 0.0
             || self.ui.menu.is_some()
@@ -3697,7 +3699,8 @@ impl App {
         if h == Hit::None {
             // a click on the video pauses, once it is clear it is no double click: as long as Windows
             // itself waits for the second click (shorter and a quick double click paused as well)
-            if self.mode == Mode::Player && !self.play.still && self.ui.menu.is_none() && self.s.click_video == 0 {
+            // a gap between tiles of the overview is no click on the video behind it
+            if self.mode == Mode::Player && !self.play.still && self.ui.menu.is_none() && self.grid.is_none() && self.s.click_video == 0 {
                 // without a double click there is nothing to wait for
                 if self.s.dbl_click == 2 {
                     self.toggle_pause();

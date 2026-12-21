@@ -1114,9 +1114,9 @@ pub fn clipboard_files(hwnd: HWND) -> Option<Vec<PathBuf>> {
     .filter(|v| !v.is_empty())
 }
 
-/// The picture at full resolution as a device-independent bitmap.
-pub fn copy_image_file(hwnd: HWND, path: &Path, _color: bool) -> bool {
-    let Some((w, h, px)) = decode_bgra(path) else { return false };
+/// The picture at full resolution as a device-independent bitmap, as it is on screen (EXIF orientation, `rot` quarter turns, mirror).
+pub fn copy_image_file(hwnd: HWND, path: &Path, rot: u8, flip: bool) -> bool {
+    let Some((w, h, px)) = crate::edit::upright_bgra(path, rot, flip) else { return false };
     let header = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
         biWidth: w as i32,
@@ -1144,22 +1144,6 @@ pub fn copy_image_file(hwnd: HWND, path: &Path, _color: bool) -> bool {
         true
     })
     .unwrap_or(false)
-}
-
-fn decode_bgra(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-    unsafe {
-        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let w = WStr::new(path);
-        let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
-        let frame = dec.GetFrame(0).ok()?;
-        let conv = f.CreateFormatConverter().ok()?;
-        conv.Initialize(&frame, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
-        let (mut cw, mut ch) = (0, 0);
-        conv.GetSize(&mut cw, &mut ch).ok()?;
-        let mut buf = vec![0u8; (cw * ch * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), cw * 4, &mut buf).ok()?;
-        Some((cw, ch, buf))
-    }
 }
 
 // ---------------------------------------------------------------- screenshot of the window

@@ -4112,7 +4112,7 @@ impl App {
     fn copy_image(&mut self) {
         let Some(c) = self.cur.clone() else { return };
         if self.mode == Mode::Picture {
-            if win::copy_image_file(self.hwnd, &c.path, self.s.color_manage) {
+            if win::copy_image_file(self.hwnd, &c.path, self.rot, self.flip) {
                 self.osd(tx("Bild kopiert", "Picture copied"), '\u{E8C8}');
             }
         } else if self.mode == Mode::Player && self.play.has_video {
@@ -4121,7 +4121,7 @@ impl App {
                 let tmp = std::env::temp_dir().join("GimboViewer-frame.png");
                 let _ = std::fs::remove_file(&tmp);
                 m.command_wait(&["screenshot-to-file", &tmp.to_string_lossy(), "video"]);
-                if tmp.is_file() && win::copy_image_file(self.hwnd, &tmp, false) {
+                if tmp.is_file() && win::copy_image_file(self.hwnd, &tmp, 0, false) {
                     self.osd(tx("Standbild kopiert", "Frame copied"), '\u{E8C8}');
                 }
             }

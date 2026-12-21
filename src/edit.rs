@@ -147,6 +147,31 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
     Ok(())
 }
 
+/// The picture as it is on screen (EXIF orientation, turn, mirror) as 32 bit BGRA rows, top
+/// first: for the clipboard.
+pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let w = WStr::new(src);
+        let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
+        let mut source: IWICBitmapSource = frame.into();
+        if o != 1 {
+            let fr = f.CreateBitmapFlipRotator().ok()?;
+            fr.Initialize(&source, wic_transform(o)).ok()?;
+            source = fr.into();
+        }
+        let conv = f.CreateFormatConverter().ok()?;
+        conv.Initialize(&source, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+        let (mut cw, mut ch) = (0, 0);
+        conv.GetSize(&mut cw, &mut ch).ok()?;
+        let mut buf = vec![0u8; (cw as usize) * (ch as usize) * 4];
+        conv.CopyPixels(std::ptr::null(), cw * 4, &mut buf).ok()?;
+        Some((cw, ch, buf))
+    }
+}
+
 /// The WIC part of `save_as`; its objects (which hold `src` open) are gone when it returns.
 fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool) -> Result<(), String> {
     let e = |e: windows::core::Error| e.message();
@@ -298,6 +323,10 @@ mod tests {
             }
             p
         };
+        // the clipboard gets the picture upright and turned like the view
+        let flat0 = write("quer.png", GUID_WICPixelFormat8bppGray, 8);
+        assert_eq!(super::upright_bgra(&flat0, 0, false).map(|p| (p.0, p.1)), Some((4, 2)));
+        assert_eq!(super::upright_bgra(&flat0, 1, false).map(|p| (p.0, p.1)), Some((2, 4)));
         let deep = write("tief.png", GUID_WICPixelFormat16bppGray, 16);
         let before = std::fs::read(&deep).unwrap();
         assert!(super::save_rotation(&deep, 1, false).is_err());

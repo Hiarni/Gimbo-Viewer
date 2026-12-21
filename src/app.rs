@@ -263,6 +263,8 @@ pub enum Hit {
     Strip(usize),
     StripToggle,
     Recent(usize),
+    /// the × on a recent file: take it out of the list
+    RecentRemove(usize),
     Open,
     Paste,
     MenuItem(usize),
@@ -1749,7 +1751,7 @@ impl App {
             if self.mode == Mode::Player && !self.play.still && self.play.loaded {
                 let key = cur.url.clone().unwrap_or_else(|| cur.path.to_string_lossy().into_owned());
                 let pos = if self.play.eof { 0.0 } else { self.play.time };
-                if self.play.duration >= 60.0 || cur.url.is_some() {
+                if self.s.history && (self.play.duration >= 60.0 || cur.url.is_some()) {
                     let tracks = if self.s.remember_tracks { self.chosen_tracks() } else { (0, 0) };
                     settings::touch_recent_tracks(&mut self.recent, &key, pos, self.play.duration, tracks);
                 }
@@ -1792,7 +1794,7 @@ impl App {
         }
         // files inside an unpacked archive are not worth remembering (the archive is)
         let in_archive = self.archive.as_ref().is_some_and(|(_, d)| e.path.starts_with(d));
-        if !in_archive && (e.kind.is_image() || !e.kind.is_av()) {
+        if self.s.history && !in_archive && (e.kind.is_image() || !e.kind.is_av()) {
             settings::touch_recent(&mut self.recent, &e.path.to_string_lossy(), 0.0, 0.0);
         }
         self.prefetch();
@@ -2422,7 +2424,7 @@ impl App {
                     c if self.ui.settings && self.ui.edit != 0 && c.is_alphanumeric() => self.on_char(c),
                     // the hint of a button: the first one found of these
                     '=' => {
-                        let want = [Hit::Rotate, Hit::PlayPause, Hit::SizeTake, Hit::Settings];
+                        let want = [Hit::Recent(0), Hit::Rotate, Hit::PlayPause, Hit::SizeTake, Hit::Settings];
                         if let Some(&(r, h)) = want.iter().find_map(|w| self.ui.regions.iter().rev().find(|(_, h)| h == w)) {
                             self.ui.mx = (r.left + r.right) / 2.0;
                             self.ui.my = (r.top + r.bottom) / 2.0;
@@ -2704,7 +2706,7 @@ impl App {
         let keep_vol = (self.play.volume, self.play.muted);
         self.play = Play { volume: keep_vol.0, muted: keep_vol.1, speed: 1.0, still, ..Default::default() };
         self.cover = None;
-        let start = if !still && self.s.resume { settings::resume_pos(&self.recent, &url).unwrap_or(0.0) } else { 0.0 };
+        let start = if !still && self.s.resume && self.s.history { settings::resume_pos(&self.recent, &url).unwrap_or(0.0) } else { 0.0 };
         self.ensure_mpv();
         match &self.mpv_state {
             MpvState::Ready => self.load_av(&url, still, start),
@@ -2725,7 +2727,7 @@ impl App {
         // animated pictures follow the picture rule: small ones stay at their size
         m.set_str("video-unscaled", if still && !self.s.upscale_small { "downscale-big" } else { "no" });
         // the tracks chosen for this file last time, otherwise mpv's choice by language
-        let (aid, sid) = if still || !self.s.remember_tracks { (0, 0) } else { settings::tracks_for(&self.recent, url) };
+        let (aid, sid) = if still || !self.s.remember_tracks || !self.s.history { (0, 0) } else { settings::tracks_for(&self.recent, url) };
         let pick = |id: i64| match id {
             0 => "auto".to_string(),
             i if i < 0 => "no".to_string(),
@@ -2964,7 +2966,7 @@ impl App {
         }
         let audio = !self.play.has_video;
         let next = if audio { self.s.next_audio } else { self.s.next_video };
-        if let Some(c) = &self.cur {
+        if let Some(c) = self.cur.as_ref().filter(|_| self.s.history) {
             let key = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
             settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
         }

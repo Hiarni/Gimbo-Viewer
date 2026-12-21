@@ -160,6 +160,10 @@ pub fn rows() -> Vec<SRow> {
             Toggle(|s| s.on_top, |s, v| s.on_top = v)),
         row(0, win, ("Fenstergröße zurücksetzen", "Reset window size"), ("Startgröße, mittig auf diesem Bildschirm", "Start size, centred on this screen"), NOKEY,
             Button("Zurücksetzen", "Reset", 0)),
+        row(0, ("Verlauf", "History"), ("Zuletzt geöffnet merken", "Remember recently opened"), ("Startseite und Weitermachen an der alten Stelle; aus: es wird nichts mehr gespeichert", "Start page and resuming where you left off; off: nothing more is stored"), NOKEY,
+            Toggle(|s| s.history, |s, v| s.history = v)),
+        row(0, ("Verlauf", "History"), ("Verlauf löschen", "Clear history"), ("Alle zuletzt geöffneten Dateien und gemerkten Stellen; einzelne mit dem × auf der Startseite", "Every recently opened file and remembered position; single ones with the × on the start page"), NOKEY,
+            Button("Löschen", "Clear", 2)),
         // ---- pictures
         row(1, show, ("Filmstreifen", "Film strip"), ("Nachbarbilder unten im Fenster", "Neighbouring pictures at the bottom"), ("T", "T"),
             Toggle(|s| s.filmstrip, |s, v| s.filmstrip = v)),
@@ -2357,6 +2361,7 @@ impl App {
             .recent
             .iter()
             .enumerate()
+            .filter(|_| self.s.history)
             .filter(|(_, r)| crate::media::is_url(&r.path) || std::path::Path::new(&r.path).exists())
             .take(8)
             .map(|(i, r)| {
@@ -2448,6 +2453,13 @@ impl App {
                 g.text(name, Font::Small, rect(r.left + 8.0, r.top + 56.0, tw - 14.0, 17.0), T1, Align::Left);
                 g.text(sub, Font::Small, rect(r.left + 8.0, r.top + 71.0, tw - 14.0, 16.0), T3, Align::Left);
                 reg.push((r, Hit::Recent(*i)));
+                // take it out of the list
+                if hov || hv == Hit::RecentRemove(*i) {
+                    let xr = rect(r.right - 30.0, r.top + 6.0, 24.0, 24.0);
+                    g.fill_round(xr, 12.0, if hv == Hit::RecentRemove(*i) { hexa(0x000000, 0.75) } else { hexa(0x000000, 0.5) });
+                    g.icon('\u{E711}', Font::IconSmall, (xr.left + xr.right) / 2.0, (xr.top + xr.bottom) / 2.0, T1);
+                    reg.push((xr, Hit::RecentRemove(*i)));
+                }
             }
         }
         // keys and player state at the bottom
@@ -2540,6 +2552,7 @@ impl App {
             Hit::StripToggle => t("Filmstreifen", "Film strip", "T", "T"),
             Hit::Strip(i) | Hit::Grid(i) => file(i),
             Hit::Recent(i) => self.recent.get(i).map(|r| (r.path.clone(), String::new(), String::new())),
+            Hit::RecentRemove(_) => t("Aus dem Verlauf entfernen", "Remove from history", "", ""),
             Hit::GridClose if self.grid.is_some() => t("Übersicht schließen", "Close the overview", "G", "G"),
             Hit::GridClose => t("Übersicht aller Dateien", "Overview of all files", "G", "G"),
             Hit::GridSmaller => t("Kleinere Kacheln", "Smaller tiles", "Strg+Mausrad", "Ctrl+wheel"),
@@ -3888,6 +3901,12 @@ impl App {
                     self.open_arg(&r.path);
                 }
             }
+            Hit::RecentRemove(i) => {
+                if i < self.recent.len() {
+                    self.recent.remove(i);
+                    crate::settings::save_recent(&self.recent);
+                }
+            }
             Hit::MenuItem(i) => {
                 let a = self.ui.menu.as_ref().and_then(|m| m.items.get(i)).map(|it| it.action);
                 self.ui.menu = None;
@@ -4081,6 +4100,13 @@ impl App {
             SKind::Choice(_, _, set) => set(&mut self.s, chip),
             SKind::Button(_, _, 0) => {
                 win::reset_window(self);
+                return;
+            }
+            SKind::Button(_, _, 2) => {
+                let n = self.recent.len();
+                self.recent.clear();
+                crate::settings::save_recent(&self.recent);
+                self.osd(&format!("{} {}", n, if n == 1 { tx("Eintrag gelöscht", "entry cleared") } else { tx("Einträge gelöscht", "entries cleared") }), '\u{E74D}');
                 return;
             }
             SKind::Button(..) => {

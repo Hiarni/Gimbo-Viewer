@@ -45,6 +45,8 @@ pub struct Settings {
     pub sort: Sort,
     pub hwdec: bool,
     pub resume: bool,
+    /// remember recently opened files (start page, resuming); off: nothing new is written
+    pub history: bool,
     pub next_audio: bool,
     pub next_video: bool,
     /// even out loud and quiet passages (dynaudnorm)
@@ -149,6 +151,7 @@ impl Default for Settings {
             sort: Sort::Name,
             hwdec: true,
             resume: true,
+            history: true,
             next_audio: true,
             next_video: false,
             normalize: false,
@@ -256,6 +259,7 @@ impl Settings {
                 }
                 "hwdec" => s.hwdec = b(v),
                 "resume" => s.resume = b(v),
+                "history" => s.history = b(v),
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
                 "normalize" => s.normalize = b(v),
@@ -372,6 +376,7 @@ impl Settings {
         );
         kv("hwdec", o(self.hwdec).into());
         kv("resume", o(self.resume).into());
+        kv("history", o(self.history).into());
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
         kv("normalize", o(self.normalize).into());
@@ -463,7 +468,9 @@ fn recent_path() -> PathBuf {
 
 pub fn load_recent() -> Vec<Recent> {
     if test_run() {
-        return Vec::new();
+        // pictures of the start page: files from GIMBO_VIEWER_TEST_RECENT (separated by ;)
+        let list = std::env::var("GIMBO_VIEWER_TEST_RECENT").unwrap_or_default();
+        return list.split(';').filter(|p| !p.is_empty()).map(|p| Recent { path: p.to_string(), pos: 0.0, duration: 0.0, aid: 0, sid: 0, when: 0 }).collect();
     }
     let Ok(text) = std::fs::read_to_string(recent_path()) else { return Vec::new() };
     text.lines()

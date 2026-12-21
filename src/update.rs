@@ -24,7 +24,6 @@ pub type Ver = (u32, u32, u32);
 #[derive(Clone, Debug)]
 pub struct Release {
     pub version: Ver,
-    pub tag: String,
     pub zip_name: String,
     pub zip_url: String,
     pub size: u64,
@@ -168,7 +167,6 @@ pub fn parse_release(j: &Json, key: &str) -> Option<Release> {
         let signed = sha.as_deref().is_some_and(|sha| name.contains(&format!("-{tag}")) && is_signed(notes, name, sha, key));
         return Some(Release {
             version,
-            tag: tag.clone(),
             zip_name: name.to_string(),
             zip_url: url.to_string(),
             size: a.get("size").num() as u64,

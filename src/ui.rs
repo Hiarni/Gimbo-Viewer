@@ -3564,6 +3564,7 @@ impl App {
         self.on_mouse_move(x, y);
         let h = self.hit_at(x, y);
         self.ui.pressed = h;
+        self.ui.down = true;
         // a click hides the hint until the pointer moves to something else
         self.ui.hover_at = f64::INFINITY;
         // a click beside a text field ends typing in it
@@ -3631,6 +3632,9 @@ impl App {
         self.ui.drag = Drag::None;
         let pressed = self.ui.pressed;
         self.ui.pressed = Hit::None;
+        if !std::mem::take(&mut self.ui.down) {
+            return;
+        }
         match drag {
             Drag::Seek => {
                 let r = self.ui.seek_rect;
@@ -3684,6 +3688,7 @@ impl App {
         }
         if self.ui.click_pending {
             self.ui.click_pending = false;
+            util::trace("Klick aufs Video: Pause");
             self.toggle_pause();
         }
     }

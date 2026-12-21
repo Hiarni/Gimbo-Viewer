@@ -401,6 +401,9 @@ pub struct Ui {
     pub fade: f32,
     pub hover: Hit,
     pub pressed: Hit,
+    /// the left button went down in the window (after a double click Windows sends one more
+    /// button-up without a down: that one is no click)
+    pub down: bool,
     pub drag: Drag,
     pub regions: Vec<(Rect, Hit)>,
     pub osd: Option<(String, char, f64)>,
@@ -694,6 +697,7 @@ impl App {
                 edit_buf: String::new(),
                 key_rec: None,
                 key_conflict: None,
+                down: false,
                 tsel: None,
                 trows: Vec::new(),
                 tlay: (0.0, 1.0, false),
@@ -2479,6 +2483,22 @@ impl App {
                     }
                     // the text of the picture shown
                     '\'' => self.read_picture_text(),
+                    // one click on the middle of the window
+                    '§' => {
+                        let (w, h) = self.size();
+                        self.on_lbutton_down(w / 2.0, h / 3.0);
+                        self.on_lbutton_up(w / 2.0, h / 3.0);
+                    }
+                    // a double click on the middle of the window as Windows sends it: down, up, double, up
+                    '"' => {
+                        let (w, h) = self.size();
+                        let (x, y) = (w / 2.0, h / 3.0);
+                        self.on_lbutton_down(x, y);
+                        self.on_lbutton_up(x, y);
+                        self.on_lbutton_dbl(x, y);
+                        self.on_lbutton_up(x, y);
+                        util::trace(&format!("Doppelklick: Pause wartet {}", self.ui.click_pending));
+                    }
                     '*' => {
                         for i in 0..self.changelog.len() {
                             self.cl_open.insert(i);

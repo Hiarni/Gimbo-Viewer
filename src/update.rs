@@ -412,7 +412,8 @@ fn stage(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> R
         .into());
     }
     let _ = std::fs::remove_file(&probe);
-    let work = util::cache_dir().join("update");
+    // each window its own folder: two loading at once do not delete each other's files
+    let work = util::cache_dir().join("update").join(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let zip = work.join(&rel.zip_name);
@@ -541,7 +542,14 @@ pub fn cleanup(me: HWND) {
         }
         // another window may have an update loaded or be loading one: it is its to keep
         if !crate::win::other_running(HWND(me as *mut _)) {
-            let _ = std::fs::remove_dir_all(util::cache_dir().join("update"));
+            // (this window's own folder stays: it may have begun loading already)
+            let own = std::process::id().to_string();
+            if let Ok(rd) = std::fs::read_dir(util::cache_dir().join("update")) {
+                for e in rd.flatten().filter(|e| e.file_name().to_string_lossy() != own) {
+                    let p = e.path();
+                    let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                }
+            }
         }
     });
 }

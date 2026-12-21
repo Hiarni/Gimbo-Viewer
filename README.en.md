@@ -15,7 +15,7 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 ![Rust](https://img.shields.io/badge/Rust-Direct2D_%C2%B7_libmpv-b7410e?logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/License-GPL--3.0-f5a623)
 
-[**Download**](../../releases/latest) · [**All versions**](../../releases) · [**Changes**](CHANGELOG.en.md)
+[**Download**](../../releases/latest) · [**All versions**](../../releases) · [**Changelog**](CHANGELOG.en.md)
 
 <sub>Windows 10/11 (64-bit) · setup or portable ZIP · pictures through the Windows codecs and zune-jpeg, video and music through libmpv (mpv and FFmpeg) · no admin rights · German and English interface</sub>
 
@@ -44,10 +44,11 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 | **Archives** | Page through ZIP, 7z, RAR, TAR, CBZ, CBR and EPUB like a folder, without unpacking them yourself |
 | **3D models** | STL, OBJ, PLY, glTF and GLB with Direct3D: rotate, move, zoom, with clean edges |
 | **Overview** | All files of the folder as tiles, by month (G); find equal files and clear them up (D) |
-| **Info panel** | Size, file, colour profile, camera, histogram; if you like every detail: each track, tags, chapters, Windows properties, checksum, copy a value with a click |
+| **Info panel** | Size, file, colour profile, camera, histogram; if you like every detail: each track, tags, chapters, Windows properties, checksum, copy a value with a click; pinned, or only while the mouse is at the right edge |
 | **Film strip** | Neighbouring files at the bottom of the window, toggle with T |
 | **Resume** | Videos and songs go on where you stopped, with the tracks you had; the start view shows the files opened last |
-| **Window** | Fits the first file, snap layouts, full screen, always on top, progress and buttons in the taskbar |
+| **Window** | Opens as last time, fitting the first file or at a size of your own; snap layouts, full screen, always on top, progress and buttons in the taskbar |
+| **Controls** | Every button tells what it does and its key when you point at it; settings in tabs with a search (Ctrl+F); the right-click menu scrolls in a small window too |
 | **Updates** | Checks for new versions with the Gimbo signature; automatic on closing, as a hint only, or off; the changes are listed in the settings |
 | **Links** | Direct video and audio links; sites like YouTube with [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the PATH |
 

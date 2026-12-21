@@ -44,10 +44,11 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 | **Archive** | ZIP, 7z, RAR, TAR, CBZ, CBR und EPUB wie einen Ordner durchblättern, ohne selbst zu entpacken |
 | **3D-Modelle** | STL, OBJ, PLY, glTF und GLB mit Direct3D: drehen, verschieben, zoomen, mit sauberen Kanten |
 | **Übersicht** | Alle Dateien des Ordners als Kacheln, nach Monat geordnet (G); gleiche Dateien finden und aufräumen (D) |
-| **Info-Leiste** | Größe, Datei, Farbprofil, Kamera, Histogramm; auf Wunsch alle Details: jede Spur, Tags, Kapitel, Windows-Eigenschaften, Prüfsumme, Werte per Klick kopieren |
+| **Info-Leiste** | Größe, Datei, Farbprofil, Kamera, Histogramm; auf Wunsch alle Details: jede Spur, Tags, Kapitel, Windows-Eigenschaften, Prüfsumme, Werte per Klick kopieren; fest oder nur, solange die Maus am rechten Rand ist |
 | **Filmstreifen** | Nachbardateien unten im Fenster, mit T ein- und ausblenden |
 | **Weitermachen** | Videos und Lieder setzen dort fort, wo du aufgehört hast, mit den Spuren von damals; die Startansicht zeigt die zuletzt geöffneten Dateien |
-| **Fenster** | Passt sich ans erste Medium an, Snap-Layouts, Vollbild, immer im Vordergrund, Fortschritt und Knöpfe in der Taskleiste |
+| **Fenster** | Startet wie zuletzt, passend zum ersten Medium oder in einer eigenen Größe; Snap-Layouts, Vollbild, immer im Vordergrund, Fortschritt und Knöpfe in der Taskleiste |
+| **Bedienung** | Jeder Knopf nennt beim Darüberfahren, was er tut, und seine Taste; Einstellungen in Reitern mit Suche (Strg+F); das Rechtsklick-Menü lässt sich auch im kleinen Fenster durchblättern |
 | **Updates** | Prüft auf neue Versionen mit Gimbo-Signatur; automatisch beim Schließen, nur als Hinweis oder aus; die Änderungen stehen in den Einstellungen |
 | **Links** | Direkte Video- und Audio-Links; Seiten wie YouTube mit [yt-dlp](https://github.com/yt-dlp/yt-dlp) im PATH |
 

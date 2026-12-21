@@ -1,0 +1,51 @@
+Gimbo Viewer - Third-party notices
+==================================
+
+Gimbo Viewer is licensed under the GNU General Public License v3.0 or later
+(see LICENSE). It uses the following third-party components. Each component
+remains under its own license.
+
+
+Shipped next to GimboViewer.exe
+-------------------------------
+
+libmpv-2.dll  (playback of video, music, animated and exotic picture formats)
+
+  mpv v0.42.0-269-gafd386480 (Git commit afd386480c, 2026-12-10)
+  Copyright the mpv/MPlayer/mplayer2 projects
+  https://github.com/mpv-player/mpv
+
+  The DLL is the "mpv-dev-x86_64-v3-20261210-git-afd386480c" build of
+  mpv-winbuild-cmake (https://github.com/shinchiro/mpv-winbuild-cmake,
+  release 20261210). It is linked with FFmpeg (https://ffmpeg.org) and the
+  libraries that build includes, among them libplacebo, libass, FreeType,
+  HarfBuzz, FriBidi, dav1d, x264, zlib and others. Because it contains GPL
+  components (for example x264), the DLL as a whole is distributed under the
+  GNU General Public License. The exact versions and download addresses of
+  every component are listed in that build's recipe in the repository above
+  at the tag of the release.
+
+  Source code: mpv at the commit above, the build recipe at release
+  20261210 of mpv-winbuild-cmake, and the upstream sources it names.
+  The DLL is used unchanged.
+
+
+Compiled into GimboViewer.exe
+-----------------------------
+
+windows, windows-core, windows-numerics and their companion crates
+(windows-rs)  -  MIT OR Apache-2.0
+  Copyright (c) Microsoft Corporation
+  https://github.com/microsoft/windows-rs
+
+The Rust standard library  -  MIT OR Apache-2.0
+  Copyright the Rust Project Developers
+  https://github.com/rust-lang/rust
+
+
+Used from Windows (not shipped)
+-------------------------------
+
+Windows Imaging Component (pictures and their codecs), Direct2D, DirectWrite,
+Direct3D 11 and DirectComposition, and the Segoe UI fonts are parts of
+Microsoft Windows and are not included in this package.

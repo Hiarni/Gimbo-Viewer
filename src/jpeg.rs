@@ -94,9 +94,9 @@ pub fn with_orientation(data: &[u8], o: u16) -> Option<Vec<u8>> {
                 out[tiff_start + off + 1] = v[1];
                 return Some(out);
             }
-            // EXIF without the tag: replace this segment by a new minimal one would lose data;
-            // put a separate minimal block in front instead (readers take the first)
-            break;
+            // EXIF without the tag: added to this block (a second block in front would hide
+            // the camera's data from readers that take only the first)
+            return add_orientation(data, pos, len, o);
         }
         pos += 2 + len;
     }
@@ -116,14 +116,73 @@ pub fn with_orientation(data: &[u8], o: u16) -> Option<Vec<u8>> {
     out.extend_from_slice(&data[..2]);
     // after a JFIF APP0, if there is one
     let mut insert = 2;
-    if data.get(3) == Some(&0xE0) {
-        insert = 2 + 2 + u16::from_be_bytes([data[4], data[5]]) as usize;
+    if let (Some(0xE0), Some(l)) = (data.get(3), data.get(4..6)) {
+        insert = (2 + 2 + u16::from_be_bytes([l[0], l[1]]) as usize).min(data.len());
         out.extend_from_slice(&data[2..insert]);
     }
     out.extend_from_slice(&[0xFF, 0xE1]);
     out.extend_from_slice(&((seg.len() + 2) as u16).to_be_bytes());
     out.extend_from_slice(&seg);
     out.extend_from_slice(&data[insert..]);
+    Some(out)
+}
+
+/// The EXIF block at `pos` (segment length `len`) with an orientation entry added: the first
+/// list of entries is copied to the block's end with the new one in tag order, and the header
+/// points there. Nothing else moves, so every other offset stays right.
+fn add_orientation(data: &[u8], pos: usize, len: usize, o: u16) -> Option<Vec<u8>> {
+    let tiff = data.get(pos + 10..pos + 2 + len)?;
+    let be = match tiff.get(0..2)? {
+        b"MM" => true,
+        b"II" => false,
+        _ => return None,
+    };
+    let r16 = |b: &[u8]| if be { u16::from_be_bytes([b[0], b[1]]) } else { u16::from_le_bytes([b[0], b[1]]) };
+    let w16 = |v: u16| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+    let w32 = |v: u32| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+    let ifd = tiff.get(4..8).map(|b| if be { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) })? as usize;
+    let n = r16(tiff.get(ifd..ifd + 2)?) as usize;
+    if n > 512 {
+        return None;
+    }
+    let entries = tiff.get(ifd + 2..ifd + 2 + n * 12)?;
+    let next = tiff.get(ifd + 2 + n * 12..ifd + 6 + n * 12)?;
+    let mut entry = Vec::with_capacity(12);
+    entry.extend_from_slice(&w16(0x0112));
+    entry.extend_from_slice(&w16(3));
+    entry.extend_from_slice(&w32(1));
+    entry.extend_from_slice(&w16(o));
+    entry.extend_from_slice(&[0, 0]);
+    let mut t = tiff.to_vec();
+    if t.len() % 2 == 1 {
+        t.push(0);
+    }
+    let at = t.len();
+    t.extend_from_slice(&w16(n as u16 + 1));
+    let mut placed = false;
+    for e in entries.chunks_exact(12) {
+        if !placed && r16(e) > 0x0112 {
+            t.extend_from_slice(&entry);
+            placed = true;
+        }
+        t.extend_from_slice(e);
+    }
+    if !placed {
+        t.extend_from_slice(&entry);
+    }
+    t.extend_from_slice(next);
+    t[4..8].copy_from_slice(&w32(at as u32));
+    let seg_len = 2 + 6 + t.len();
+    if seg_len > 0xFFFF {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len() + seg_len - len);
+    out.extend_from_slice(&data[..pos]);
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&(seg_len as u16).to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(&t);
+    out.extend_from_slice(&data[pos + 2 + len..]);
     Some(out)
 }
 
@@ -141,6 +200,37 @@ mod tests {
         let b = with_orientation(&a, 3).unwrap();
         assert_eq!(a.len(), b.len());
         assert_eq!(exif_orientation(&b[exif_at..]), 3);
+    }
+
+    #[test]
+    fn exif_without_orientation_keeps_its_data() {
+        // little endian EXIF with one entry (a 4-byte text "abc") and no orientation
+        let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0132u16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&4u32.to_le_bytes());
+        tiff.extend_from_slice(b"abc\0");
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpg.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+        jpg.extend_from_slice(b"Exif\0\0");
+        jpg.extend_from_slice(&tiff);
+        jpg.extend_from_slice(&[0xFF, 0xDA, 0, 2, 0xFF, 0xD9]);
+        let a = with_orientation(&jpg, 6).unwrap();
+        assert_eq!(a.windows(6).filter(|w| w == b"Exif\0\0").count(), 1);
+        assert_eq!(exif_orientation(&a[6..]), 6);
+        assert!(a.windows(4).any(|w| w == b"abc\0"));
+        assert!(a.ends_with(&[0xFF, 0xDA, 0, 2, 0xFF, 0xD9]));
+        // and turned again in place
+        let b = with_orientation(&a, 3).unwrap();
+        assert_eq!(a.len(), b.len());
+        assert_eq!(exif_orientation(&b[6..]), 3);
+    }
+
+    #[test]
+    fn tiny_file_does_not_crash() {
+        assert!(with_orientation(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00], 6).is_some());
     }
 
     #[test]

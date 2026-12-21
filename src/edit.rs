@@ -77,7 +77,10 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
     }
     // the temporary file keeps the extension: it decides the format
     let tmp = path.with_extension(format!("gimbo-tmp.{ext}"));
-    save_as(path, &tmp, None, rot, flip)?;
+    // a failure half way leaves no half file next to the picture
+    save_as(path, &tmp, None, rot, flip).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
@@ -187,6 +190,34 @@ pub fn set_wallpaper(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_turn_leaves_no_file() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        // a TIFF whose pixel data lies past the end of the file: Windows notices only while
+        // writing the new file
+        let d = std::env::temp_dir().join("gimbo-turn-test");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut t = b"II*\0\x08\0\0\0".to_vec();
+        let tags: [(u16, u16, u32); 9] = [(256, 3, 64), (257, 3, 64), (258, 3, 8), (259, 3, 1), (262, 3, 1), (273, 4, 1_000_000), (277, 3, 1), (278, 3, 64), (279, 4, 4096)];
+        t.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+        for (tag, ty, v) in tags {
+            t.extend_from_slice(&tag.to_le_bytes());
+            t.extend_from_slice(&ty.to_le_bytes());
+            t.extend_from_slice(&1u32.to_le_bytes());
+            t.extend_from_slice(&v.to_le_bytes());
+        }
+        t.extend_from_slice(&0u32.to_le_bytes());
+        let p = d.join("kaputt.tif");
+        std::fs::write(&p, &t).unwrap();
+        assert!(super::save_rotation(&p, 1, false).is_err());
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(left.len(), 1, "{left:?}");
+    }
+
     #[test]
     fn orientation_from_file_bytes() {
         let plain = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x02];

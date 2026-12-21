@@ -58,6 +58,9 @@ pub fn boost_db(v: f64) -> f64 {
 
 /// The first four characters of a date tag ("2019-05-01" → "2019"); by characters, as a byte
 /// cut through "Été 2019" or "１９９８" would end the program.
+/// Size of a song's cover (not a multiple of 64, so never one of the overview's thumbnails).
+const COVER_PX: u32 = 600;
+
 pub fn year4(s: &str) -> String {
     s.chars().take(4).collect()
 }
@@ -596,6 +599,8 @@ pub struct App {
     /// thumbnails the last frame showed: they stay when the cache is trimmed
     pub thumb_used: std::cell::RefCell<std::collections::HashSet<(PathBuf, u32)>>,
     pub cover: Option<Cover>,
+    /// the song whose cover the thumbnail thread is making
+    cover_want: Option<PathBuf>,
     // window
     pub ui: Ui,
     pub fullscreen: bool,
@@ -769,6 +774,7 @@ impl App {
             thumb_wanted: Default::default(),
             thumb_used: Default::default(),
             cover: None,
+            cover_want: None,
             ui: Ui {
                 mx: -1.0,
                 my: -1.0,
@@ -3094,17 +3100,24 @@ impl App {
             return;
         }
         let path = cur.path.clone();
-        // embedded cover through the shell; folder.jpg/cover.jpg beside it otherwise
-        let t = crate::thumbs::load(&path, 600, false).or_else(|| crate::thumbs::folder_cover(&path).and_then(|c| crate::thumbs::load(&c, 600, false)));
+        // embedded cover through the shell, folder.jpg/cover.jpg beside it otherwise: made by the
+        // thumbnail thread (a slow disk or a big picture would hold up the window at every song)
+        self.cover_want = Some(path.clone());
+        let _ = self.thumbs.request(path, COVER_PX);
+    }
+
+    /// The cover from the thumbnail thread (None: the song has none).
+    fn set_cover(&mut self, t: Option<&crate::thumbs::Thumb>, bmp: Option<ID2D1Bitmap1>) {
+        self.cover_want = None;
         let g = self.gfx.as_ref();
-        let bmp = t.as_ref().and_then(|t| g?.bitmap(t.w, t.h, t.w * 4, &t.pixels, t.opaque));
         // 12 × 12 average: drawn stretched with linear filtering it is a soft, free blur
-        let blur = t.as_ref().and_then(|t| {
+        let blur = t.and_then(|t| {
             let px = tiny(&t.pixels, t.w, t.h, 12);
             g?.bitmap(12, 12, 48, &px, true)
         });
         let (w, h) = t.map(|t| (t.w, t.h)).unwrap_or((0, 0));
         self.cover = Some(Cover { bmp, w, h, blur });
+        self.redraw();
     }
 
     fn on_eof(&mut self) {
@@ -3813,10 +3826,16 @@ impl App {
             match r {
                 ThumbResult::Done(t) => {
                     let bmp = self.gfx.as_ref().and_then(|g| g.bitmap(t.w, t.h, t.w * 4, &t.pixels, t.opaque));
+                    if t.size == COVER_PX && self.cover_want.as_ref() == Some(&t.path) {
+                        self.set_cover(Some(&t), bmp.clone());
+                    }
                     self.thumb_wanted.borrow_mut().remove(&(t.path.clone(), t.size));
                     self.thumb_cache.insert((t.path, t.size), bmp.map(|b| (b, t.w, t.h)));
                 }
                 ThumbResult::Failed(p, s) => {
+                    if s == COVER_PX && self.cover_want.as_ref() == Some(&p) {
+                        self.set_cover(None, None);
+                    }
                     self.thumb_wanted.borrow_mut().remove(&(p.clone(), s));
                     // SVG has no Explorer thumbnail: Direct2D draws a small one
                     let svg = (media::kind_of(&p) == Kind::Svg)
@@ -3834,6 +3853,10 @@ impl App {
             drop(used);
             self.thumbs.clear();
             self.thumb_wanted.borrow_mut().clear();
+            // a cover on its way is still wanted
+            if let Some(p) = self.cover_want.clone() {
+                let _ = self.thumbs.request(p, COVER_PX);
+            }
         }
         self.redraw();
     }

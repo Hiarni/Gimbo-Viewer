@@ -86,7 +86,12 @@ fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
         let t = load(&path, size, false)
             .or_else(|| (crate::media::kind_of(&path) == crate::media::Kind::Audio).then(|| folder_cover(&path).and_then(|c| load(&c, size, false))).flatten())
             // a RAW Windows has no codec for: the camera's own preview inside
-            .or_else(|| raw_thumb(&path, size));
+            .or_else(|| raw_thumb(&path, size))
+            // answered for the file asked about, also when the picture is its folder's cover
+            .map(|mut t| {
+                t.path = path.clone();
+                t
+            });
         let r = match t {
             Some(t) => ThumbResult::Done(t),
             None => ThumbResult::Failed(path, size),

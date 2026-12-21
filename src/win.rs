@@ -548,6 +548,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                     let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                     let alt = msg == WM_SYSKEYDOWN;
+                    // Alt alone: the magnifier (and no window menu)
+                    if wp.0 as u16 == VK_MENU.0 {
+                        a.redraw();
+                        return LRESULT(0);
+                    }
                     if alt && wp.0 as u16 == VK_RETURN.0 {
                         toggle_fullscreen(a);
                         return LRESULT(0);
@@ -560,12 +565,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
             }
+            WM_SYSKEYUP | WM_KEYUP if wp.0 as u16 == VK_MENU.0 => {
+                if let Some(a) = app() {
+                    a.redraw();
+                }
+                return LRESULT(0);
+            }
             WM_TIMER => {
                 if let Some(a) = app() {
                     match wp.0 {
                         app::TIMER_TICK => a.on_timer(),
                         app::TIMER_CLICK => a.on_click_timer(),
                         app::TIMER_SLEEP => a.on_sleep_timer(),
+                        app::TIMER_SLIDE => a.on_slide_timer(),
                         _ => {}
                     }
                 }
@@ -813,6 +825,43 @@ pub fn open_dialog(hwnd: HWND, folder: bool) -> Option<PathBuf> {
             let f: Vec<COMDLG_FILTERSPEC> =
                 names.iter().zip(specs.iter()).map(|(n, s)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(s.as_ptr()) }).collect();
             d.SetFileTypes(&f).ok()?;
+        }
+        d.Show(Some(hwnd)).ok()?;
+        let item = d.GetResult().ok()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = util::from_wide_ptr(p.0);
+        CoTaskMemFree(Some(p.0 as *const _));
+        Some(PathBuf::from(s))
+    }
+}
+
+/// "Save as" for pictures: the formats Windows can write; the suggestion is never an existing file.
+pub fn save_dialog(hwnd: HWND, suggest: &Path) -> Option<PathBuf> {
+    unsafe {
+        let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let names = [w!("PNG"), w!("JPEG"), w!("TIFF"), w!("BMP"), w!("JPEG XR")];
+        let specs = [w!("*.png"), w!("*.jpg;*.jpeg"), w!("*.tif;*.tiff"), w!("*.bmp"), w!("*.jxr")];
+        let f: Vec<COMDLG_FILTERSPEC> = names.iter().zip(specs.iter()).map(|(n, s)| COMDLG_FILTERSPEC { pszName: *n, pszSpec: *s }).collect();
+        d.SetFileTypes(&f).ok()?;
+        let ext = suggest.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let idx = match ext.as_str() {
+            "jpg" | "jpeg" => 2,
+            "tif" | "tiff" => 3,
+            "bmp" => 4,
+            "jxr" => 5,
+            _ => 1,
+        };
+        d.SetFileTypeIndex(idx).ok()?;
+        d.SetDefaultExtension(w!("png")).ok()?;
+        if let Some(name) = suggest.file_name() {
+            let n = WStr::new(name);
+            d.SetFileName(n.p()).ok()?;
+        }
+        if let Some(dir) = suggest.parent() {
+            let dw = WStr::new(dir);
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(dw.p(), None) {
+                let _ = d.SetFolder(&item);
+            }
         }
         d.Show(Some(hwnd)).ok()?;
         let item = d.GetResult().ok()?;

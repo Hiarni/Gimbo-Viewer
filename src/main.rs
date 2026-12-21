@@ -3,6 +3,7 @@
 
 mod app;
 mod decode;
+mod edit;
 mod gfx;
 mod jpeg;
 mod json;

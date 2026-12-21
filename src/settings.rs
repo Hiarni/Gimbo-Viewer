@@ -28,6 +28,16 @@ pub struct Settings {
     pub next_video: bool,
     /// even out loud and quiet passages (dynaudnorm)
     pub normalize: bool,
+    /// slideshow: seconds per picture
+    pub slide_secs: f32,
+    /// slideshow in full screen
+    pub slide_full: bool,
+    /// magnifier with pixel colour while Alt is held
+    pub loupe: bool,
+    /// where the photo place opens: 0 OpenStreetMap, 1 Google Maps, 2 Bing Maps
+    pub map_service: u8,
+    /// new, changed and removed files of the folder show up at once
+    pub watch_folder: bool,
     /// picture in the seek-bar bubble
     pub seek_preview: bool,
     /// progress and Back / Play / Next on the taskbar button
@@ -79,6 +89,11 @@ impl Default for Settings {
             next_audio: true,
             next_video: false,
             normalize: false,
+            slide_secs: 3.0,
+            slide_full: true,
+            loupe: true,
+            map_service: 0,
+            watch_folder: true,
             seek_preview: true,
             taskbar: true,
             remember_tracks: true,
@@ -154,6 +169,11 @@ impl Settings {
                 "next_audio" => s.next_audio = b(v),
                 "next_video" => s.next_video = b(v),
                 "normalize" => s.normalize = b(v),
+                "slide_secs" => s.slide_secs = v.parse::<f32>().unwrap_or(3.0).clamp(1.0, 60.0),
+                "slide_full" => s.slide_full = b(v),
+                "loupe" => s.loupe = b(v),
+                "map_service" => s.map_service = v.parse().unwrap_or(0).min(2),
+                "watch_folder" => s.watch_folder = b(v),
                 "seek_preview" => s.seek_preview = b(v),
                 "taskbar" => s.taskbar = b(v),
                 "remember_tracks" => s.remember_tracks = b(v),
@@ -220,6 +240,11 @@ impl Settings {
         kv("next_audio", o(self.next_audio).into());
         kv("next_video", o(self.next_video).into());
         kv("normalize", o(self.normalize).into());
+        kv("slide_secs", self.slide_secs.to_string());
+        kv("slide_full", o(self.slide_full).into());
+        kv("loupe", o(self.loupe).into());
+        kv("map_service", self.map_service.to_string());
+        kv("watch_folder", o(self.watch_folder).into());
         kv("seek_preview", o(self.seek_preview).into());
         kv("taskbar", o(self.taskbar).into());
         kv("remember_tracks", o(self.remember_tracks).into());

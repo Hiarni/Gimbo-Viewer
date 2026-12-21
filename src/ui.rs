@@ -179,6 +179,40 @@ pub fn rows() -> Vec<SRow> {
         },
         SRow {
             group: g_pic,
+            label: ("Diashow-Takt", "Slideshow pace"),
+            desc: ("Sekunden je Bild (F5 startet, Esc beendet)", "Seconds per picture (F5 starts, Esc ends)"),
+            kind: Choice(
+                &[("2 s", "2 s"), ("3 s", "3 s"), ("5 s", "5 s"), ("10 s", "10 s")],
+                |s| [2.0, 3.0, 5.0, 10.0].iter().position(|v| (*v - s.slide_secs).abs() < 0.01).unwrap_or(1),
+                |s, v| s.slide_secs = [2.0, 3.0, 5.0, 10.0][v],
+            ),
+        },
+        SRow {
+            group: g_pic,
+            label: ("Diashow im Vollbild", "Slideshow in full screen"),
+            desc: ("Danach kommt das Fenster zurück wie vorher", "Afterwards the window returns as it was"),
+            kind: Toggle(|s| s.slide_full, |s, v| s.slide_full = v),
+        },
+        SRow {
+            group: g_pic,
+            label: ("Lupe mit Alt", "Magnifier with Alt"),
+            desc: ("Vergrößert unter der Maus und zeigt Farbe und Position des Pixels", "Magnifies under the mouse and shows the pixel's colour and position"),
+            kind: Toggle(|s| s.loupe, |s, v| s.loupe = v),
+        },
+        SRow {
+            group: g_pic,
+            label: ("Karte für Aufnahmeorte", "Map for photo places"),
+            desc: ("Wo der Ort aus den Fotodaten geöffnet wird (Info-Leiste)", "Where the place from the photo data opens (info panel)"),
+            kind: Choice(&[("OpenStreetMap", "OpenStreetMap"), ("Google Maps", "Google Maps"), ("Bing", "Bing")], |s| s.map_service as usize, |s, v| s.map_service = v as u8),
+        },
+        SRow {
+            group: g_pic,
+            label: ("Ordner beobachten", "Watch the folder"),
+            desc: ("Neue, geänderte und gelöschte Dateien erscheinen sofort", "New, changed and deleted files show up at once"),
+            kind: Toggle(|s| s.watch_folder, |s, v| s.watch_folder = v),
+        },
+        SRow {
+            group: g_pic,
             label: ("Vor dem Löschen fragen", "Ask before deleting"),
             desc: ("Entf verschiebt in den Papierkorb", "Del moves to the recycle bin"),
             kind: Toggle(|s| s.confirm_delete, |s, v| s.confirm_delete = v),
@@ -394,6 +428,8 @@ impl App {
             g.begin(if video { hexa(0, 0.0) } else { self.bg() });
             let (w, h) = g.size();
             anim |= self.draw_content(&mut g, &mut reg, now);
+            self.draw_crop(&mut g);
+            self.draw_loupe(&mut g);
             // controls fade together
             g.alpha = self.ui.fade;
             if self.ui.fade > 0.0 {
@@ -481,6 +517,117 @@ impl App {
     // ============================================================ content
 
     /// Returns true while an animation (spinner) runs.
+    /// Cut-out mode: everything outside the cut-out darker, its size and what Enter does.
+    fn draw_crop(&mut self, g: &mut Gfx) {
+        if !self.crop_mode || self.mode != Mode::Picture {
+            return;
+        }
+        let area = self.view_area();
+        if self.pic_screen_rect().is_none() {
+            return;
+        }
+        let pr = self.pic_screen_rect().unwrap_or(area);
+        let dim = hexa(0, 0.55);
+        let sel = self.crop.map(|(x0, y0, x1, y1)| Rect {
+            left: pr.left + x0 * self.scale,
+            top: pr.top + y0 * self.scale,
+            right: pr.left + x1 * self.scale,
+            bottom: pr.top + y1 * self.scale,
+        });
+        match sel {
+            Some(s) => {
+                g.fill(Rect { left: area.left, top: area.top, right: area.right, bottom: s.top }, dim);
+                g.fill(Rect { left: area.left, top: s.bottom, right: area.right, bottom: area.bottom }, dim);
+                g.fill(Rect { left: area.left, top: s.top, right: s.left, bottom: s.bottom }, dim);
+                g.fill(Rect { left: s.right, top: s.top, right: area.right, bottom: s.bottom }, dim);
+                // thirds, as a help for the picture's balance
+                for k in 1..3 {
+                    let fx = s.left + gfx::rw(&s) * k as f32 / 3.0;
+                    let fy = s.top + gfx::rh(&s) * k as f32 / 3.0;
+                    g.fill(rect(fx, s.top, 1.0, gfx::rh(&s)), hexa(0xFFFFFF, 0.3));
+                    g.fill(rect(s.left, fy, gfx::rw(&s), 1.0), hexa(0xFFFFFF, 0.3));
+                }
+                g.stroke_round(s, 0.0, hex(0xFFFFFF), 1.5);
+            }
+            None => g.fill(area, hexa(0, 0.3)),
+        }
+        let text = match self.crop_px() {
+            Some((_, _, w, h)) => format!("{w} × {h} · {} · {}", tx("Enter: Speichern unter …", "Enter: Save as …"), tx("Esc: Abbrechen", "Esc: Cancel")),
+            None => tx("Ausschnitt mit der Maus aufziehen · Esc bricht ab", "Drag a cut-out with the mouse · Esc cancels").to_string(),
+        };
+        let tw = g.measure(&text, Font::Ui) + 28.0;
+        let r = rect((area.left + area.right - tw) / 2.0, area.top + 14.0, tw, 32.0);
+        g.fill_round(r, 16.0, GLASS2);
+        g.stroke_round(r, 16.0, STROKE, 1.0);
+        g.text(&text, Font::Ui, r, T1, Align::Center);
+    }
+
+    /// Alt over a picture: a magnifier with the pixel's colour and position.
+    fn draw_loupe(&mut self, g: &mut Gfx) {
+        if !self.s.loupe || self.mode != Mode::Picture || !self.ui.inside || self.ui.settings || !alt_held() {
+            return;
+        }
+        let Some(p) = self.cur_pic() else { return };
+        let Some(bmp) = p.bmp.clone() else { return };
+        let (fw, fh, bw, bh) = (p.full_w as f32, p.full_h as f32, p.w as f32, p.h as f32);
+        let (pw, ph) = (p.w, p.h);
+        let m = self.view_matrix();
+        // window point back to picture pixels
+        let det = m.M11 * m.M22 - m.M12 * m.M21;
+        if det.abs() < 1e-9 {
+            return;
+        }
+        let (dx, dy) = (self.ui.mx - m.M31, self.ui.my - m.M32);
+        let ix = (dx * m.M22 - dy * m.M21) / det;
+        let iy = (dy * m.M11 - dx * m.M12) / det;
+        if ix < 0.0 || iy < 0.0 || ix >= fw || iy >= fh {
+            return;
+        }
+        let (sx, sy) = (bw / fw, bh / fh);
+        let size = 176.0f32;
+        // at least 8 screen pixels per picture pixel, or six times the view
+        let zoom = (self.scale * 6.0).max(8.0 / g.scale);
+        let half = size / zoom / 2.0;
+        let src = Rect { left: (ix - half) * sx, top: (iy - half) * sy, right: (ix + half) * sx, bottom: (iy + half) * sy };
+        let area = self.view_area();
+        let mut lx = self.ui.mx + 24.0;
+        let mut ly = self.ui.my + 24.0;
+        if lx + size > area.right - 8.0 {
+            lx = self.ui.mx - 24.0 - size;
+        }
+        if ly + size + 30.0 > area.bottom - 8.0 {
+            ly = self.ui.my - 24.0 - size - 30.0;
+        }
+        let lr = rect(lx, ly, size, size);
+        g.shadow(lr, 10.0, 1.0);
+        g.fill_round(lr, 10.0, hex(0x000000));
+        g.push_clip(lr);
+        // the same turn and mirror as the view, around the magnifier's middle
+        let (cx, cy) = (lx + size / 2.0, ly + size / 2.0);
+        let mut turn = self.rot_flip_matrix();
+        turn.M31 = cx - cx * turn.M11 - cy * turn.M21;
+        turn.M32 = cy - cx * turn.M12 - cy * turn.M22;
+        g.set_transform(&turn);
+        g.draw_bitmap_src(&bmp, lr, src, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        g.reset_transform();
+        g.pop_clip();
+        // the pixel itself
+        let cell = zoom.max(4.0);
+        g.stroke_round(rect(cx - cell / 2.0, cy - cell / 2.0, cell, cell), 0.0, hex(0xFFFFFF), 1.5);
+        g.stroke_round(lr, 10.0, STROKE, 1.0);
+        let px = g.read_pixel(&bmp, ((ix * sx) as u32).min(pw.saturating_sub(1)), ((iy * sy) as u32).min(ph.saturating_sub(1)));
+        let label = match px {
+            Some([b, gg, r, _]) => format!("#{r:02X}{gg:02X}{b:02X} · {}, {}", ix as u32, iy as u32),
+            None => format!("{}, {}", ix as u32, iy as u32),
+        };
+        let tr = rect(lx, ly + size + 6.0, size, 24.0);
+        g.fill_round(tr, 6.0, GLASS2);
+        if let Some([b, gg, r, _]) = px {
+            g.fill_round(rect(lx + 7.0, tr.top + 6.0, 12.0, 12.0), 3.0, hex(((r as u32) << 16) | ((gg as u32) << 8) | b as u32));
+        }
+        g.text(&label, Font::Small, rect(lx + 25.0, tr.top, size - 29.0, 24.0), T1, Align::Left);
+    }
+
     fn draw_content(&mut self, g: &mut Gfx, reg: &mut Reg, now: f64) -> bool {
         let area = self.view_area();
         match self.mode {
@@ -1098,6 +1245,7 @@ impl App {
         }
         let mut sections: Vec<(&str, Vec<(String, String)>)> = Vec::new();
         let mut hist = None;
+        let mut place = None;
         let date = if c.mtime > 0 { crate::decode::fmt_filetime(c.mtime) } else { String::new() };
         match self.mode {
             Mode::Picture => {
@@ -1148,6 +1296,7 @@ impl App {
                         }
                     }
                     hist = p.hist.clone();
+                    place = p.meta.as_ref().and_then(|m| m.gps);
                 }
             }
             Mode::Svg => {
@@ -1237,6 +1386,25 @@ impl App {
                 g.text(&v, Font::Small, rect(x + 98.0, y, cw - 98.0, 20.0), T1, Align::Left);
                 y += 21.0;
             }
+        }
+        if let Some((lat, lon)) = place {
+            y += 14.0;
+            g.text(tx("ORT", "PLACE"), Font::Caps, rect(x, y, cw, 16.0), T3, Align::Left);
+            y += 20.0;
+            let ns = if lat >= 0.0 { "N" } else { "S" };
+            let ew = if lon >= 0.0 { tx("O", "E") } else { "W" };
+            let coords = format!("{}° {ns}, {}° {ew}", util::dec(lat.abs(), 5), util::dec(lon.abs(), 5));
+            g.text(&coords, Font::Small, rect(x, y, cw, 20.0), T1, Align::Left);
+            y += 22.0;
+            let link = tx("Auf der Karte zeigen ↗", "Show on the map ↗");
+            let lw = g.measure(link, Font::Small) + 16.0;
+            let lr = rect(x - 8.0, y, lw, 26.0);
+            if self.ui.hover == Hit::MapLink {
+                g.fill_round(lr, 6.0, HOVER);
+            }
+            g.text(link, Font::Small, rect(x, y, lw, 26.0), ACCENT, Align::Left);
+            reg.push((lr, Hit::MapLink));
+            y += 28.0;
         }
         if let Some(hs) = hist {
             y += 14.0;
@@ -1979,7 +2147,17 @@ impl App {
                 self.ui.settings_scroll = (start - (y - sy)).clamp(0.0, self.ui.settings_max_scroll);
                 self.redraw();
             }
+            Drag::Crop { x: sx, y: sy } => {
+                if let (Some(a), Some(b)) = (self.screen_to_pic(sx, sy), self.screen_to_pic(x, y)) {
+                    self.crop = Some((a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)));
+                    self.redraw();
+                }
+            }
             _ => {}
+        }
+        // the magnifier follows the mouse
+        if moved && self.s.loupe && self.mode == Mode::Picture && alt_held() {
+            self.redraw();
         }
         let h = self.hit_at(x, y);
         if h != self.ui.hover {
@@ -2023,6 +2201,10 @@ impl App {
             Hit::SettingsPanel => {
                 self.ui.drag = Drag::Scroll { y, start: self.ui.settings_scroll };
             }
+            Hit::None if self.crop_mode && self.mode == Mode::Picture => {
+                self.ui.drag = Drag::Crop { x, y };
+                self.crop = None;
+            }
             Hit::None => {
                 self.ui.drag = Drag::Pan { x, y, moved: false };
             }
@@ -2046,7 +2228,7 @@ impl App {
                 self.seek_abs(f * self.play.duration, true);
                 return;
             }
-            Drag::Volume => return,
+            Drag::Volume | Drag::Crop { .. } => return,
             Drag::Pan { moved: true, .. } => {
                 self.update_cursor();
                 return;
@@ -2223,6 +2405,7 @@ impl App {
             }
             Hit::ConfirmNo => self.ui.confirm = None,
             Hit::UpdateButton => self.update_click(),
+            Hit::MapLink => self.open_map(),
             Hit::UpdateMode(m) => {
                 self.s.update_mode = m as u8;
                 self.s.save();
@@ -2285,6 +2468,15 @@ impl App {
         }
         if s.on_top != before.on_top {
             win::set_on_top(self.hwnd, s.on_top);
+        }
+        if s.watch_folder != before.watch_folder {
+            if s.watch_folder {
+                if let Some(d) = self.list_dir.clone() {
+                    self.watch(&d);
+                }
+            } else {
+                self.stop_watching();
+            }
         }
         if s.taskbar != before.taskbar {
             self.sync_taskbar();
@@ -2354,6 +2546,13 @@ impl App {
                 if pic {
                     add(&mut items, '\u{E8AB}', "Spiegeln", "Mirror", "H", Action::Flip, true, None);
                 }
+                if pic && has_file {
+                    add(&mut items, '\u{E74E}', "Drehung speichern", "Save turn", "Strg+S", Action::SaveRotation, self.rot != 0 || self.flip, None);
+                }
+                if self.mode == Mode::Picture && has_file {
+                    add(&mut items, '\u{E7A8}', "Zuschneiden …", "Crop …", "C", Action::Crop, true, Some(self.crop_mode));
+                    add(&mut items, '\u{E792}', "Speichern unter …", "Save as …", "Strg+Umschalt+S", Action::SaveAs, true, None);
+                }
             }
             if player && !self.play.still {
                 add(&mut items, '\u{E8ED}', "Wiederholen", "Repeat", "L", Action::LoopFile, true, Some(self.play.loop_file));
@@ -2366,6 +2565,12 @@ impl App {
             }
         }
         seps.push(items.len());
+        if self.mode != Mode::Start && pic {
+            add(&mut items, '\u{E786}', "Diashow", "Slideshow", "F5", Action::Slideshow, true, Some(self.slideshow.is_some()));
+            if has_file && self.mode == Mode::Picture {
+                add(&mut items, '\u{E7F9}', "Als Hintergrundbild", "Set as background", "", Action::Wallpaper, true, None);
+            }
+        }
         if self.mode != Mode::Start {
             add(&mut items, '\u{E946}', "Info-Leiste", "Info panel", "I", Action::Info, true, Some(self.s.info_panel));
             add(&mut items, '\u{E786}', "Filmstreifen", "Film strip", "T", Action::Filmstrip, true, Some(self.s.filmstrip));
@@ -2392,6 +2597,7 @@ impl App {
                     "Entf" => "Del",
                     "Strg+," => "Ctrl+,",
                     "Strg+S" => "Ctrl+S",
+                    "Strg+Umschalt+S" => "Ctrl+Shift+S",
                     "Strg+P" => "Ctrl+P",
                     k => k,
                 };
@@ -2450,4 +2656,9 @@ fn trim_num(v: f64) -> String {
     let s = util::dec(v, 2);
     let s = s.trim_end_matches('0');
     s.trim_end_matches([',', '.']).to_string()
+}
+
+fn alt_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_MENU};
+    unsafe { GetKeyState(VK_MENU.0 as i32) < 0 }
 }

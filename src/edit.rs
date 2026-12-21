@@ -1,0 +1,200 @@
+//! Saving pictures: a turn without loss (JPEG: only the EXIF orientation changes), and
+//! "Save as" with the view's turn, mirror and an optional cut-out, through the Windows codecs.
+
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::core::GUID;
+
+use crate::jpeg;
+use crate::util::{self, WStr, tx};
+
+/// Output formats Windows can write, by file extension.
+pub fn container_for(ext: &str) -> Option<GUID> {
+    Some(match ext {
+        "png" => GUID_ContainerFormatPng,
+        "jpg" | "jpeg" | "jpe" | "jfif" => GUID_ContainerFormatJpeg,
+        "bmp" | "dib" => GUID_ContainerFormatBmp,
+        "tif" | "tiff" => GUID_ContainerFormatTiff,
+        "jxr" | "wdp" | "hdp" => GUID_ContainerFormatWmp,
+        _ => return None,
+    })
+}
+
+fn ext_of(p: &Path) -> String {
+    p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// EXIF orientation of a JPEG file's bytes (1 when there is none).
+fn jpeg_orientation(data: &[u8]) -> u16 {
+    let mut pos = 2;
+    while pos + 4 <= data.len() && data[pos] == 0xFF {
+        let marker = data[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
+        if let Some(seg) = data.get(pos + 4..pos + 2 + len) {
+            if marker == 0xE1 && seg.starts_with(b"Exif\0\0") {
+                return jpeg::exif_orientation(seg);
+            }
+        }
+        pos += 2 + len;
+    }
+    1
+}
+
+/// Writes next to the target first, then replaces it: a failure leaves the old file whole.
+fn replace_with(target: &Path, data: &[u8]) -> Result<(), String> {
+    let tmp = target.with_extension("gimbo-tmp");
+    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// Saves the view's turn (quarter turns clockwise, then mirror) into the file itself.
+/// JPEG keeps every pixel (only the orientation tag changes); PNG, BMP, TIFF and JPEG XR are
+/// written again without loss. Returns whether it was the JPEG way.
+pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    if jpeg::is_jpeg(&data) {
+        let o = jpeg::turned(jpeg_orientation(&data), rot, flip);
+        let out = jpeg::with_orientation(&data, o).ok_or_else(|| tx("JPEG-Aufbau nicht lesbar", "JPEG structure not readable").to_string())?;
+        replace_with(path, &out)?;
+        return Ok(true);
+    }
+    let ext = ext_of(path);
+    if !matches!(ext.as_str(), "png" | "bmp" | "dib" | "tif" | "tiff" | "jxr" | "wdp" | "hdp") {
+        return Err(tx(
+            "Dieses Format lässt sich nicht ohne Verlust drehen: „Speichern unter“ nutzen (Strg+Umschalt+S)",
+            "This format cannot be turned without loss: use “Save as” (Ctrl+Shift+S)",
+        )
+        .into());
+    }
+    // the temporary file keeps the extension: it decides the format
+    let tmp = path.with_extension(format!("gimbo-tmp.{ext}"));
+    save_as(path, &tmp, None, rot, flip)?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(false)
+}
+
+/// WIC transform for an EXIF orientation (WIC turns first, then mirrors).
+fn wic_transform(o: u16) -> WICBitmapTransformOptions {
+    let (r, f) = match o {
+        2 => (WICBitmapTransformRotate0, true),
+        3 => (WICBitmapTransformRotate180, false),
+        4 => (WICBitmapTransformRotate180, true),
+        5 => (WICBitmapTransformRotate90, true),
+        6 => (WICBitmapTransformRotate90, false),
+        7 => (WICBitmapTransformRotate270, true),
+        8 => (WICBitmapTransformRotate270, false),
+        _ => (WICBitmapTransformRotate0, false),
+    };
+    if f { WICBitmapTransformOptions(r.0 | WICBitmapTransformFlipHorizontal.0) } else { r }
+}
+
+/// The picture as it is on screen (EXIF orientation, turn, mirror), optionally cut to
+/// `crop` (x, y, w, h in those on-screen picture pixels), written as the type of `dest`.
+pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool) -> Result<(), String> {
+    let container = container_for(&ext_of(dest)).ok_or_else(|| tx("Dieses Zielformat kann Windows nicht schreiben", "Windows cannot write this format").to_string())?;
+    let e = |e: windows::core::Error| e.message();
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e)?;
+        let w = WStr::new(src);
+        let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).map_err(e)?;
+        let frame = dec.GetFrame(0).map_err(e)?;
+        let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
+        let mut source: IWICBitmapSource = frame.into();
+        if o != 1 {
+            let fr = f.CreateBitmapFlipRotator().map_err(e)?;
+            fr.Initialize(&source, wic_transform(o)).map_err(e)?;
+            source = fr.into();
+        }
+        if let Some((x, y, cw, ch)) = crop {
+            let (mut sw, mut sh) = (0u32, 0u32);
+            source.GetSize(&mut sw, &mut sh).map_err(e)?;
+            let x = x.min(sw.saturating_sub(1));
+            let y = y.min(sh.saturating_sub(1));
+            let r = WICRect { X: x as i32, Y: y as i32, Width: cw.clamp(1, sw - x) as i32, Height: ch.clamp(1, sh - y) as i32 };
+            let clip = f.CreateBitmapClipper().map_err(e)?;
+            clip.Initialize(&source, &r).map_err(e)?;
+            source = clip.into();
+        }
+        // JPEG and BMP carry no transparency: 24 bit for them, 32 bit with alpha for the rest
+        let want = if container == GUID_ContainerFormatJpeg || container == GUID_ContainerFormatBmp {
+            GUID_WICPixelFormat24bppBGR
+        } else {
+            GUID_WICPixelFormat32bppBGRA
+        };
+        let conv = f.CreateFormatConverter().map_err(e)?;
+        conv.Initialize(&source, &want, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).map_err(e)?;
+        let source: IWICBitmapSource = conv.into();
+        let (mut ow, mut oh) = (0u32, 0u32);
+        source.GetSize(&mut ow, &mut oh).map_err(e)?;
+
+        let stream = f.CreateStream().map_err(e)?;
+        let dw = WStr::new(dest);
+        stream.InitializeFromFilename(dw.p(), GENERIC_WRITE.0).map_err(e)?;
+        let enc = f.CreateEncoder(&container, std::ptr::null()).map_err(e)?;
+        enc.Initialize(&stream, WICBitmapEncoderNoCache).map_err(e)?;
+        let mut fe = None;
+        let mut props = None;
+        enc.CreateNewFrame(&mut fe, &mut props).map_err(e)?;
+        let fe = fe.ok_or("frame")?;
+        fe.Initialize(props.as_ref()).map_err(e)?;
+        fe.SetSize(ow, oh).map_err(e)?;
+        let mut pf = want;
+        fe.SetPixelFormat(&mut pf).map_err(e)?;
+        fe.WriteSource(&source, std::ptr::null()).map_err(e)?;
+        fe.Commit().map_err(e)?;
+        enc.Commit().map_err(e)?;
+        stream.Commit(windows::Win32::System::Com::STGC_DEFAULT).map_err(e)?;
+    }
+    util::trace(&format!("Gespeichert: {}", dest.display()));
+    Ok(())
+}
+
+/// Suggested name for "Save as": next to the original, never over an existing file.
+pub fn suggest_name(src: &Path) -> PathBuf {
+    let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Bild".into());
+    let ext = match ext_of(src).as_str() {
+        e @ ("png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff" | "jxr") => e.to_string(),
+        _ => "png".into(),
+    };
+    let mut n = 2;
+    let mut p = dir.join(format!("{stem} ({}).{ext}", tx("bearbeitet", "edited")));
+    while p.exists() {
+        p = dir.join(format!("{stem} ({} {n}).{ext}", tx("bearbeitet", "edited")));
+        n += 1;
+    }
+    p
+}
+
+/// Sets a picture as the desktop background (all screens).
+pub fn set_wallpaper(path: &Path) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW};
+    let w = util::wide(path);
+    unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(w.as_ptr() as *mut _), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE).is_ok() }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn orientation_from_file_bytes() {
+        let plain = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x02];
+        assert_eq!(super::jpeg_orientation(&plain), 1);
+        let turned = crate::jpeg::with_orientation(&plain, 6).unwrap();
+        assert_eq!(super::jpeg_orientation(&turned), 6);
+        let again = crate::jpeg::with_orientation(&turned, 3).unwrap();
+        assert_eq!(super::jpeg_orientation(&again), 3);
+        assert_eq!(again.len(), turned.len());
+    }
+}

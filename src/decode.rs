@@ -307,7 +307,7 @@ pub fn fmt_filetime(ticks: u64) -> String {
     }
 }
 
-fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
+pub(crate) fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
     q_u32(frame, "System.Photo.Orientation").map(|v| v as u16).filter(|v| (1..=8).contains(v)).unwrap_or(1)
 }
 

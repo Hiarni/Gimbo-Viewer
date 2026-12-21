@@ -631,6 +631,26 @@ impl Gfx {
         unsafe { self.ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as *const _), stride, &props).ok() }
     }
 
+    /// One pixel of a bitmap (B, G, R, A), for the magnifier.
+    pub fn read_pixel(&self, bmp: &ID2D1Bitmap1, x: u32, y: u32) -> Option<[u8; 4]> {
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: bmp.GetPixelFormat(),
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let tmp = self.ctx.CreateBitmap(D2D_SIZE_U { width: 1, height: 1 }, None, 0, &props).ok()?;
+            tmp.CopyFromBitmap(Some(&D2D_POINT_2U { x: 0, y: 0 }), bmp, Some(&D2D_RECT_U { left: x, top: y, right: x + 1, bottom: y + 1 })).ok()?;
+            let m = tmp.Map(D2D1_MAP_OPTIONS_READ).ok()?;
+            let p = std::slice::from_raw_parts(m.bits, 4);
+            let v = [p[0], p[1], p[2], p[3]];
+            let _ = tmp.Unmap();
+            Some(v)
+        }
+    }
+
     pub fn draw_bitmap(&self, bmp: &ID2D1Bitmap1, dest: Rect, opacity: f32, mode: D2D1_INTERPOLATION_MODE) {
         unsafe { self.ctx.DrawBitmap(bmp, Some(&dest), opacity * self.alpha, mode, None, None) }
     }

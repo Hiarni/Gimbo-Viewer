@@ -33,6 +33,7 @@ pub const WM_SEEKPREV: u32 = WM_APP + 9;
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
 pub const TIMER_SLEEP: usize = 3;
+pub const TIMER_SLIDE: usize = 4;
 
 /// mpv audio filter for "Lautstärke angleichen": evens out quiet and loud passages as it plays
 pub const NORMALIZE: &str = "lavfi=[dynaudnorm=f=250:g=15:p=0.9]";
@@ -188,6 +189,7 @@ pub enum Hit {
     ConfirmNo,
     UpdateButton,
     UpdateMode(usize),
+    MapLink,
     ChangelogEntry(usize),
     ChangelogEarlier,
     ChangelogMore,
@@ -207,6 +209,8 @@ pub enum Drag {
     Seek,
     Volume,
     Scroll { y: f32, start: f32 },
+    /// drawing a cut-out, from this window point
+    Crop { x: f32, y: f32 },
 }
 
 pub struct MenuItem {
@@ -253,6 +257,11 @@ pub enum Action {
     AbLoop,
     Sleep,
     Pip,
+    Slideshow,
+    SaveRotation,
+    SaveAs,
+    Crop,
+    Wallpaper,
 }
 
 pub struct Ui {
@@ -359,6 +368,14 @@ pub struct App {
     pub taskbar: Option<crate::taskbar::Taskbar>,
     /// picture-in-picture: where the window was before
     pub pip: Option<WINDOWPLACEMENT>,
+    /// slideshow running (true: it switched to full screen itself)
+    pub slideshow: Option<bool>,
+    /// cut-out mode, and the cut-out in on-screen picture pixels (x0, y0, x1, y1)
+    pub crop_mode: bool,
+    pub crop: Option<(f32, f32, f32, f32)>,
+    /// folder watching: a new number ends the older watcher
+    pub watch_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub watched: Option<PathBuf>,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -496,6 +513,11 @@ impl App {
             sleep: None,
             taskbar: None,
             pip: None,
+            slideshow: None,
+            crop_mode: false,
+            crop: None,
+            watch_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            watched: None,
         }
     }
 
@@ -574,6 +596,7 @@ impl App {
             let list = media::list_folder(&path, self.s.sort);
             if let Some(first) = list.first().cloned() {
                 self.list = list;
+                self.watch(&path);
                 self.list_dir = Some(path);
                 self.idx = 0;
                 self.show_entry(first);
@@ -623,6 +646,7 @@ impl App {
             if let Some(i) = list.iter().position(|e| e.path == cur.path) {
                 self.idx = i;
                 self.list = list;
+                self.watch(&dir);
                 self.list_dir = Some(dir);
                 // neighbours only once the current picture is there: it gets every core first
                 if self.mode != Mode::Picture || self.cur_pic().is_some_and(|p| p.bmp.is_some()) {
@@ -692,6 +716,8 @@ impl App {
         self.flip = false;
         self.fit = true;
         self.ui.confirm = None;
+        self.crop_mode = false;
+        self.crop = None;
         match e.kind {
             Kind::Image => self.show_picture(&e.path),
             Kind::Svg => self.show_svg(&e.path),
@@ -1302,6 +1328,7 @@ impl App {
                     '$' => _ = self.on_key(VK_END.0, false, false),
                     '^' => _ = self.on_key(VK_PRIOR.0, false, false),
                     '#' => _ = self.on_key(VK_NEXT.0, false, false),
+                    '&' => self.save_rotation(),
                     '?' => self.update_click(),
                     // mouse over the seek bar at 40 % (waits until the video is there)
                     '%' => {
@@ -2063,6 +2090,230 @@ impl App {
         None
     }
 
+    // ============================================================ picture tools
+
+    /// F5: one picture after the other, in the chosen rhythm.
+    pub fn toggle_slideshow(&mut self) {
+        if self.slideshow.is_some() {
+            self.stop_slideshow();
+            return;
+        }
+        if self.list.iter().filter(|e| e.kind.is_image()).count() < 2 {
+            self.osd(tx("Für eine Diashow braucht es mehrere Bilder", "A slideshow needs several pictures"), '\u{E786}');
+            return;
+        }
+        let made_full = self.s.slide_full && !self.fullscreen;
+        if made_full {
+            win::toggle_fullscreen(self);
+        }
+        self.slideshow = Some(made_full);
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_SLIDE, (self.s.slide_secs * 1000.0) as u32, None);
+        }
+        self.osd_text(format!("{} · {} s · {}", tx("Diashow", "Slideshow"), trim_secs(self.s.slide_secs), tx("Esc beendet", "Esc ends")), '\u{E786}');
+    }
+
+    pub fn stop_slideshow(&mut self) {
+        let Some(made_full) = self.slideshow.take() else { return };
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_SLIDE);
+        }
+        if made_full && self.fullscreen {
+            win::toggle_fullscreen(self);
+        }
+        self.osd(tx("Diashow beendet", "Slideshow ended"), '\u{E786}');
+    }
+
+    pub fn on_slide_timer(&mut self) {
+        if self.slideshow.is_none() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SLIDE);
+            }
+            return;
+        }
+        let n = self.list.len();
+        for step in 1..n {
+            let i = self.idx + step;
+            if i >= n && !self.s.wrap_around {
+                break;
+            }
+            let i = i % n;
+            if self.list[i].kind.is_image() {
+                self.go_to(i);
+                return;
+            }
+        }
+        self.stop_slideshow();
+    }
+
+    /// Ctrl+S on a picture: the turn of the view goes into the file.
+    pub fn save_rotation(&mut self) {
+        let Some(c) = self.cur.clone() else { return };
+        if c.url.is_some() {
+            return;
+        }
+        if self.rot == 0 && !self.flip {
+            self.osd(tx("Das Bild ist nicht gedreht (R, H)", "The picture is not turned (R, H)"), '\u{E7AD}');
+            return;
+        }
+        match crate::edit::save_rotation(&c.path, self.rot, self.flip) {
+            Ok(lossless) => {
+                self.reload_current();
+                self.osd(
+                    if lossless { tx("Drehung gespeichert, ohne Qualitätsverlust", "Turn saved, without loss") } else { tx("Drehung gespeichert", "Turn saved") },
+                    '\u{E74E}',
+                );
+            }
+            Err(e) => {
+                util::trace(&format!("Drehung nicht gespeichert: {e}"));
+                self.osd_text(e, '\u{E783}')
+            }
+        }
+    }
+
+    /// Reads the current file again (after it was changed here or outside).
+    fn reload_current(&mut self) {
+        let Some(c) = self.cur.clone() else { return };
+        self.pics.retain(|p| p.path != c.path);
+        self.thumb_cache.retain(|(p, _), _| p != &c.path);
+        let e = media::entry_for(&c.path);
+        if let Some(old) = self.list.get_mut(self.idx).filter(|x| x.path == c.path) {
+            *old = e.clone();
+        }
+        self.show_entry(e);
+    }
+
+    /// C: draw a cut-out with the mouse; Enter saves it as a new file.
+    pub fn toggle_crop(&mut self) {
+        if self.mode != Mode::Picture {
+            return;
+        }
+        self.crop_mode = !self.crop_mode;
+        self.crop = None;
+        if self.crop_mode && !self.fit {
+            self.reset_view(true);
+        }
+        self.redraw();
+    }
+
+    /// The cut-out in whole picture pixels (x, y, w, h), when there is a usable one.
+    pub fn crop_px(&self) -> Option<(u32, u32, u32, u32)> {
+        let (x0, y0, x1, y1) = self.crop?;
+        let (w, h) = (x1 - x0, y1 - y0);
+        (w >= 2.0 && h >= 2.0).then(|| (x0.round() as u32, y0.round() as u32, w.round() as u32, h.round() as u32))
+    }
+
+    /// Where the picture is on screen (its bounding box, with turn and mirror).
+    pub fn pic_screen_rect(&self) -> Option<Rect> {
+        let p = self.cur_pic().filter(|p| p.bmp.is_some())?;
+        let m = self.view_matrix();
+        let pts = [(0.0, 0.0), (p.full_w as f32, 0.0), (0.0, p.full_h as f32), (p.full_w as f32, p.full_h as f32)];
+        let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (x, y) in pts {
+            let sx = x * m.M11 + y * m.M21 + m.M31;
+            let sy = x * m.M12 + y * m.M22 + m.M32;
+            l = l.min(sx);
+            t = t.min(sy);
+            r = r.max(sx);
+            b = b.max(sy);
+        }
+        Some(Rect { left: l, top: t, right: r, bottom: b })
+    }
+
+    /// A window point in on-screen picture pixels (clamped to the picture).
+    pub fn screen_to_pic(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let r = self.pic_screen_rect()?;
+        let (w, h) = self.content_size()?;
+        Some((((x - r.left) / self.scale).clamp(0.0, w), ((y - r.top) / self.scale).clamp(0.0, h)))
+    }
+
+    /// Turn and mirror of the view, without position and size.
+    pub fn rot_flip_matrix(&self) -> Matrix3x2 {
+        let rot = match self.rot % 4 {
+            1 => Matrix3x2 { M11: 0.0, M12: 1.0, M21: -1.0, M22: 0.0, M31: 0.0, M32: 0.0 },
+            2 => Matrix3x2 { M11: -1.0, M12: 0.0, M21: 0.0, M22: -1.0, M31: 0.0, M32: 0.0 },
+            3 => Matrix3x2 { M11: 0.0, M12: -1.0, M21: 1.0, M22: 0.0, M31: 0.0, M32: 0.0 },
+            _ => Matrix3x2::identity(),
+        };
+        if self.flip { rot * Matrix3x2::scale(-1.0, 1.0) } else { rot }
+    }
+
+    /// Ctrl+Shift+S (or Enter with a cut-out): the picture as seen, as a new file.
+    pub fn save_as_dialog(&mut self) {
+        if self.mode != Mode::Picture {
+            return;
+        }
+        let Some(c) = self.cur.clone() else { return };
+        if c.url.is_some() {
+            return;
+        }
+        let crop = self.crop_px();
+        let Some(dest) = win::save_dialog(self.hwnd, &crate::edit::suggest_name(&c.path)) else { return };
+        match crate::edit::save_as(&c.path, &dest, crop, self.rot, self.flip) {
+            Ok(()) => {
+                self.crop_mode = false;
+                self.crop = None;
+                self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), util::file_name(&dest)), '\u{E74E}');
+            }
+            Err(e) => self.osd_text(format!("{} {e}", tx("Nicht gespeichert:", "Not saved:")), '\u{E783}'),
+        }
+    }
+
+    /// The map page for the place a photo was taken.
+    pub fn open_map(&mut self) {
+        let Some((lat, lon)) = self.cur_pic().and_then(|p| p.meta.as_ref()).and_then(|m| m.gps) else { return };
+        let url = match self.s.map_service {
+            1 => format!("https://www.google.com/maps/search/?api=1&query={lat:.6},{lon:.6}"),
+            2 => format!("https://www.bing.com/maps?cp={lat:.6}~{lon:.6}&lvl=16&sp=point.{lat:.6}_{lon:.6}"),
+            _ => format!("https://www.openstreetmap.org/?mlat={lat:.6}&mlon={lon:.6}#map=16/{lat:.6}/{lon:.6}"),
+        };
+        util::shell_open(&url);
+    }
+
+    /// Keeps the list in step with the folder: new, renamed and removed files appear at once.
+    pub fn watch(&mut self, dir: &Path) {
+        if !self.s.watch_folder || self.shot.is_some() || self.watched.as_deref() == Some(dir) {
+            return;
+        }
+        self.watched = Some(dir.to_path_buf());
+        use std::sync::atomic::Ordering;
+        let generation = self.watch_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let g = self.watch_gen.clone();
+        let tx_ = self.list_tx.clone();
+        let sort = self.s.sort;
+        let hwnd = self.hwnd.0 as isize;
+        let dir = dir.to_path_buf();
+        std::thread::Builder::new()
+            .name("folder-watch".into())
+            .spawn(move || unsafe {
+                use windows::Win32::Storage::FileSystem::*;
+                use windows::Win32::System::Threading::WaitForSingleObject;
+                let w = util::WStr::new(&dir);
+                let Ok(h) = FindFirstChangeNotificationW(w.p(), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE) else { return };
+                while g.load(Ordering::Relaxed) == generation {
+                    if WaitForSingleObject(h, 1000) != windows::Win32::Foundation::WAIT_OBJECT_0 {
+                        continue;
+                    }
+                    // a copy brings many changes: wait until it is quiet
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    let _ = FindNextChangeNotification(h);
+                    if g.load(Ordering::Relaxed) != generation {
+                        break;
+                    }
+                    let list = media::list_folder(&dir, sort);
+                    let _ = tx_.send((dir.clone(), list));
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
+                }
+                let _ = FindCloseChangeNotification(h);
+            })
+            .ok();
+    }
+
+    pub fn stop_watching(&mut self) {
+        self.watched = None;
+        self.watch_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Several files at once (dropped together): they are the list, in the order given.
     pub fn open_many(&mut self, paths: Vec<PathBuf>) {
         let mut list: Vec<Entry> = Vec::new();
@@ -2397,6 +2648,19 @@ impl App {
             Action::AbLoop => self.ab_loop(),
             Action::Sleep => self.sleep_cycle(),
             Action::Pip => win::toggle_pip(self),
+            Action::Slideshow => self.toggle_slideshow(),
+            Action::SaveRotation => self.save_rotation(),
+            Action::SaveAs => self.save_as_dialog(),
+            Action::Crop => self.toggle_crop(),
+            Action::Wallpaper => {
+                if let Some(c) = self.cur.clone() {
+                    if crate::edit::set_wallpaper(&c.path) {
+                        self.osd(tx("Als Hintergrundbild festgelegt", "Set as desktop background"), '\u{E7F9}');
+                    } else {
+                        self.osd(tx("Windows nimmt dieses Bild nicht als Hintergrund", "Windows does not take this picture as background"), '\u{E783}');
+                    }
+                }
+            }
         }
         self.redraw();
     }
@@ -2535,7 +2799,26 @@ impl App {
         self.ui.last_move = util::now();
         let player = self.mode == Mode::Player && !self.play.still;
         let picture = matches!(self.mode, Mode::Picture | Mode::Svg);
+        if self.crop_mode {
+            match k {
+                VK_ESCAPE => {
+                    self.toggle_crop();
+                    return true;
+                }
+                VK_RETURN => {
+                    self.save_as_dialog();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if self.slideshow.is_some() && matches!(k, VK_ESCAPE | VK_F5) {
+            self.stop_slideshow();
+            self.redraw();
+            return true;
+        }
         match k {
+            VK_F5 => self.toggle_slideshow(),
             VK_ESCAPE => {
                 if self.fullscreen {
                     win::toggle_fullscreen(self);
@@ -2590,6 +2873,8 @@ impl App {
             VK_L if player => self.toggle_loop(),
             VK_S if ctrl && player => self.save_frame(),
             VK_P if ctrl && player => win::toggle_pip(self),
+            VK_S if ctrl && shift && self.mode == Mode::Picture => self.save_as_dialog(),
+            VK_S if ctrl && picture => self.save_rotation(),
             VK_S if ctrl => {}
             VK_B if player => self.ab_loop(),
             VK_Z if player => self.sleep_cycle(),
@@ -2605,6 +2890,7 @@ impl App {
             VK_V if ctrl => self.paste(),
             VK_C if ctrl && shift => self.do_action(Action::CopyPath),
             VK_C if ctrl => self.copy_image(),
+            VK_C if self.mode == Mode::Picture => self.toggle_crop(),
             VK_E if ctrl => self.do_action(Action::ShowInFolder),
             VK_P if player => self.toggle_pause(),
             _ => return false,
@@ -2719,4 +3005,8 @@ pub fn strip_verbatim(p: &Path) -> PathBuf {
     } else {
         p.to_path_buf()
     }
+}
+
+fn trim_secs(v: f32) -> String {
+    if v.fract().abs() < 0.01 { format!("{v:.0}") } else { format!("{v:.1}").replace('.', if util::german() { "," } else { "." }) }
 }

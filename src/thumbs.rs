@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 
 use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW, HBITMAP, HGDIOBJ};
+use windows::Win32::Graphics::Gdi::{DIBSECTION, DeleteObject, GetObjectW, HBITMAP, HGDIOBJ};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -141,10 +141,14 @@ pub fn load(path: &std::path::Path, size: u32, icon_ok: bool) -> Option<Thumb> {
 }
 
 unsafe fn from_hbitmap(h: HBITMAP, path: &std::path::Path, size: u32) -> Option<Thumb> {
-    let mut bm = BITMAP::default();
-    if unsafe { GetObjectW(HGDIOBJ(h.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) } == 0 {
+    // as DIBSECTION: only its header tells top-down (negative height) from bottom-up, the
+    // plain BITMAP always reports a positive height
+    let mut ds = DIBSECTION::default();
+    if unsafe { GetObjectW(HGDIOBJ(h.0), std::mem::size_of::<DIBSECTION>() as i32, Some(&mut ds as *mut _ as *mut _)) } == 0 {
         return None;
     }
+    let bm = ds.dsBm;
+    let bottom_up = ds.dsBmih.biHeight > 0;
     if bm.bmBitsPixel != 32 || bm.bmBits.is_null() {
         return None;
     }
@@ -154,7 +158,7 @@ unsafe fn from_hbitmap(h: HBITMAP, path: &std::path::Path, size: u32) -> Option<
     let mut px = vec![0u8; (w * hgt * 4) as usize];
     for y in 0..hgt as usize {
         // DIB sections from the shell are bottom-up when the height is positive
-        let sy = if bm.bmHeight > 0 { hgt as usize - 1 - y } else { y };
+        let sy = if bottom_up { hgt as usize - 1 - y } else { y };
         let row = &src[sy * stride..sy * stride + w as usize * 4];
         px[y * w as usize * 4..(y + 1) * w as usize * 4].copy_from_slice(row);
     }

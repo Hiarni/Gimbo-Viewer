@@ -4,15 +4,19 @@
 
 .DESCRIPTION
   Builds the release and packs dist\GimboViewer-<version>\ (exe, libmpv-2.dll, licences, READMEs)
-  into a zip. libmpv-2.dll comes from -Mpv, the GIMBO_VIEWER_MPV variable or deps\libmpv-2.dll.
+  into dist\Gimbo-Viewer-v<version>-Portable-win-x64.zip. With Inno Setup 6 installed it also builds
+  dist\Gimbo-Viewer-Setup-v<version>.exe (-Setup makes that a must).
+  libmpv-2.dll comes from -Mpv, the GIMBO_VIEWER_MPV variable or deps\libmpv-2.dll.
+  The ZIP is packed with 7-Zip when it is there (smaller), otherwise with Compress-Archive.
   No administrator rights needed.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Mpv C:\mpv\libmpv-2.dll
+  powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Mpv C:\mpv\libmpv-2.dll -Test
 #>
 param(
     [string]$Mpv,
     [switch]$Test,
+    [switch]$Setup,
     [switch]$NoPackage
 )
 $ErrorActionPreference = 'Stop'
@@ -51,7 +55,29 @@ Copy-Item (Join-Path $root 'THIRD-PARTY-NOTICES.txt') $dist
 Copy-Item (Join-Path $root 'README.md') $dist
 Copy-Item (Join-Path $root 'README.en.md') $dist
 
-$zip = Join-Path $root "dist\GimboViewer-$version-x64.zip"
+# the name the update check looks for: "-v<version>" and "Portable"
+$zip = Join-Path $root "dist\Gimbo-Viewer-v$version-Portable-win-x64.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zip -CompressionLevel Optimal
+$7z = @((Get-Command 7z -ErrorAction SilentlyContinue).Source, "$env:ProgramFiles\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if ($7z) {
+    # plain Deflate at the strongest setting: every unzip tool (and the app's own updater) reads it
+    & $7z a -tzip -mx=9 -mfb=258 -mpass=15 -bso0 -bsp0 $zip (Join-Path $dist '*')
+    if ($LASTEXITCODE -ne 0) { throw "7-Zip failed ($LASTEXITCODE)" }
+} else {
+    Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zip -CompressionLevel Optimal
+}
 Write-Host "Package: $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
+
+$iscc = @((Get-Command iscc -ErrorAction SilentlyContinue).Source,
+          "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+          "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $iscc) {
+    if ($Setup) { throw 'Inno Setup 6 (ISCC.exe) not found' }
+    Write-Host 'No setup: Inno Setup 6 is not installed (the ZIP is complete).'
+    return
+}
+& $iscc /Q "/DAppVersion=$version" "/DSourceDir=$dist" (Join-Path $root 'installer\GimboViewer.iss')
+if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
+$setupExe = Join-Path $root "dist\Gimbo-Viewer-Setup-v$version.exe"
+if (-not (Test-Path $setupExe)) { throw "no setup: $setupExe" }
+Write-Host "Setup: $setupExe ($([math]::Round((Get-Item $setupExe).Length / 1MB, 1)) MB)"

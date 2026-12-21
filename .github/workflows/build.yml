@@ -1,0 +1,126 @@
+name: Build
+
+# Builds and tests every push. A new version on main becomes a draft release, signed and published
+# from the developer's PC: the app installs no update without that signature.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README*.md'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# two pushes in a row would create the same release
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # libmpv: the shinchiro build the app was tested with, checked by its SHA-256. The copy in this
+  # repository's "libmpv" release comes first (shinchiro removes old builds after a while).
+  MPV_FILE: mpv-dev-x86_64-v3-20261210-git-afd386480c.7z
+  MPV_SHA256: 457fbf56802c446617d5d888068ce38908f614182756a1321e849f0ef4d1e7f3
+  MPV_UPSTREAM: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # the write token only for the release step, not for every build script
+          persist-credentials: false
+
+      - name: Rust (MSVC, as in rust-toolchain.toml)
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          rustc --version
+
+      - name: libmpv
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP $env:MPV_FILE
+          $urls = @("$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/libmpv/$env:MPV_FILE", "$env:MPV_UPSTREAM/$env:MPV_FILE")
+          $ok = $false
+          foreach ($u in $urls) {
+            try { Invoke-WebRequest $u -OutFile $out -UseBasicParsing; $ok = $true; Write-Host "from $u"; break } catch { Write-Host "not at $u" }
+          }
+          if (-not $ok) { throw 'libmpv could not be downloaded' }
+          $sha = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne $env:MPV_SHA256) { throw "libmpv SHA-256 $sha, expected $env:MPV_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'mpv'
+          & 7z x -y -bso0 "-o$dir" $out
+          if ($LASTEXITCODE -ne 0) { throw "7z failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force deps | Out-Null
+          Copy-Item (Join-Path $dir 'libmpv-2.dll') deps\libmpv-2.dll
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup could not be installed ($LASTEXITCODE)" }
+          }
+
+      - name: Build, test and package
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -Test -Setup
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed ($LASTEXITCODE)" }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          "VERSION=$version" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Check the package
+        shell: pwsh
+        run: |
+          $zip = "dist\Gimbo-Viewer-v$env:VERSION-Portable-win-x64.zip"
+          $dir = Join-Path $env:RUNNER_TEMP 'pkg'
+          Expand-Archive $zip $dir
+          foreach ($f in 'GimboViewer.exe', 'libmpv-2.dll', 'README.md', 'README.en.md', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing in the package: $f" }
+          }
+          $exe = Join-Path $dir 'GimboViewer.exe'
+          $product = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($product -notlike "$env:VERSION*") { throw "exe reports $product, Cargo.toml $env:VERSION" }
+          Write-Host "Package $env:VERSION ok ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
+          $setup = "dist\Gimbo-Viewer-Setup-v$env:VERSION.exe"
+          if (-not (Test-Path $setup)) { throw "no installer: $setup" }
+          $sv = (Get-Item $setup).VersionInfo.ProductVersion
+          if ($sv -notlike "$env:VERSION*") { throw "installer reports $sv, Cargo.toml $env:VERSION" }
+          Write-Host "Installer $env:VERSION ok ($([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB)"
+
+      - name: Release
+        if: github.ref_name == github.event.repository.default_branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          zip="dist/Gimbo-Viewer-v$VERSION-Portable-win-x64.zip"
+          setup="dist/Gimbo-Viewer-Setup-v$VERSION.exe"
+          python scripts/release-notes.py "$VERSION" notes.md "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # checked against the files when signing
+          printf '\n---\n\n| Datei / File | SHA-256 |\n|---|---|\n| `%s` | `%s` |\n| `%s` | `%s` |\n' \
+            "$(basename "$setup")" "$(sha256sum "$setup" | cut -d' ' -f1)" "$(basename "$zip")" "$(sha256sum "$zip" | cut -d' ' -f1)" >> notes.md
+          # a draft has no tag yet: ask the release itself
+          if gh release view "$tag" >/dev/null 2>&1; then
+            assets=$(gh release view "$tag" --json assets -q '.assets[].name')
+            draft=$(gh release view "$tag" --json isDraft -q .isDraft)
+            if [ "$draft" != "true" ] && echo "$assets" | grep -qx "$(basename "$setup")" && echo "$assets" | grep -qx "$(basename "$zip")"; then
+              echo "::notice::$tag exists already – no new release. For a release, raise the version in Cargo.toml."
+              exit 0
+            fi
+            # an earlier run failed or a draft is rebuilt: new packages, back to a draft, sign again
+            gh release upload "$tag" "$setup" "$zip" --clobber
+            gh release edit "$tag" --notes-file notes.md --draft=true
+            exit 0
+          fi
+          gh release create "$tag" "$setup" "$zip" --draft --title "Gimbo Viewer v$VERSION" --notes-file notes.md --target "$GITHUB_SHA"

@@ -288,6 +288,23 @@ fn embedded_mp4(b: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The setup offers exactly the types the app opens (installer\GimboViewer.iss is generated
+    /// from these lists: after a change, run make_iss.py again).
+    #[test]
+    fn setup_knows_every_type() {
+        let iss = include_str!("../installer/GimboViewer.iss").to_ascii_lowercase();
+        let comics: &[&str] = &["cbz", "cb7", "cbr", "cbt", "epub", "svg", "svgz", "pdf"];
+        let want: std::collections::BTreeSet<&str> =
+            [IMAGE, MPV_IMAGE, VIDEO, AUDIO, LIST, crate::model::MODEL, comics].iter().flat_map(|l| l.iter()).copied().collect();
+        let got: std::collections::BTreeSet<String> = iss
+            .lines()
+            .filter_map(|l| l.split("software\\classes\\.").nth(1)?.split_once("\\openwithprogids\"").map(|(e, _)| e.to_string()))
+            .collect();
+        let want: std::collections::BTreeSet<String> = want.into_iter().map(str::to_string).collect();
+        assert_eq!(want.difference(&got).collect::<Vec<_>>(), Vec::<&String>::new(), "missing in the setup");
+        assert_eq!(got.difference(&want).collect::<Vec<_>>(), Vec::<&String>::new(), "only in the setup");
+    }
     #[test]
     fn kinds() {
         assert_eq!(kind_of(Path::new("a.JPG")), Kind::Image);

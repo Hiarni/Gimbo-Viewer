@@ -442,6 +442,11 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
             base64(&uri[p + 8..])
         } else {
             let rel = percent_decode(uri);
+            // only a file in the model's folder or below: an absolute or network path from the
+            // file would make Windows open any file or log on to a stranger's server
+            if !beside(&rel) {
+                return Err(util::tx("Das Modell verweist auf eine Datei außerhalb seines Ordners", "The model points to a file outside its folder").into());
+            }
             std::fs::read(path.parent().unwrap_or(Path::new(".")).join(rel)).map_err(|_| util::tx("Eine Datei des Modells fehlt", "A file of the model is missing").to_string())?
         };
         buffers.push(data);
@@ -599,6 +604,14 @@ fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 }
 
 /// "%20" and the like in a file name of a glTF.
+/// Whether a path from a model file stays in the model's folder: plain names only, no drive,
+/// no root, no network path, no "..".
+fn beside(rel: &str) -> bool {
+    use std::path::Component;
+    let p = Path::new(rel);
+    !rel.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -977,6 +990,17 @@ mod tests {
         assert!(ply(t).is_none());
         let g = br#"{"buffers":[{"uri":"data:application/octet-stream;base64,AAAA"}],"bufferViews":[{"buffer":0}],"accessors":[{"bufferView":0,"componentType":5126,"count":1e18}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
         assert!(gltf(g, Path::new("x.gltf")).is_err());
+    }
+    #[test]
+    fn model_files_stay_beside_the_model() {
+        assert!(beside("scene.bin"));
+        assert!(beside("./tex/scene.bin"));
+        for bad in ["\\\\host\\share\\a.bin", "//host/share/a.bin", "C:/Users/x/secret.bin", "C:secret.bin", "/etc/a.bin", "../a.bin", "tex/../../a.bin", ""] {
+            assert!(!beside(bad), "{bad}");
+        }
+        let g = br#"{"buffers":[{"uri":"%5C%5Chost%5Cshare%5Ca.bin"}],"meshes":[]}"#;
+        let e = gltf(g, Path::new("C:/m/x.gltf")).unwrap_err();
+        assert!(e.contains("außerhalb") || e.contains("outside"), "{e}");
     }
     #[test]
     fn base64_plain() {

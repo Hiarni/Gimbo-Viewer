@@ -12,6 +12,21 @@
 
 </div>
 
+## 1.3.1
+
+- Lautstärke über 100 % mit eigener Verstärkung und weichem Begrenzer: wirklich lauter, ohne zu übersteuern
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-1.svg" alt="1 Fehlerbehebung – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Lautstärke über 100 % wird jetzt wirklich lauter (bis etwa 11 dB bei 200 %), ohne zu übersteuern; ab Werk geht der Regler bis 200 % |
+
+</details>
+
 ## 1.3.0
 
 - Lautstärke über 100 % wie bei VLC: höchste Lautstärke wählbar bis 200 %, der Regler wird über 100 % orange und rastet bei 100 % ein

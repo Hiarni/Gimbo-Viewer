@@ -12,6 +12,21 @@
 
 </div>
 
+## 1.3.1
+
+- Volume above 100 % with its own amplifier and a soft limiter: really louder, without distorting
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-1.svg" alt="1 bug fix – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Volume above 100 % now really gets louder (up to about 11 dB at 200 %) without distorting; the slider now goes to 200 % out of the box |
+
+</details>
+
 ## 1.3.0
 
 - Volume above 100 % like VLC: choose the highest volume up to 200 %, the slider turns orange above 100 % and snaps to 100 %

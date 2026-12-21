@@ -100,6 +100,7 @@ pub struct Gfx {
     grad_v: Option<ID2D1LinearGradientBrush>,
     checker: Option<ID2D1BitmapBrush>,
     fonts: Vec<IDWriteTextFormat>,
+    mono: Option<(f32, IDWriteTextFormat)>,
     /// size in pixels and the scale DIP → pixel
     pub px_w: u32,
     pub px_h: u32,
@@ -270,6 +271,7 @@ impl Gfx {
                 grad_v: None,
                 checker: None,
                 fonts,
+                mono: None,
                 px_w: px_w.max(1),
                 px_h: px_h.max(1),
                 scale,
@@ -629,6 +631,71 @@ impl Gfx {
             colorContext: std::mem::ManuallyDrop::new(None),
         };
         unsafe { self.ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as *const _), stride, &props).ok() }
+    }
+
+    /// A monospaced format for text files, kept while the size stays.
+    pub fn mono(&mut self, size: f32, line: f32) -> IDWriteTextFormat {
+        if let Some((s, f)) = &self.mono {
+            if *s == size {
+                return f.clone();
+            }
+        }
+        unsafe {
+            let mut family = w!("Consolas");
+            if let Ok(sys) = { let mut c = None; self.dw.GetSystemFontCollection(&mut c, false).map(|_| c) } {
+                if let Some(sys) = sys {
+                    let mut idx = 0u32;
+                    let mut exists = windows::core::BOOL(0);
+                    if sys.FindFamilyName(w!("Cascadia Mono"), &mut idx, &mut exists).is_ok() && exists.as_bool() {
+                        family = w!("Cascadia Mono");
+                    }
+                }
+            }
+            let f = self
+                .dw
+                .CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))
+                .unwrap_or_else(|_| self.fonts[Font::Ui as usize].clone());
+            let _ = f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, line * 0.78);
+            self.mono = Some((size, f.clone()));
+            f
+        }
+    }
+
+    /// A format in a font from a file (for the font view).
+    pub fn custom_format(&self, family: &str, coll: &IDWriteFontCollection, weight: u32, italic: bool, size: f32) -> Option<IDWriteTextFormat> {
+        let fam = util::wide(family);
+        unsafe {
+            self.dw
+                .CreateTextFormat(
+                    PCWSTR(fam.as_ptr()),
+                    coll,
+                    DWRITE_FONT_WEIGHT(weight as i32),
+                    if italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL },
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!(""),
+                )
+                .ok()
+        }
+    }
+
+    /// Text in a given format; `wrap` breaks long lines. Returns the height used.
+    pub fn text_fmt(&self, s: &str, fmt: &IDWriteTextFormat, r: Rect, c: Color, align: Align, wrap: bool) -> f32 {
+        let w = util::wstr(s);
+        unsafe {
+            let Ok(layout) = self.dw.CreateTextLayout(&w, fmt, rw(&r).max(1.0), rh(&r).max(1.0)) else { return 0.0 };
+            let _ = layout.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+            let _ = layout.SetTextAlignment(match align {
+                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            });
+            let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            self.ctx.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &layout, self.b(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = layout.GetMetrics(&mut m);
+            m.height
+        }
     }
 
     /// One pixel of a bitmap (B, G, R, A), for the magnifier.

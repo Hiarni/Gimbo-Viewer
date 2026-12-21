@@ -63,9 +63,9 @@ pub const CLOSE_RED: Color = hex(0xC42B1C);
 pub const HOVER: Color = hexa(0xFFFFFF, 0.08);
 pub const CARD: Color = hex(0x1A1D24);
 
-const TOP_H: f32 = 40.0;
+pub const TOP_H: f32 = 40.0;
 const ISLAND_H: f32 = 74.0;
-const STRIP_H: f32 = 76.0;
+pub const STRIP_H: f32 = 76.0;
 
 type Reg = Vec<(Rect, Hit)>;
 
@@ -90,6 +90,7 @@ pub fn rows() -> Vec<SRow> {
     let g_pic = ("Bilder", "Pictures");
     let g_av = ("Video und Musik", "Video and music");
     let g_win = ("Fenster", "Window");
+    let g_doc = ("Dokumente", "Documents");
     vec![
         SRow {
             group: g_gen,
@@ -231,6 +232,30 @@ pub fn rows() -> Vec<SRow> {
             label: ("Vor dem Löschen fragen", "Ask before deleting"),
             desc: ("Entf verschiebt in den Papierkorb", "Del moves to the recycle bin"),
             kind: Toggle(|s| s.confirm_delete, |s, v| s.confirm_delete = v),
+        },
+        SRow {
+            group: g_doc,
+            label: ("Beim Blättern auch Dokumente", "Browse documents too"),
+            desc: ("Texte, PDFs und Schriften des Ordners kommen in die Reihe der Bilder und Videos", "Texts, PDFs and fonts of the folder join the pictures and videos"),
+            kind: Toggle(|s| s.browse_docs, |s, v| s.browse_docs = v),
+        },
+        SRow {
+            group: g_doc,
+            label: ("Windows-Vorschau nutzen", "Use Windows previews"),
+            desc: ("PDF, Office, XPS und weitere Dateien mit den Vorschauen von Windows", "PDF, Office, XPS and more through the previews Windows has"),
+            kind: Toggle(|s| s.preview_handlers, |s, v| s.preview_handlers = v),
+        },
+        SRow {
+            group: g_doc,
+            label: ("Text: Zeilen umbrechen", "Text: wrap lines"),
+            desc: ("Lange Zeilen laufen in die nächste (W)", "Long lines continue on the next (W)"),
+            kind: Toggle(|s| s.text_wrap, |s, v| s.text_wrap = v),
+        },
+        SRow {
+            group: g_doc,
+            label: ("Text: Schriftgröße", "Text: size"),
+            desc: ("Auch mit Strg + Mausrad oder Plus und Minus", "Also with Ctrl + wheel or plus and minus"),
+            kind: Choice(&[("12", "12"), ("14", "14"), ("16", "16"), ("18", "18")], |s| s.text_size as usize, |s, v| s.text_size = v as u8),
         },
         SRow {
             group: g_av,
@@ -416,7 +441,7 @@ impl App {
     fn strip_visible(&self) -> bool {
         self.s.filmstrip
             && self.list.len() > 1
-            && (matches!(self.mode, Mode::Picture | Mode::Svg) || (self.mode == Mode::Player && self.play.still) || self.mode == Mode::Failed)
+            && (matches!(self.mode, Mode::Picture | Mode::Svg | Mode::Doc) || (self.mode == Mode::Player && self.play.still) || self.mode == Mode::Failed)
     }
 
     // ============================================================ frame
@@ -426,7 +451,8 @@ impl App {
         let now = util::now();
         let more = self.tick(now);
         let Some(mut g) = self.gfx.take() else { return };
-        let video = self.mode == Mode::Player && self.video_shown;
+        self.sync_preview();
+        let video = (self.mode == Mode::Player && self.video_shown) || (self.mode == Mode::Doc && self.preview_shown);
         let busy = self.mode == Mode::Player && (!self.play.loaded || self.play.buffering);
         let needed = !video
             || self.ui.fade > 0.0
@@ -759,12 +785,164 @@ impl App {
                 }
                 anim
             }
+            Mode::Doc => {
+                self.draw_doc(g, area);
+                false
+            }
             Mode::Failed => {
-                self.draw_failed(g, area);
+                self.draw_failed(g, reg, area);
                 false
             }
         }
     }
+
+    // ============================================================ documents
+
+    fn draw_doc(&mut self, g: &mut Gfx, area: Rect) {
+        let strip = if self.strip_visible() { STRIP_H } else { 0.0 };
+        let top = TOP_H;
+        let bottom = area.bottom - strip;
+        match &self.doc {
+            Some(Doc::Preview(_)) => {
+                // Windows draws the document in its own window; around it the viewer's background
+                let bg = self.bg();
+                g.fill(rect(area.left, 0.0, gfx::rw(&area), top), bg);
+                g.fill(rect(area.left, bottom, gfx::rw(&area), area.bottom - bottom), bg);
+            }
+            Some(Doc::Text(_)) => self.draw_text_doc(g, area, top, bottom),
+            Some(Doc::Font(_)) => self.draw_font_doc(g, area, top, bottom),
+            None => {}
+        }
+    }
+
+    fn draw_text_doc(&mut self, g: &mut Gfx, area: Rect, top: f32, bottom: f32) {
+        let Some(Doc::Text(t)) = &self.doc else { return };
+        let size = self.text_size();
+        let lh = (size * 1.5).round();
+        let fmt = g.mono(size, lh);
+        let n = t.lines.len();
+        let digits = n.max(1).to_string().len() as f32;
+        let gutter = digits * size * 0.62 + 20.0;
+        let x0 = area.left + 12.0;
+        let tx0 = x0 + gutter;
+        let tw = (area.right - 22.0 - tx0).max(40.0);
+        let first = (self.doc_scroll as usize).min(n.saturating_sub(1));
+        let mut y = top + 8.0;
+        g.push_clip(rect(area.left, top, gfx::rw(&area), bottom - top));
+        g.fill(rect(area.left, top, gutter + 8.0, bottom - top), hexa(0xFFFFFF, 0.025));
+        let mut shown = 0usize;
+        for (i, line) in t.lines.iter().enumerate().skip(first) {
+            if y > bottom {
+                break;
+            }
+            g.text_fmt(&(i + 1).to_string(), &fmt, rect(x0, y, gutter - 14.0, lh), T3, Align::Right, false);
+            let h = if line.is_empty() { lh } else { g.text_fmt(line, &fmt, rect(tx0, y, tw, if self.s.text_wrap { 10_000.0 } else { lh }), T1, Align::Left, self.s.text_wrap).max(lh) };
+            y += h;
+            shown += 1;
+        }
+        g.pop_clip();
+        // where one is in the file
+        if n > shown && n > 1 {
+            let view = bottom - top;
+            let bh = (view * shown as f32 / n as f32).max(24.0);
+            let by = top + (view - bh) * (first as f32 / (n - 1) as f32);
+            g.fill_round(rect(area.right - 7.0, by, 4.0, bh), 2.0, hexa(0xFFFFFF, 0.2));
+        }
+    }
+
+    fn draw_font_doc(&mut self, g: &mut Gfx, area: Rect, top: f32, bottom: f32) {
+        let Some(Doc::Font(f)) = &self.doc else { return };
+        let sample = tx("Franz jagt im komplett verwahrlosten Taxi quer durch Bayern", "The quick brown fox jumps over the lazy dog");
+        let aw = gfx::rw(&area);
+        let cw = (aw - 64.0).min(1100.0);
+        let x = area.left + (aw - cw) / 2.0;
+        let scroll = self.doc_scroll;
+        let mut y = top + 24.0 - scroll;
+        g.push_clip(rect(area.left, top, aw, bottom - top));
+        let (fam, _, w0, it0) = f.faces[0].clone();
+        let mk = |g: &Gfx, w: u32, it: bool, size: f32| g.custom_format(&fam, &f.collection, w, it, size);
+        if let Some(big) = mk(g, w0, it0, 44.0) {
+            y += g.text_fmt(&fam, &big, rect(x, y, cw, 10_000.0), T1, Align::Left, true) + 4.0;
+        }
+        let sub = format!(
+            "{} {}{}",
+            f.faces.len(),
+            if f.faces.len() == 1 { tx("Schnitt", "style") } else { tx("Schnitte", "styles") },
+            if f.version.is_empty() { String::new() } else { format!("  ·  {}", f.version) }
+        );
+        g.text(&sub, Font::Small, rect(x, y, cw, 20.0), T2, Align::Left);
+        y += 34.0;
+        // every style once
+        for (family, face, w, it) in f.faces.iter().take(24) {
+            g.text(&format!("{face} · {} {}", weight_label(*w), if *it { tx("kursiv", "italic") } else { "" }), Font::Caps, rect(x, y, cw, 16.0), T3, Align::Left);
+            y += 20.0;
+            if let Some(fm) = g.custom_format(family, &f.collection, *w, *it, 26.0) {
+                y += g.text_fmt(sample, &fm, rect(x, y, cw, 10_000.0), T1, Align::Left, true) + 18.0;
+            }
+        }
+        // sizes of the first style
+        y += 10.0;
+        g.text(tx("GRÖSSEN", "SIZES"), Font::Caps, rect(x, y, cw, 16.0), T3, Align::Left);
+        y += 24.0;
+        for s in [12.0, 16.0, 20.0, 28.0, 36.0, 48.0, 64.0, 96.0] {
+            g.text(&format!("{s:.0}"), Font::Small, rect(x, y, 36.0, s * 1.3), T3, Align::Left);
+            if let Some(fm) = mk(g, w0, it0, s) {
+                y += g.text_fmt(sample, &fm, rect(x + 44.0, y, cw - 44.0, s * 1.4), T1, Align::Left, false).max(s * 1.3) + 6.0;
+            }
+        }
+        y += 18.0;
+        g.text(tx("ZEICHEN", "CHARACTERS"), Font::Caps, rect(x, y, cw, 16.0), T3, Align::Left);
+        y += 24.0;
+        let chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\nÄÖÜ äöü ß ÀÉÈÊÇÑ àéèêçñ ÅØÆ åøæ\n0123456789 ½ ¼ ¾ ² ³\n.,:;!?¿¡ ‚‘’ „“” «» ‹› – — … · • ° ′ ″\n&@#%‰*+−×÷=≠≈<>≤≥±§¶†©®™\n$€£¥¢ (){}[]/\\|_^~`'\"";
+        if let Some(fm) = mk(g, w0, it0, 30.0) {
+            y += g.text_fmt(chars, &fm, rect(x, y, cw, 10_000.0), T1, Align::Left, true) + 24.0;
+        }
+        g.pop_clip();
+        self.doc_max = (y + scroll - bottom + 24.0).max(0.0);
+        if self.doc_scroll > self.doc_max {
+            self.doc_scroll = self.doc_max;
+        }
+    }
+
+    fn draw_doc_bar(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect, bottom: f32) {
+        let hv = self.ui.hover;
+        let text = matches!(self.doc, Some(Doc::Text(_)));
+        let mut items: Vec<(char, Hit, bool)> = Vec::new();
+        if text {
+            items.push(('\u{E71F}', Hit::TextSmaller, false));
+            items.push(('\u{E8A3}', Hit::TextLarger, false));
+            items.push(('\u{E751}', Hit::TextWrap, self.s.text_wrap));
+            items.push(('\u{E8C8}', Hit::TextCopy, false));
+        }
+        items.push(('\u{E8A7}', Hit::OpenExternal, false));
+        let width = items.len() as f32 * 32.0 + 12.0 + if text { 9.0 } else { 0.0 };
+        let x0 = area.left + (gfx::rw(&area) - width) / 2.0;
+        let y0 = bottom - 16.0 - 42.0;
+        let r = rect(x0, y0, width, 42.0);
+        g.shadow(r, 12.0, 0.8);
+        g.fill_round(r, 12.0, GLASS);
+        g.stroke_round(r, 12.0, STROKE, 1.0);
+        reg.push((r, Hit::Swallow));
+        let mut x = x0 + 6.0;
+        for (i, (glyph, hit, on)) in items.into_iter().enumerate() {
+            if text && i == 4 {
+                g.fill(rect(x + 4.0, y0 + 12.0, 1.0, 18.0), STROKE);
+                x += 9.0;
+            }
+            let br = rect(x, y0 + 5.0, 32.0, 32.0);
+            if hv == hit {
+                g.fill_round(br, 7.0, HOVER);
+            }
+            if on {
+                g.fill_round(br, 7.0, hexa(0xFFFFFF, 0.13));
+            }
+            g.icon(glyph, Font::IconSmall, x + 16.0, y0 + 21.0, T1);
+            reg.push((br, hit));
+            x += 32.0;
+        }
+    }
+
+
 
     fn draw_song(&self, g: &mut Gfx, area: Rect) {
         let cover = self.cover.as_ref();
@@ -842,7 +1020,7 @@ impl App {
         }
     }
 
-    fn draw_failed(&mut self, g: &mut Gfx, area: Rect) {
+    fn draw_failed(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect) {
         let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
         let r = rect(cx - 220.0, cy - 92.0, 440.0, 168.0);
         g.fill_round(r, 12.0, CARD);
@@ -852,7 +1030,17 @@ impl App {
         g.text(tx("Kann nicht angezeigt werden", "Cannot be shown"), Font::Title, rect(r.left + 80.0, r.top + 24.0, 340.0, 24.0), T1, Align::Left);
         let name = self.cur.as_ref().map(|c| c.name.clone()).unwrap_or_default();
         g.text(&name, Font::Small, rect(r.left + 80.0, r.top + 50.0, 340.0, 18.0), T2, Align::Left);
-        g.text_wrap(&self.fail_msg, Font::Ui, rect(r.left + 24.0, r.top + 84.0, 392.0, 60.0), T2);
+        g.text_wrap(&self.fail_msg, Font::Ui, rect(r.left + 24.0, r.top + 84.0, 392.0, 40.0), T2);
+        // the program Windows has for it may still open it
+        if self.cur.as_ref().is_some_and(|c| c.url.is_none()) {
+            let t = tx("Mit Standard-App öffnen", "Open with the default app");
+            let bw = g.measure(t, Font::UiSemi) + 32.0;
+            let br = rect(r.right - 20.0 - bw, r.bottom - 48.0, bw, 32.0);
+            g.fill_round(br, 8.0, if self.ui.hover == Hit::OpenExternal { hexa(0xFFFFFF, 0.16) } else { hexa(0xFFFFFF, 0.09) });
+            g.stroke_round(br, 8.0, STROKE, 1.0);
+            g.text(t, Font::UiSemi, br, T1, Align::Center);
+            reg.push((br, Hit::OpenExternal));
+        }
     }
 
     // ============================================================ chrome (fades)
@@ -866,15 +1054,21 @@ impl App {
         self.draw_top(g, reg, w);
         match self.mode {
             Mode::Player if !self.play.still => self.draw_island(g, reg, area, h),
-            Mode::Picture | Mode::Svg | Mode::Player | Mode::Failed => {
+            Mode::Picture | Mode::Svg | Mode::Player | Mode::Failed | Mode::Doc => {
                 let strip = self.strip_visible();
                 if strip {
                     self.draw_strip(g, reg, area, h);
                 }
-                if self.mode != Mode::Failed {
+                let preview = matches!(self.doc, Some(Doc::Preview(_)));
+                if self.mode == Mode::Doc {
+                    if !preview {
+                        self.draw_doc_bar(g, reg, area, h - if strip { STRIP_H } else { 0.0 });
+                    }
+                } else if self.mode != Mode::Failed {
                     self.draw_picture_bar(g, reg, area, h - if strip { STRIP_H } else { 0.0 });
                 }
-                if self.list.len() > 1 {
+                // over Windows' preview the clicks go to the document
+                if self.list.len() > 1 && !(self.mode == Mode::Doc && preview) {
                     let y = (area.top + area.bottom) / 2.0 - 32.0;
                     for (x, glyph, hit) in [(area.left + 14.0, '\u{E76B}', Hit::Prev), (area.right - 56.0, '\u{E76C}', Hit::Next)] {
                         let r = rect(x, y, 42.0, 64.0);
@@ -915,6 +1109,9 @@ impl App {
         let mut tools: Vec<(char, Hit, bool)> = vec![('\u{E713}', Hit::Settings, self.ui.settings)];
         if self.mode != Mode::Start {
             tools.push(('\u{E946}', Hit::Info, self.s.info_panel));
+        }
+        if self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Preview(_))) {
+            tools.push(('\u{E8A7}', Hit::OpenExternal, false));
         }
         tools.push(('\u{E8E5}', Hit::Open, false));
         let upd = self.update_available().is_some();
@@ -957,6 +1154,15 @@ impl App {
                     parts.push(format!("SVG {:.0} × {:.0}", s.w, s.h));
                 }
             }
+            Mode::Doc => match &self.doc {
+                Some(Doc::Text(t)) => {
+                    parts.push(t.kind.to_string());
+                    parts.push(format!("{} {}", t.lines.len(), tx("Zeilen", "lines")));
+                }
+                Some(Doc::Font(f)) => parts.push(format!("{} {}", f.faces.len(), if f.faces.len() == 1 { tx("Schnitt", "style") } else { tx("Schnitte", "styles") })),
+                Some(Doc::Preview(_)) => parts.push(util::ext_lower(&c.path).to_ascii_uppercase()),
+                None => {}
+            },
             Mode::Player => {
                 if self.play.dw > 0 && self.play.has_video {
                     parts.push(format!("{} × {}", self.play.dw, self.play.dh));
@@ -1262,6 +1468,8 @@ impl App {
                 let glyph = match e.kind {
                     Kind::Video => '\u{E714}',
                     Kind::Audio => '\u{E8D6}',
+                    Kind::Text | Kind::Doc => '\u{E8A5}',
+                    Kind::Font => '\u{E8D2}',
                     _ => '\u{E91B}',
                 };
                 g.icon(glyph, Font::IconSmall, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, T3);
@@ -1429,6 +1637,33 @@ impl App {
                     rows.push((tx("Geändert", "Modified").into(), date.clone()));
                 }
                 sections.push((tx("DATEI", "FILE"), rows));
+            }
+            Mode::Doc => {
+                let mut rows: Vec<(String, String)> = Vec::new();
+                match &self.doc {
+                    Some(Doc::Text(t)) => {
+                        rows.push((tx("Art", "Kind").into(), t.kind.into()));
+                        rows.push((tx("Zeilen", "Lines").into(), format!("{}{}", t.lines.len(), if t.cut { tx(" (gekürzt)", " (cut)") } else { "" })));
+                        rows.push((tx("Kodierung", "Encoding").into(), t.encoding.into()));
+                    }
+                    Some(Doc::Font(f)) => {
+                        rows.push((tx("Familie", "Family").into(), f.faces[0].0.clone()));
+                        rows.push((tx("Schnitte", "Styles").into(), f.faces.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join(", ")));
+                        rows.push(("Version".into(), f.version.clone()));
+                        rows.push((tx("Gestaltung", "Design").into(), f.designer.clone()));
+                        rows.push(("Copyright".into(), f.copyright.clone()));
+                    }
+                    Some(Doc::Preview(_)) => {
+                        rows.push((tx("Art", "Kind").into(), util::ext_lower(&c.path).to_ascii_uppercase()));
+                        rows.push((tx("Anzeige", "Shown by").into(), tx("Vorschau von Windows", "Windows preview").into()));
+                    }
+                    None => {}
+                }
+                rows.push((tx("Größe", "Size").into(), util::fmt_bytes(c.size)));
+                if !date.is_empty() {
+                    rows.push((tx("Geändert", "Modified").into(), date.clone()));
+                }
+                sections.push((tx("DOKUMENT", "DOCUMENT"), rows));
             }
             _ => {}
         }
@@ -1783,6 +2018,8 @@ impl App {
                         let glyph = match crate::media::kind_of(p) {
                             Kind::Video => '\u{E714}',
                             Kind::Audio => '\u{E8D6}',
+                            Kind::Text | Kind::Doc => '\u{E8A5}',
+                            Kind::Font => '\u{E8D2}',
                             _ => '\u{E91B}',
                         };
                         g.icon(glyph, Font::Icon, (ir.left + ir.right) / 2.0, (ir.top + ir.bottom) / 2.0, T3);
@@ -2584,6 +2821,9 @@ impl App {
                 }
             }
             Mode::Player if !self.play.still => self.change_volume(notches as f64 * 5.0),
+            Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) && ctrl => self.change_text_size(if notches > 0.0 { 1 } else { -1 }),
+            Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) => self.doc_scroll_by(-notches * 3.0),
+            Mode::Doc if matches!(self.doc, Some(Doc::Font(_))) => self.doc_scroll_by(-notches * 90.0),
             _ => {
                 if notches.abs() > 0.0 {
                     self.go(if notches > 0.0 { -1 } else { 1 })
@@ -2677,6 +2917,16 @@ impl App {
             Hit::ConfirmNo => self.ui.confirm = None,
             Hit::UpdateButton => self.update_click(),
             Hit::MapLink => self.open_map(),
+            Hit::OpenExternal => self.open_external(),
+            Hit::TextSmaller => self.change_text_size(-1),
+            Hit::TextLarger => self.change_text_size(1),
+            Hit::TextWrap => {
+                self.s.text_wrap = !self.s.text_wrap;
+                self.s.save();
+            }
+            Hit::TextCopy => {
+                let _ = self.on_key(0x43, true, false);
+            }
             Hit::InfoAll => self.toggle_info_all(),
             Hit::Checksum => self.start_checksum(),
             Hit::InfoRow(i) => {
@@ -2813,6 +3063,7 @@ impl App {
         if self.mode != Mode::Start {
             seps.push(items.len());
             add(&mut items, '\u{ED25}', "Im Ordner zeigen", "Show in folder", "Strg+E", Action::ShowInFolder, has_file, None);
+            add(&mut items, '\u{E8A7}', "Mit Standard-App öffnen", "Open with the default app", "", Action::OpenExternal, has_file, None);
             add(&mut items, '\u{E8C8}', "Pfad kopieren", "Copy path", "Strg+Umschalt+C", Action::CopyPath, true, None);
             if pic {
                 add(&mut items, '\u{E91B}', "Bild kopieren", "Copy picture", "Strg+C", Action::CopyImage, true, None);
@@ -2942,4 +3193,8 @@ fn trim_num(v: f64) -> String {
 fn alt_held() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_MENU};
     unsafe { GetKeyState(VK_MENU.0 as i32) < 0 }
+}
+
+fn weight_label(w: u32) -> &'static str {
+    crate::docs::weight_name(w)
 }

@@ -3,6 +3,7 @@
 
 mod app;
 mod decode;
+mod docs;
 mod details;
 mod edit;
 mod gfx;

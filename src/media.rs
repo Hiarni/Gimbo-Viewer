@@ -20,6 +20,12 @@ pub enum Kind {
     MpvImage,
     Video,
     Audio,
+    /// text and source code, shown by the viewer itself
+    Text,
+    /// font files (TrueType, OpenType)
+    Font,
+    /// PDF, Office, XPS …: through the previews Windows has
+    Doc,
     Other,
 }
 
@@ -29,6 +35,10 @@ impl Kind {
     }
     pub fn is_av(self) -> bool {
         matches!(self, Kind::Video | Kind::Audio)
+    }
+    /// pictures, videos and music (the rest is browsed only on request)
+    pub fn is_media(self) -> bool {
+        self.is_image() || self.is_av()
     }
 }
 
@@ -57,7 +67,7 @@ const LIST: &[&str] = &["m3u", "m3u8", "pls", "cue", "xspf"];
 pub fn kind_of_ext(ext: &str) -> Kind {
     if IMAGE.contains(&ext) {
         Kind::Image
-    } else if ext == "svg" {
+    } else if ext == "svg" || ext == "svgz" {
         Kind::Svg
     } else if MPV_IMAGE.contains(&ext) {
         Kind::MpvImage
@@ -65,6 +75,12 @@ pub fn kind_of_ext(ext: &str) -> Kind {
         Kind::Video
     } else if AUDIO.contains(&ext) {
         Kind::Audio
+    } else if crate::docs::TEXT.contains(&ext) {
+        Kind::Text
+    } else if crate::docs::FONT.contains(&ext) {
+        Kind::Font
+    } else if crate::docs::PREVIEW.contains(&ext) {
+        Kind::Doc
     } else {
         Kind::Other
     }
@@ -179,7 +195,11 @@ mod tests {
         assert_eq!(kind_of(Path::new("a.flac")), Kind::Audio);
         assert_eq!(kind_of(Path::new("a.svg")), Kind::Svg);
         assert_eq!(kind_of(Path::new("a.tga")), Kind::MpvImage);
-        assert_eq!(kind_of(Path::new("a.txt")), Kind::Other);
+        assert_eq!(kind_of(Path::new("a.txt")), Kind::Text);
+        assert_eq!(kind_of(Path::new("a.svgz")), Kind::Svg);
+        assert_eq!(kind_of(Path::new("a.otf")), Kind::Font);
+        assert_eq!(kind_of(Path::new("a.docx")), Kind::Doc);
+        assert_eq!(kind_of(Path::new("a.xyz")), Kind::Other);
         assert!(is_url("https://example.com/v.mp4"));
     }
 }

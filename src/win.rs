@@ -28,6 +28,7 @@ use crate::util::{self, WStr, tx};
 
 pub const MAIN_CLASS: PCWSTR = w!("GimboViewerMain");
 const VIDEO_CLASS: PCWSTR = w!("GimboViewerVideo");
+const PREVIEW_CLASS: PCWSTR = w!("GimboViewerPreview");
 const COPYDATA_OPEN: usize = 0x4756;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -86,6 +87,37 @@ pub fn register() {
             ..Default::default()
         };
         RegisterClassExW(&vc);
+        let pc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(video_proc),
+            hInstance: hinst.into(),
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: PREVIEW_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&pc);
+    }
+}
+
+/// Child window that Windows' preview handlers draw into (it takes mouse and wheel).
+pub fn preview_host(parent: HWND) -> HWND {
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PREVIEW_CLASS,
+            w!(""),
+            WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            0,
+            0,
+            10,
+            10,
+            Some(parent),
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .unwrap_or_default()
     }
 }
 
@@ -1032,6 +1064,38 @@ pub fn save_window_shot(hwnd: HWND, path: &Path) {
         let bmp = CreateCompatibleBitmap(screen, w, h);
         let old = SelectObject(mem, bmp.into());
         let _ = windows::Win32::Storage::Xps::PrintWindow(hwnd, mem, windows::Win32::Storage::Xps::PRINT_WINDOW_FLAGS(2));
+        // windows of other processes (Windows' document previews) are not part of that picture
+        unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> windows::core::BOOL {
+            unsafe {
+                let v = &mut *(l.0 as *mut Vec<HWND>);
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                if pid != std::process::id() && IsWindowVisible(h).as_bool() {
+                    let parent = GetParent(h).unwrap_or_default();
+                    let mut ppid = 0u32;
+                    GetWindowThreadProcessId(parent, Some(&mut ppid));
+                    if ppid == std::process::id() {
+                        v.push(h);
+                    }
+                }
+            }
+            windows::core::BOOL(1)
+        }
+        let mut kids: Vec<HWND> = Vec::new();
+        let _ = EnumChildWindows(Some(hwnd), Some(collect), LPARAM(&mut kids as *mut _ as isize));
+        for k in kids {
+            let mut kr = RECT::default();
+            let _ = GetWindowRect(k, &mut kr);
+            let (kw, kh) = (kr.right - kr.left, kr.bottom - kr.top);
+            let kdc = CreateCompatibleDC(Some(screen));
+            let kb = CreateCompatibleBitmap(screen, kw, kh);
+            let ko = SelectObject(kdc, kb.into());
+            let _ = windows::Win32::Storage::Xps::PrintWindow(k, kdc, windows::Win32::Storage::Xps::PRINT_WINDOW_FLAGS(2));
+            let _ = BitBlt(mem, kr.left - r.left, kr.top - r.top, kw, kh, Some(kdc), 0, 0, SRCCOPY);
+            SelectObject(kdc, ko);
+            let _ = DeleteObject(kb.into());
+            let _ = DeleteDC(kdc);
+        }
         SelectObject(mem, old);
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);

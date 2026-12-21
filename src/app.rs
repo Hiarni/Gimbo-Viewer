@@ -46,7 +46,16 @@ pub enum Mode {
     Picture,
     Svg,
     Player,
+    /// text, font or a Windows preview
+    Doc,
     Failed,
+}
+
+/// What the document mode shows.
+pub enum Doc {
+    Text(crate::docs::TextDoc),
+    Font(crate::docs::FontDoc),
+    Preview(crate::docs::Preview),
 }
 
 #[derive(Clone, Debug)]
@@ -207,6 +216,11 @@ pub enum Hit {
     InfoRow(usize),
     InfoAll,
     Checksum,
+    OpenExternal,
+    TextSmaller,
+    TextLarger,
+    TextWrap,
+    TextCopy,
     ChangelogEntry(usize),
     ChangelogEarlier,
     ChangelogMore,
@@ -280,6 +294,7 @@ pub enum Action {
     Crop,
     Wallpaper,
     Compare,
+    OpenExternal,
 }
 
 pub struct Ui {
@@ -404,6 +419,13 @@ pub struct App {
     pub details: crate::details::Shared,
     pub details_asked: Option<PathBuf>,
     pub checksum: crate::details::SharedSum,
+    /// text, font or Windows preview on screen
+    pub doc: Option<Doc>,
+    pub doc_scroll: f32,
+    pub doc_max: f32,
+    pub preview_host: HWND,
+    pub preview_shown: bool,
+    pub preview_last: windows::Win32::Foundation::RECT,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -553,6 +575,12 @@ impl App {
             details: Default::default(),
             details_asked: None,
             checksum: Default::default(),
+            doc: None,
+            doc_scroll: 0.0,
+            doc_max: 0.0,
+            preview_host: HWND::default(),
+            preview_shown: false,
+            preview_last: windows::Win32::Foundation::RECT::default(),
         }
     }
 
@@ -607,6 +635,192 @@ impl App {
         let (w, h) = self.size();
         let iw = if self.info_open() { self.info_w().min(w * 0.5) } else { 0.0 };
         gfx::rect(0.0, 0.0, (w - iw).max(1.0), h)
+    }
+
+    // ============================================================ documents
+
+    fn close_doc(&mut self) {
+        if self.doc.take().is_some() {
+            self.doc_scroll = 0.0;
+        }
+        self.show_preview_host(false);
+    }
+
+    fn show_text(&mut self, path: &Path) {
+        self.stop_player();
+        self.svg = None;
+        self.mode = Mode::Doc;
+        match crate::docs::load_text(path) {
+            Some(t) => {
+                self.doc = Some(Doc::Text(t));
+                self.redraw();
+            }
+            None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
+        }
+    }
+
+    fn show_font(&mut self, path: &Path) {
+        self.stop_player();
+        self.svg = None;
+        self.mode = Mode::Doc;
+        let f = self.gfx.as_ref().and_then(|g| crate::docs::load_font(&g.dw, path));
+        match f {
+            Some(f) => {
+                self.doc = Some(Doc::Font(f));
+                self.redraw();
+            }
+            None => self.fail(tx("Diese Schriftdatei kann Windows nicht lesen", "Windows cannot read this font file").into()),
+        }
+    }
+
+    fn show_preview(&mut self, path: &Path) {
+        self.stop_player();
+        self.svg = None;
+        self.mode = Mode::Doc;
+        if self.preview_host.is_invalid() {
+            self.preview_host = win::preview_host(self.hwnd);
+        }
+        self.show_preview_host(true);
+        let r = self.preview_rect();
+        self.preview_last = r;
+        unsafe {
+            let _ = MoveWindow(self.preview_host, r.left, r.top, r.right - r.left, r.bottom - r.top, true);
+        }
+        let inner = windows::Win32::Foundation::RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top };
+        let bg = self.bg();
+        let colorref = ((bg.b * 255.0) as u32) << 16 | ((bg.g * 255.0) as u32) << 8 | (bg.r * 255.0) as u32;
+        let t = util::now();
+        match crate::docs::Preview::open(path, self.preview_host, inner, colorref) {
+            Ok(p) => {
+                util::trace(&format!("Windows-Vorschau in {:.0} ms", (util::now() - t) * 1000.0));
+                self.doc = Some(Doc::Preview(p));
+                // the keys stay with the viewer (a click into the document gives them to it)
+                unsafe {
+                    let _ = SetFocus(Some(self.hwnd));
+                }
+                self.redraw();
+            }
+            Err(e) => {
+                self.show_preview_host(false);
+                self.fail(e);
+            }
+        }
+    }
+
+    pub fn show_preview_host(&mut self, on: bool) {
+        if self.preview_host.is_invalid() || on == self.preview_shown {
+            return;
+        }
+        self.preview_shown = on;
+        unsafe {
+            let _ = ShowWindow(self.preview_host, if on { SW_SHOWNA } else { SW_HIDE });
+        }
+    }
+
+    /// Where Windows' preview sits: under the title bar, above the film strip (pixels).
+    pub fn preview_rect(&self) -> windows::Win32::Foundation::RECT {
+        let a = self.view_area();
+        let s = self.dpi_scale();
+        let bottom = a.bottom - if self.s.filmstrip && self.list.len() > 1 { crate::ui::STRIP_H } else { 0.0 };
+        windows::Win32::Foundation::RECT { left: (a.left * s) as i32, top: (crate::ui::TOP_H * s) as i32, right: (a.right * s) as i32, bottom: (bottom * s).max(crate::ui::TOP_H * s + 1.0) as i32 }
+    }
+
+    /// Keeps the preview window in place and out of the way of menus and settings.
+    pub fn sync_preview(&mut self) {
+        let want = matches!(self.doc, Some(Doc::Preview(_))) && self.mode == Mode::Doc && self.ui.menu.is_none() && !self.ui.settings && self.ui.confirm.is_none();
+        self.show_preview_host(want);
+        if want {
+            let r = self.preview_rect();
+            if r != self.preview_last {
+                self.preview_last = r;
+                unsafe {
+                    let _ = MoveWindow(self.preview_host, r.left, r.top, r.right - r.left, r.bottom - r.top, true);
+                }
+                if let Some(Doc::Preview(p)) = &self.doc {
+                    p.set_rect(windows::Win32::Foundation::RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top });
+                }
+            }
+        }
+    }
+
+    pub fn text_size(&self) -> f32 {
+        [12.0, 14.0, 16.0, 18.0][self.s.text_size.min(3) as usize]
+    }
+
+    fn doc_lines(&self) -> f32 {
+        match &self.doc {
+            Some(Doc::Text(t)) => t.lines.len() as f32,
+            _ => 0.0,
+        }
+    }
+
+    /// Scrolls text by lines and a font sheet by pixels.
+    pub fn doc_scroll_by(&mut self, d: f32) {
+        let max = match &self.doc {
+            Some(Doc::Text(_)) => (self.doc_lines() - 1.0).max(0.0),
+            _ => self.doc_max,
+        };
+        self.doc_scroll = (self.doc_scroll + d).clamp(0.0, max);
+        self.redraw();
+    }
+
+    fn doc_page(&self) -> f32 {
+        let h = self.size().1 - crate::ui::TOP_H - 40.0;
+        match &self.doc {
+            Some(Doc::Text(_)) => (h / (self.text_size() * 1.5)).floor().max(1.0),
+            _ => h * 0.9,
+        }
+    }
+
+    pub fn change_text_size(&mut self, d: i32) {
+        let v = (self.s.text_size as i32 + d).clamp(0, 3) as u8;
+        if v != self.s.text_size {
+            self.s.text_size = v;
+            self.s.save();
+            self.osd_text(format!("{} {:.0} pt", tx("Schriftgröße", "Text size"), self.text_size()), '\u{E8E9}');
+        }
+    }
+
+    /// Keys of text and font views; false: not handled here.
+    fn doc_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
+        if self.mode != Mode::Doc || matches!(self.doc, Some(Doc::Preview(_)) | None) {
+            return false;
+        }
+        let line = if matches!(self.doc, Some(Doc::Text(_))) { 1.0 } else { 40.0 };
+        match k {
+            VK_UP => self.doc_scroll_by(-line),
+            VK_DOWN => self.doc_scroll_by(line),
+            VK_PRIOR => self.doc_scroll_by(-self.doc_page()),
+            VK_NEXT | VK_SPACE => self.doc_scroll_by(self.doc_page()),
+            VK_HOME if !ctrl => self.doc_scroll_by(-1e9),
+            VK_END if !ctrl => self.doc_scroll_by(1e9),
+            VK_OEM_PLUS | VK_ADD if matches!(self.doc, Some(Doc::Text(_))) => self.change_text_size(1),
+            VK_OEM_MINUS | VK_SUBTRACT if matches!(self.doc, Some(Doc::Text(_))) => self.change_text_size(-1),
+            VK_W if !ctrl && matches!(self.doc, Some(Doc::Text(_))) => {
+                self.s.text_wrap = !self.s.text_wrap;
+                self.s.save();
+                self.osd(if self.s.text_wrap { tx("Zeilen umbrechen", "Wrap lines") } else { tx("Zeilen nicht umbrechen", "Don't wrap lines") }, '\u{E751}');
+            }
+            VK_C if ctrl => {
+                if let Some(Doc::Text(t)) = &self.doc {
+                    let all = t.lines.join("\r\n");
+                    win::set_clipboard_text(self.hwnd, &all);
+                    self.osd(tx("Ganzer Text kopiert", "Whole text copied"), '\u{E8C8}');
+                }
+            }
+            _ => return false,
+        }
+        self.redraw();
+        true
+    }
+
+    /// The file in the program Windows opens it with.
+    pub fn open_external(&mut self) {
+        if let Some(c) = &self.cur {
+            if c.url.is_none() {
+                util::shell_open(&c.path.to_string_lossy());
+            }
+        }
     }
 
     /// The info panel is wider when it shows all details.
@@ -706,8 +920,19 @@ impl App {
 
     /// Opens a file (its folder becomes the list) or the first media file of a folder.
     pub fn open_path(&mut self, path: PathBuf) {
+        // a shortcut opens what it points to
+        if util::ext_lower(&path) == "lnk" {
+            if let Some(t) = crate::docs::resolve_link(&path) {
+                if t != path && t.exists() {
+                    return self.open_path(t);
+                }
+            }
+        }
         if path.is_dir() {
-            let list = media::list_folder(&path, self.s.sort);
+            let mut list = media::list_folder(&path, self.s.sort);
+            if !self.s.browse_docs && list.iter().any(|e| e.kind.is_media()) {
+                list.retain(|e| e.kind.is_media());
+            }
             if let Some(first) = list.first().cloned() {
                 self.list = list;
                 self.watch(&path);
@@ -756,6 +981,12 @@ impl App {
             let Some(cur) = &self.cur else { continue };
             if cur.path.parent() != Some(dir.as_path()) {
                 continue;
+            }
+            let mut list = list;
+            if !self.s.browse_docs {
+                // texts, PDFs and fonts only among their own kind
+                let ck = cur.kind;
+                list.retain(|e| e.kind.is_media() || e.path == cur.path || (!ck.is_media() && e.kind == ck));
             }
             if let Some(i) = list.iter().position(|e| e.path == cur.path) {
                 self.idx = i;
@@ -833,10 +1064,18 @@ impl App {
         self.crop_mode = false;
         self.crop = None;
         self.ui.info_scroll = 0.0;
+        self.close_doc();
+        let ext = util::ext_lower(&e.path);
         match e.kind {
             Kind::Image => self.show_picture(&e.path),
             Kind::Svg => self.show_svg(&e.path),
             Kind::MpvImage => self.play_av(e.path.to_string_lossy().into_owned(), true),
+            Kind::Text => self.show_text(&e.path),
+            Kind::Font => self.show_font(&e.path),
+            Kind::Doc if self.s.preview_handlers => self.show_preview(&e.path),
+            Kind::Doc => self.fail(tx("Die Windows-Vorschau ist in den Einstellungen ausgeschaltet", "Windows previews are turned off in the settings").into()),
+            // anything else: Windows' preview if it has one, else mpv tries
+            Kind::Other if self.s.preview_handlers && crate::docs::preview_handler(&ext).is_some() => self.show_preview(&e.path),
             Kind::Video | Kind::Audio | Kind::Other => self.play_av(e.path.to_string_lossy().into_owned(), false),
         }
         if e.kind.is_image() || e.kind == Kind::Other {
@@ -1070,10 +1309,13 @@ impl App {
     fn show_svg(&mut self, path: &Path) {
         self.stop_player();
         self.mode = Mode::Svg;
-        let Ok(data) = std::fs::read(path) else {
+        let Ok(mut data) = std::fs::read(path) else {
             self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into());
             return;
         };
+        if let Some(inner) = crate::docs::gunzip(&data) {
+            data = inner;
+        }
         let (w, h) = gfx::svg_size(&data);
         let doc = self.gfx.as_ref().and_then(|g| g.svg(&data, w, h));
         match doc {
@@ -2539,7 +2781,7 @@ impl App {
                     self.thumb_wanted.borrow_mut().remove(&(p.clone(), s));
                     // SVG has no Explorer thumbnail: Direct2D draws a small one
                     let svg = (media::kind_of(&p) == Kind::Svg)
-                        .then(|| std::fs::read(&p).ok().and_then(|d| self.gfx.as_ref()?.svg_thumb(&d, s)))
+                        .then(|| std::fs::read(&p).ok().and_then(|d| self.gfx.as_ref()?.svg_thumb(&crate::docs::gunzip(&d).unwrap_or(d), s)))
                         .flatten();
                     self.thumb_cache.insert((p, s), svg);
                 }
@@ -2771,6 +3013,7 @@ impl App {
             Action::SaveAs => self.save_as_dialog(),
             Action::Crop => self.toggle_crop(),
             Action::Compare => self.toggle_compare(),
+            Action::OpenExternal => self.open_external(),
             Action::Wallpaper => {
                 if let Some(c) = self.cur.clone() {
                     if crate::edit::set_wallpaper(&c.path) {
@@ -2918,6 +3161,9 @@ impl App {
         self.ui.last_move = util::now();
         let player = self.mode == Mode::Player && !self.play.still;
         let picture = matches!(self.mode, Mode::Picture | Mode::Svg);
+        if self.doc_key(k, ctrl) {
+            return true;
+        }
         if self.crop_mode {
             match k {
                 VK_ESCAPE => {

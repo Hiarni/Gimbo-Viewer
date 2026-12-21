@@ -30,8 +30,8 @@ pub const T2: Color = hex(0xA3ABBB);
 pub const T3: Color = hex(0x6E7686);
 pub const LIGHT: Color = hex(0xE4E8F0);
 pub const DARK_TEXT: Color = hex(0x111520);
-/// app colour (provisional): progress, switches, active marks
-pub const ACCENT: Color = hex(0x8FA2FF);
+/// progress, switches, active marks: a quiet grey like Gimbo Bench; colour comes only from the logo
+pub const ACCENT: Color = hex(0x8E99B0);
 /// the two colours of the app icon (Abendrot: amber to magenta)
 pub const LOGO_HI: Color = hex(0xFFA454);
 pub const LOGO_LO: Color = hex(0xCE2C80);

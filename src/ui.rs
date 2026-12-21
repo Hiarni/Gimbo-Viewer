@@ -61,6 +61,8 @@ pub fn draw_logo(g: &Gfx, r: Rect) {
 pub const RED: Color = hex(0xE5484D);
 pub const CLOSE_RED: Color = hex(0xC42B1C);
 pub const HOVER: Color = hexa(0xFFFFFF, 0.08);
+/// marked text
+pub const SELECT: Color = hexa(0x4A7BD0, 0.42);
 pub const CARD: Color = hex(0x1A1D24);
 
 pub const TOP_H: f32 = 40.0;
@@ -249,6 +251,11 @@ pub fn rows() -> Vec<SRow> {
             Toggle(|s| s.browse_docs, |s, v| s.browse_docs = v)),
         row(4, docs, ("PDF selbst darstellen", "Show PDF directly"), ("Mit der PDF-Engine von Windows, schnell und ohne weiteres Programm", "With Windows' PDF engine, fast and without another program"), NOKEY,
             Toggle(|s| s.pdf_own, |s, v| s.pdf_own = v)),
+        SRow {
+            sub: Some(|s| s.pdf_own),
+            ..row(4, docs, ("Text in PDFs erkennen", "Read text in PDFs"), ("Mit der Texterkennung von Windows im Hintergrund: danach Text markieren und kopieren, auch in Scans", "With Windows' text recognition in the background: then mark and copy text, scans too"), NOKEY,
+                Toggle(|s| s.pdf_ocr, |s, v| s.pdf_ocr = v))
+        },
         row(4, docs, ("Windows-Vorschau nutzen", "Use Windows previews"), ("PDF, Office, XPS und weitere Dateien mit den Vorschauen von Windows", "PDF, Office, XPS and more through the previews Windows has"), NOKEY,
             Toggle(|s| s.preview_handlers, |s, v| s.preview_handlers = v)),
         row(4, docs, ("Archive und Comics öffnen", "Open archives and comics"), ("ZIP, 7z, RAR, CBZ, CBR und EPUB wie einen Ordner durchblättern", "Browse ZIP, 7z, RAR, CBZ, CBR and EPUB like a folder"), NOKEY,
@@ -894,16 +901,37 @@ impl App {
         g.push_clip(rect(area.left, top, gfx::rw(&area), bottom - top));
         g.fill(rect(area.left, top, gutter + 8.0, bottom - top), hexa(0xFFFFFF, 0.025));
         let mut shown = 0usize;
+        let wrap = self.s.text_wrap;
+        let sel = self.sel_range();
+        let mut trows = Vec::new();
         for (i, line) in t.lines.iter().enumerate().skip(first) {
             if y > bottom {
                 break;
             }
+            // the mark under the text
+            if let Some((a, b)) = sel.filter(|(a, b)| (a.line..=b.line).contains(&i)) {
+                let n = line.chars().count();
+                let (s0, s1) = (if i == a.line { a.ch.min(n) } else { 0 }, if i == b.line { b.ch.min(n) } else { n });
+                for bx in g.text_boxes(line, &fmt, tw, wrap, s0, s1) {
+                    g.fill(rect(tx0 + bx.left, y + bx.top, bx.right - bx.left, bx.bottom - bx.top), SELECT);
+                }
+                if i < b.line {
+                    // the line break is part of the mark
+                    let end = if n == 0 { None } else { g.text_boxes(line, &fmt, tw, wrap, n - 1, n).pop() };
+                    let (ex, ey) = end.map(|e| (tx0 + e.right, y + e.top)).unwrap_or((tx0, y));
+                    g.fill(rect(ex, ey, size * 0.6, lh), SELECT);
+                }
+            }
             g.text_fmt(&(i + 1).to_string(), &fmt, rect(x0, y, gutter - 14.0, lh), T3, Align::Right, false);
-            let h = if line.is_empty() { lh } else { g.text_fmt(line, &fmt, rect(tx0, y, tw, if self.s.text_wrap { 10_000.0 } else { lh }), T1, Align::Left, self.s.text_wrap).max(lh) };
+            let h = if line.is_empty() { lh } else { g.text_fmt(line, &fmt, rect(tx0, y, tw, if wrap { 10_000.0 } else { lh }), T1, Align::Left, wrap).max(lh) };
+            trows.push(crate::textsel::TRow { line: i, top: y, h });
             y += h;
             shown += 1;
         }
         g.pop_clip();
+        self.ui.trows = trows;
+        self.ui.tlay = (tx0, tw, wrap);
+        self.ui.tfmt = Some(fmt.clone());
         // where one is in the file
         if n > shown && n > 1 {
             let view = bottom - top;
@@ -980,6 +1008,8 @@ impl App {
         let mid = (top + bottom) / 2.0;
         let mut current = 0;
         let mut ask: Vec<u32> = Vec::new();
+        let mut rects: Vec<(u32, Rect)> = Vec::new();
+        let sel = self.sel_range();
         let sizes = v.pdf.sizes.clone();
         g.push_clip(rect(area.left, top, aw, bottom - top));
         for (i, (sw, sh)) in sizes.iter().enumerate() {
@@ -995,6 +1025,9 @@ impl App {
             let r = rect(x, py, pw, ph);
             let visible = py + ph >= top && py <= bottom;
             if visible {
+                rects.push((i as u32, r));
+            }
+            if visible {
                 g.shadow(r, 4.0, 0.8);
                 g.fill(r, hex(0xFFFFFF));
             }
@@ -1003,6 +1036,20 @@ impl App {
                 Some((bw, b)) => {
                     if visible {
                         g.draw_bitmap(b, r, 1.0, if *bw == want_w { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC });
+                    }
+                    // marked text found on this page
+                    if let (true, Some((a, b)), Some(lines)) = (visible, sel, v.ocr.get(&(i as u32))) {
+                        for (j, l) in lines.iter().enumerate() {
+                            let id = i * crate::textsel::PAGE_LINES + j;
+                            if !(a.line..=b.line).contains(&id) {
+                                continue;
+                            }
+                            let n = l.text().chars().count();
+                            let (s0, s1) = (if id == a.line { a.ch } else { 0 }, if id == b.line { b.ch.min(n) } else { n });
+                            for bx in crate::textsel::line_boxes(l, r, s0, s1) {
+                                g.fill(bx, SELECT);
+                            }
+                        }
                     }
                     if *bw != want_w {
                         ask.push(i as u32);
@@ -1017,8 +1064,19 @@ impl App {
         if self.doc_scroll > self.doc_max {
             self.doc_scroll = self.doc_max;
         }
+        self.ui.pdf_rects = rects;
+        let read = self.s.pdf_ocr;
+        let on_screen: Vec<u32> = self.ui.pdf_rects.iter().map(|r| r.0).collect();
         if let Some(Doc::Pdf(v)) = &mut self.doc {
             v.current = current;
+            // the text of the pages on screen, read once
+            if read {
+                for i in on_screen {
+                    if v.ocr_asked.insert(i) {
+                        v.pdf.recognize(i);
+                    }
+                }
+            }
             // the page in the middle first
             ask.sort_by_key(|i| (*i as i64 - current as i64).abs());
             for i in ask {
@@ -3438,6 +3496,20 @@ impl App {
                     self.set_scroll(which, start + (y - sy) * max / free);
                 }
             }
+            Drag::Select => {
+                // past the top or bottom the text moves along
+                let (_, h) = self.size();
+                let text = matches!(self.doc, Some(Doc::Text(_)));
+                if y < TOP_H + 6.0 {
+                    self.doc_scroll_by(if text { -1.0 } else { -40.0 });
+                } else if y > h - 12.0 {
+                    self.doc_scroll_by(if text { 1.0 } else { 40.0 });
+                }
+                if let (Some(p), Some((a, _))) = (self.text_pos_at(x, y), self.ui.tsel) {
+                    self.ui.tsel = Some((a, p));
+                }
+                self.redraw();
+            }
             Drag::Crop { x: sx, y: sy } => {
                 if let (Some(a), Some(b)) = (self.screen_to_pic(sx, sy), self.screen_to_pic(x, y)) {
                     self.crop = Some((a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)));
@@ -3524,7 +3596,26 @@ impl App {
                 self.ui.drag = Drag::Crop { x, y };
                 self.crop = None;
             }
+            Hit::None if self.mode == Mode::Doc && self.sel_starts_at(x, y) => {
+                let third = util::now() - self.ui.last_dbl < unsafe { GetDoubleClickTime() }.clamp(200, 900) as f64 / 1000.0;
+                if let Some(p) = self.text_pos_at(x, y) {
+                    if third {
+                        self.ui.last_dbl = 0.0;
+                        self.select_line(p.line);
+                    } else {
+                        let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
+                        self.ui.tsel = match self.ui.tsel {
+                            Some((a, _)) if shift => Some((a, p)),
+                            _ => Some((p, p)),
+                        };
+                        self.ui.drag = Drag::Select;
+                    }
+                }
+            }
             Hit::None => {
+                if self.mode == Mode::Doc {
+                    self.ui.tsel = None;
+                }
                 self.ui.drag = Drag::Pan { x, y, moved: false };
             }
             _ => {}
@@ -3548,6 +3639,14 @@ impl App {
                 return;
             }
             Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. } => return,
+            Drag::Select => {
+                if self.ui.tsel.is_some_and(|(a, b)| a == b) {
+                    self.ui.tsel = None;
+                }
+                self.update_cursor();
+                self.redraw();
+                return;
+            }
             Drag::Pan { moved: true, .. } => {
                 self.update_cursor();
                 return;
@@ -3591,6 +3690,14 @@ impl App {
 
     pub fn on_lbutton_dbl(&mut self, x: f32, y: f32) {
         let h = self.hit_at(x, y);
+        // in text: the word
+        if h == Hit::None && self.mode == Mode::Doc && self.sel_starts_at(x, y) {
+            if let Some(p) = self.text_pos_at(x, y) {
+                self.select_word(p);
+                self.ui.last_dbl = util::now();
+            }
+            return;
+        }
         if h == Hit::None {
             self.ui.click_pending = false;
             unsafe {
@@ -4097,6 +4204,16 @@ impl App {
             add(&mut items, '\u{E8C8}', "Pfad kopieren", "Copy path", "Strg+Umschalt+C", Action::CopyPath, true, None);
             if pic {
                 add(&mut items, '\u{E91B}', "Bild kopieren", "Copy picture", "Strg+C", Action::CopyImage, true, None);
+                if self.mode == Mode::Picture {
+                    add(&mut items, '\u{E8E9}', "Text im Bild kopieren", "Copy the text in the picture", "", Action::PictureText, has_file, None);
+                }
+            } else if self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_))) {
+                if self.sel_range().is_some() {
+                    add(&mut items, '\u{E8C8}', "Markierung kopieren", "Copy the marked text", "Strg+C", Action::CopyText, true, None);
+                } else {
+                    add(&mut items, '\u{E8C8}', "Ganzen Text kopieren", "Copy all text", "Strg+C", Action::CopyText, true, None);
+                }
+                add(&mut items, '\u{E8B3}', "Alles markieren", "Select all", "Strg+A", Action::SelectAll, true, None);
             } else if player && self.play.has_video {
                 add(&mut items, '\u{E91B}', "Standbild kopieren", "Copy frame", "Strg+C", Action::CopyImage, true, None);
             }
@@ -4162,6 +4279,7 @@ impl App {
                     "Strg+S" => "Ctrl+S",
                     "Strg+Umschalt+S" => "Ctrl+Shift+S",
                     "Strg+P" => "Ctrl+P",
+                    "Strg+A" => "Ctrl+A",
                     k => k,
                 };
             }

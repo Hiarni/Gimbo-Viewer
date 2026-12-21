@@ -66,6 +66,9 @@ features = [
     "Win32_System_WinRT",
     "Foundation",
     "Data_Pdf",
+    "Media_Ocr",
+    "Graphics_Imaging",
+    "Globalization",
     "Storage",
     "Storage_Streams",
 ]

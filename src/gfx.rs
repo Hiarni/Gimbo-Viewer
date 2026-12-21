@@ -698,6 +698,52 @@ impl Gfx {
         }
     }
 
+    fn layout(&self, s: &str, fmt: &IDWriteTextFormat, width: f32, wrap: bool) -> Option<IDWriteTextLayout> {
+        let w = util::wstr(s);
+        unsafe {
+            let l = self.dw.CreateTextLayout(&w, fmt, width.max(1.0), 10_000.0).ok()?;
+            let _ = l.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+            Some(l)
+        }
+    }
+
+    /// The character (index in chars) before which the point (x, y) inside the laid-out text lies.
+    pub fn hit_text(&self, s: &str, fmt: &IDWriteTextFormat, width: f32, wrap: bool, x: f32, y: f32) -> usize {
+        let Some(l) = self.layout(s, fmt, width, wrap) else { return 0 };
+        let (mut trailing, mut inside) = (BOOL(0), BOOL(0));
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        unsafe {
+            if l.HitTestPoint(x, y, &mut trailing, &mut inside, &mut m).is_err() {
+                return 0;
+            }
+        }
+        let u16pos = m.textPosition as usize + if trailing.as_bool() { m.length as usize } else { 0 };
+        char_of_u16(s, u16pos)
+    }
+
+    /// Boxes (relative to the text's top left) that cover the chars `a..b` as laid out.
+    pub fn text_boxes(&self, s: &str, fmt: &IDWriteTextFormat, width: f32, wrap: bool, a: usize, b: usize) -> Vec<Rect> {
+        let Some(l) = self.layout(s, fmt, width, wrap) else { return Vec::new() };
+        let (ua, ub) = (u16_of_char(s, a), u16_of_char(s, b));
+        if ub <= ua {
+            return Vec::new();
+        }
+        let mut buf = vec![DWRITE_HIT_TEST_METRICS::default(); 16];
+        let mut n = 0u32;
+        unsafe {
+            if l.HitTestTextRange(ua as u32, (ub - ua) as u32, 0.0, 0.0, Some(&mut buf), &mut n).is_err() {
+                if n as usize <= buf.len() {
+                    return Vec::new();
+                }
+                buf = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+                if l.HitTestTextRange(ua as u32, (ub - ua) as u32, 0.0, 0.0, Some(&mut buf), &mut n).is_err() {
+                    return Vec::new();
+                }
+            }
+        }
+        buf.iter().take(n as usize).map(|m| rect(m.left, m.top, m.width, m.height)).collect()
+    }
+
     /// One pixel of a bitmap (B, G, R, A), for the magnifier.
     pub fn read_pixel(&self, bmp: &ID2D1Bitmap1, x: u32, y: u32) -> Option<[u8; 4]> {
         unsafe {
@@ -843,4 +889,20 @@ pub fn svg_size(data: &[u8]) -> (f32, f32) {
         }
     }
     (512.0, 512.0)
+}
+
+/// Index in chars of a UTF-16 position (DirectWrite counts in UTF-16).
+pub fn char_of_u16(s: &str, pos: usize) -> usize {
+    let mut u = 0;
+    for (i, c) in s.chars().enumerate() {
+        if u >= pos {
+            return i;
+        }
+        u += c.len_utf16();
+    }
+    s.chars().count()
+}
+
+pub fn u16_of_char(s: &str, ch: usize) -> usize {
+    s.chars().take(ch).map(char::len_utf16).sum()
 }

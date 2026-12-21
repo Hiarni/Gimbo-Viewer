@@ -39,6 +39,8 @@ pub const WM_ARCHIVE: u32 = WM_APP + 12;
 pub const WM_MODEL: u32 = WM_APP + 13;
 /// the search for equal files is done
 pub const WM_DUPES: u32 = WM_APP + 14;
+/// the text of a picture was read (Windows' text recognition)
+pub const WM_OCR: u32 = WM_APP + 15;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
@@ -111,6 +113,11 @@ pub struct PdfView {
     pub zoom: f32,
     /// page in the middle of the window (for the title)
     pub current: u32,
+    /// text recognised per page, and the pages asked for
+    pub ocr: HashMap<u32, Vec<crate::ocr::Line>>,
+    pub ocr_asked: std::collections::HashSet<u32>,
+    /// the hint that text can be marked was shown
+    pub ocr_told: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -320,6 +327,8 @@ pub enum Drag {
     Seek,
     Volume,
     Scroll { y: f32, start: f32 },
+    /// marking text in a text file or PDF
+    Select,
     /// dragging a scroll bar's thumb: which bar, mouse y and scroll at the start
     Thumb { which: u8, y: f32, start: f32 },
     /// drawing a cut-out, from this window point
@@ -352,6 +361,10 @@ pub enum Action {
     ShowInFolder,
     CopyPath,
     CopyImage,
+    /// the marked text, everything in a text, the text in a picture
+    CopyText,
+    SelectAll,
+    PictureText,
     RotateCw,
     RotateCcw,
     Flip,
@@ -407,6 +420,16 @@ pub struct Ui {
     pub key_rec: Option<(usize, usize)>,
     /// the recorded key belongs to another action: (action, slot, key, owner) until Enter or Esc
     pub key_conflict: Option<(usize, usize, crate::keys::Combo, usize)>,
+    /// marked text: where the press began and where the mouse is now
+    pub tsel: Option<(crate::textsel::TPos, crate::textsel::TPos)>,
+    /// lines of a text file as drawn, their left edge, width and wrapping, and the font
+    pub trows: Vec<crate::textsel::TRow>,
+    pub tlay: (f32, f32, bool),
+    pub tfmt: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
+    /// when the last double click came (a third click marks the line)
+    pub last_dbl: f64,
+    /// PDF pages on screen and where
+    pub pdf_rects: Vec<(u32, Rect)>,
     /// scroll bars: free track length and the most it scrolls, per bar
     pub sb: [(f32, f32); 4],
     /// the right-click menu scrolls when the window is too low for it
@@ -552,6 +575,8 @@ pub struct App {
     hold_since: f64,
     dup_tx: Sender<crate::dupes::Found>,
     dup_rx: Receiver<crate::dupes::Found>,
+    ocr_tx: Sender<Result<String, String>>,
+    ocr_rx: Receiver<Result<String, String>>,
     arc_rx: Receiver<crate::archive::Done>,
 }
 
@@ -602,6 +627,7 @@ impl App {
         let (arc_tx, arc_rx) = std::sync::mpsc::channel();
         let (model_tx, model_rx) = std::sync::mpsc::channel();
         let (dup_tx, dup_rx) = std::sync::mpsc::channel();
+        let (ocr_tx, ocr_rx) = std::sync::mpsc::channel();
         let (mpv_tx, mpv_rx) = channel();
         App {
             hwnd,
@@ -668,6 +694,12 @@ impl App {
                 edit_buf: String::new(),
                 key_rec: None,
                 key_conflict: None,
+                tsel: None,
+                trows: Vec::new(),
+                tlay: (0.0, 1.0, false),
+                tfmt: None,
+                last_dbl: 0.0,
+                pdf_rects: Vec::new(),
                 sb: [(0.0, 0.0); 4],
                 menu_scroll: 0.0,
                 hover_at: 0.0,
@@ -739,6 +771,8 @@ impl App {
             hold_since: 0.0,
             dup_tx,
             dup_rx,
+            ocr_tx,
+            ocr_rx,
             arc_rx,
         }
     }
@@ -848,6 +882,7 @@ impl App {
         self.mode = Mode::Doc;
         match crate::docs::load_text(path) {
             Some(t) => {
+                self.ui.tsel = None;
                 self.doc = Some(Doc::Text(t));
                 self.redraw();
             }
@@ -1139,7 +1174,8 @@ impl App {
         match crate::pdf::open(path.to_path_buf(), self.pdf_next, self.pdf_tx.clone(), self.hwnd, WM_PDF) {
             Ok(pdf) => {
                 util::trace(&format!("PDF geöffnet: {} Seiten in {:.0} ms", pdf.pages, (util::now() - t) * 1000.0));
-                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0 }));
+                self.ui.tsel = None;
+                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false }));
                 self.redraw();
             }
             // Windows' preview may still manage (a protected PDF it cannot)
@@ -1154,9 +1190,20 @@ impl App {
     /// Pages from the PDF worker become bitmaps.
     pub fn on_pdf_page(&mut self) {
         let mut any = false;
+        let mut told = false;
         while let Ok(p) = self.pdf_rx.try_recv() {
             let Some(Doc::Pdf(v)) = &mut self.doc else { continue };
             if v.pdf.id != p.doc {
+                continue;
+            }
+            if let Some(lines) = p.ocr {
+                let words = lines.iter().map(|l| l.words.len()).sum::<usize>();
+                v.ocr.insert(p.index, lines);
+                if words > 0 && !v.ocr_told {
+                    v.ocr_told = true;
+                    told = true;
+                }
+                any = true;
                 continue;
             }
             v.asked.remove(&(p.index, p.width));
@@ -1174,8 +1221,65 @@ impl App {
                 }
             }
         }
+        if told {
+            self.osd(tx("Text erkannt: ziehen markiert, Strg+C kopiert", "Text found: drag to mark, Ctrl+C copies"), '\u{E8E9}');
+        }
         if any {
             self.redraw();
+        }
+    }
+
+    /// Ctrl+C without a mark: the whole text file, or all text found in the PDF so far.
+    pub fn copy_all_text(&mut self) {
+        let (all, msg) = match &self.doc {
+            Some(Doc::Text(t)) => (t.lines.join("\r\n"), tx("Ganzer Text kopiert", "Whole text copied")),
+            Some(Doc::Pdf(v)) => (v.ocr_lines().into_iter().map(|l| l.1).collect::<Vec<_>>().join("\r\n"), tx("Erkannter Text kopiert", "Recognised text copied")),
+            _ => return,
+        };
+        if all.is_empty() {
+            self.osd(tx("Noch kein Text erkannt", "No text found yet"), '\u{E8E9}');
+            return;
+        }
+        win::set_clipboard_text(self.hwnd, &all);
+        self.osd(msg, '\u{E8C8}');
+    }
+
+    /// Reads the text in the picture shown (in the background) and copies it.
+    pub fn read_picture_text(&mut self) {
+        let Some(c) = &self.cur else { return };
+        if c.url.is_some() {
+            return;
+        }
+        let path = c.path.clone();
+        let tx_ = self.ocr_tx.clone();
+        let hwnd = self.hwnd.0 as isize;
+        self.osd(tx("Text wird erkannt …", "Reading the text …"), '\u{E8E9}');
+        let _ = std::thread::Builder::new().name("ocr".into()).spawn(move || {
+            unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            }
+            let _ = tx_.send(crate::ocr::file_text(&path));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_OCR, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    pub fn on_ocr_text(&mut self) {
+        while let Ok(r) = self.ocr_rx.try_recv() {
+            match r {
+                Ok(t) if t.trim().is_empty() => self.osd(tx("Kein Text im Bild gefunden", "No text found in the picture"), '\u{E8E9}'),
+                Ok(t) => {
+                    if settings::test_run() {
+                        util::trace(&format!("Bildtext: {}", t.replace("\r\n", " | ")));
+                    } else {
+                        win::set_clipboard_text(self.hwnd, &t);
+                    }
+                    let n = t.lines().count();
+                    self.osd(&format!("{} {}", n, if n == 1 { tx("Zeile Text kopiert", "line of text copied") } else { tx("Zeilen Text kopiert", "lines of text copied") }), '\u{E8C8}');
+                }
+                Err(m) => self.osd(&m, '\u{E783}'),
+            }
         }
     }
 
@@ -1363,6 +1467,10 @@ impl App {
                 VK_OEM_PLUS | VK_ADD => self.pdf_zoom(1.25),
                 VK_OEM_MINUS | VK_SUBTRACT => self.pdf_zoom(0.8),
                 VK_0 | VK_NUMPAD0 if ctrl => self.pdf_zoom(0.0),
+                VK_C if ctrl && !self.copy_selection() => self.copy_all_text(),
+                VK_C if ctrl => {}
+                VK_A if ctrl => _ = self.select_all(),
+                VK_ESCAPE if self.ui.tsel.is_some() => self.ui.tsel = None,
                 _ => return false,
             }
             self.redraw();
@@ -1384,12 +1492,12 @@ impl App {
                 self.osd(if self.s.text_wrap { tx("Zeilen umbrechen", "Wrap lines") } else { tx("Zeilen nicht umbrechen", "Don't wrap lines") }, '\u{E751}');
             }
             VK_C if ctrl => {
-                if let Some(Doc::Text(t)) = &self.doc {
-                    let all = t.lines.join("\r\n");
-                    win::set_clipboard_text(self.hwnd, &all);
-                    self.osd(tx("Ganzer Text kopiert", "Whole text copied"), '\u{E8C8}');
+                if !self.copy_selection() {
+                    self.copy_all_text();
                 }
             }
+            VK_A if ctrl => _ = self.select_all(),
+            VK_ESCAPE if self.ui.tsel.is_some() => self.ui.tsel = None,
             _ => return false,
         }
         self.redraw();
@@ -2344,6 +2452,33 @@ impl App {
                             self.keys.push('%');
                         }
                     }
+                    // mark all text, or a double click on a word (waits for the text of a PDF)
+                    ':' => {
+                        if !self.select_all() {
+                            self.keys.push(':');
+                        } else if let Some(t) = self.selected_text() {
+                            util::trace(&format!("Markiert: {}", t.replace("\r\n", " | ")));
+                        }
+                    }
+                    '(' => {
+                        let pt = match &self.doc {
+                            Some(Doc::Text(_)) => self.ui.trows.get(3).map(|r| (self.ui.tlay.0 + 60.0, r.top + 4.0)),
+                            Some(Doc::Pdf(v)) => self.ui.pdf_rects.first().and_then(|(p, r)| {
+                                let w = v.ocr.get(p)?.get(1)?.words.first()?;
+                                Some((r.left + (w.r[0] + w.r[2] / 2.0) * (r.right - r.left), r.top + (w.r[1] + w.r[3] / 2.0) * (r.bottom - r.top)))
+                            }),
+                            _ => None,
+                        };
+                        match pt {
+                            Some((x, y)) => {
+                                self.on_lbutton_dbl(x, y);
+                                util::trace(&format!("Markiert: {}", self.selected_text().unwrap_or_default()));
+                            }
+                            None => self.keys.push('('),
+                        }
+                    }
+                    // the text of the picture shown
+                    '\'' => self.read_picture_text(),
                     '*' => {
                         for i in 0..self.changelog.len() {
                             self.cl_open.insert(i);
@@ -2381,6 +2516,8 @@ impl App {
             } else {
                 let id = match self.ui.drag {
                     Drag::Pan { moved: true, .. } => IDC_SIZEALL,
+                    Drag::Select => IDC_IBEAM,
+                    Drag::None if self.mode == Mode::Doc && self.ui.hover == Hit::None && self.sel_starts_at(self.ui.mx, self.ui.my) => IDC_IBEAM,
                     _ => IDC_ARROW,
                 };
                 if let Ok(c) = LoadCursorW(None, id) {
@@ -3669,6 +3806,13 @@ impl App {
                 }
             }
             Action::CopyImage => self.copy_image(),
+            Action::CopyText => {
+                if !self.copy_selection() {
+                    self.copy_all_text();
+                }
+            }
+            Action::SelectAll => _ = self.select_all(),
+            Action::PictureText => self.read_picture_text(),
             Action::RotateCw => self.rotate(true),
             Action::RotateCcw => self.rotate(false),
             Action::Flip => self.flip_h(),

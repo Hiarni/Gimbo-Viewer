@@ -20,10 +20,13 @@ pub struct Page {
     pub width: u32,
     pub h: u32,
     pub pixels: Vec<u8>,
+    /// instead of pixels: the text recognised on the page (empty when Windows has no recogniser)
+    pub ocr: Option<Vec<crate::ocr::Line>>,
 }
 
 enum Ask {
     Render { doc: u64, index: u32, width: u32 },
+    Ocr { doc: u64, index: u32 },
 }
 
 pub struct Pdf {
@@ -50,6 +53,11 @@ pub fn open(path: PathBuf, id: u64, out: Sender<Page>, hwnd: HWND, msg: u32) -> 
 impl Pdf {
     pub fn render(&self, index: u32, width: u32) {
         let _ = self.tx.send(Ask::Render { doc: self.id, index, width });
+    }
+
+    /// Reads the text of a page (it comes back as a Page with `ocr`).
+    pub fn recognize(&self, index: u32) {
+        let _ = self.tx.send(Ask::Ocr { doc: self.id, index });
     }
 }
 
@@ -84,24 +92,69 @@ fn worker(path: PathBuf, rx: Receiver<Ask>, ready: Sender<Result<(u32, Vec<(f32,
     let _ = ready.send(Ok((pages, sizes)));
     let wic: Option<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() };
     let Some(wic) = wic else { return };
+    // the recogniser is made with the first page that wants it
+    let mut engine: Option<Option<windows::Media::Ocr::OcrEngine>> = None;
+    let send = |p: Page| -> bool {
+        if out.send(p).is_err() {
+            return false;
+        }
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
+        }
+        true
+    };
     while let Ok(first) = rx.recv() {
         // only the newest wishes count: scrolling fast asks for many pages
         let mut asks = vec![first];
         while let Ok(a) = rx.try_recv() {
             asks.push(a);
         }
-        let asks: Vec<_> = asks.into_iter().rev().take(6).collect();
-        for Ask::Render { doc: id, index, width } in asks {
+        let mut renders = Vec::new();
+        let mut reads = Vec::new();
+        for a in asks.into_iter().rev() {
+            match a {
+                Ask::Render { doc, index, width } => renders.push((doc, index, width)),
+                Ask::Ocr { doc, index } => reads.push((doc, index)),
+            }
+        }
+        // pictures first: they are what one sees
+        for (id, index, width) in renders.into_iter().take(6) {
             if let Some((h, pixels)) = render(&doc, &wic, index, width) {
-                if out.send(Page { doc: id, index, width, h, pixels }).is_err() {
+                if !send(Page { doc: id, index, width, h, pixels, ocr: None }) {
                     return;
-                }
-                unsafe {
-                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
                 }
             }
         }
+        for (id, index) in reads.into_iter().take(4) {
+            let e = engine.get_or_insert_with(crate::ocr::engine);
+            let lines = match e {
+                Some(e) => read_page(&doc, e, index),
+                None => Vec::new(),
+            };
+            if !send(Page { doc: id, index, width: 0, h: 0, pixels: Vec::new(), ocr: Some(lines) }) {
+                return;
+            }
+        }
     }
+}
+
+/// The page large enough for the recogniser (about 200 dpi), read for text.
+fn read_page(doc: &PdfDocument, engine: &windows::Media::Ocr::OcrEngine, index: u32) -> Vec<crate::ocr::Line> {
+    let bmp = (|| -> Option<windows::Graphics::Imaging::SoftwareBitmap> {
+        let page = doc.GetPage(index).ok()?;
+        let size = page.Size().ok()?;
+        let max = windows::Media::Ocr::OcrEngine::MaxImageDimension().unwrap_or(10_000) as f32;
+        let f = (2.8f32).min(max / size.Width.max(size.Height).max(1.0));
+        let stream = InMemoryRandomAccessStream::new().ok()?;
+        let opt = PdfPageRenderOptions::new().ok()?;
+        opt.SetDestinationWidth((size.Width * f).max(1.0) as u32).ok()?;
+        opt.SetBitmapEncoderId(BMP_ENCODER).ok()?;
+        page.RenderWithOptionsToStreamAsync(&stream, &opt).ok()?.join().ok()?;
+        stream.Seek(0).ok()?;
+        let s: windows::Storage::Streams::IRandomAccessStream = windows::core::Interface::cast(&stream).ok()?;
+        crate::ocr::bitmap(&s)
+    })();
+    bmp.map(|b| crate::ocr::recognize(engine, &b)).unwrap_or_default()
 }
 
 /// BMP needs no compressing and uncompressing on the way.

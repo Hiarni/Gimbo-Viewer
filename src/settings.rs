@@ -65,6 +65,8 @@ pub struct Settings {
     pub archives: bool,
     /// PDF with Windows' PDF engine (else its preview)
     pub pdf_own: bool,
+    /// read the text of PDF pages with Windows' recogniser, to mark and copy it
+    pub pdf_ocr: bool,
     /// arrows also go to texts, PDFs and fonts of the folder
     pub browse_docs: bool,
     /// text files: long lines wrap
@@ -158,6 +160,7 @@ impl Default for Settings {
             live_photos: true,
             archives: true,
             pdf_own: true,
+            pdf_ocr: true,
             browse_docs: false,
             text_wrap: true,
             text_size: 1,
@@ -208,7 +211,7 @@ pub fn set_test_run() {
     TEST_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn test_run() -> bool {
+pub fn test_run() -> bool {
     TEST_RUN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -264,6 +267,7 @@ impl Settings {
                 "live_photos" => s.live_photos = b(v),
                 "archives" => s.archives = b(v),
                 "pdf_own" => s.pdf_own = b(v),
+                "pdf_ocr" => s.pdf_ocr = b(v),
                 "browse_docs" => s.browse_docs = b(v),
                 "text_wrap" => s.text_wrap = b(v),
                 "text_size" => s.text_size = v.parse().unwrap_or(1).min(3),
@@ -379,6 +383,7 @@ impl Settings {
         kv("live_photos", o(self.live_photos).into());
         kv("archives", o(self.archives).into());
         kv("pdf_own", o(self.pdf_own).into());
+        kv("pdf_ocr", o(self.pdf_ocr).into());
         kv("browse_docs", o(self.browse_docs).into());
         kv("text_wrap", o(self.text_wrap).into());
         kv("text_size", self.text_size.to_string());

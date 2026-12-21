@@ -26,6 +26,8 @@ pub enum Kind {
     Font,
     /// PDF, Office, XPS …: through the previews Windows has
     Doc,
+    /// ZIP, 7z, RAR, comics: unpacked and browsed like a folder
+    Archive,
     Other,
 }
 
@@ -81,6 +83,8 @@ pub fn kind_of_ext(ext: &str) -> Kind {
         Kind::Font
     } else if crate::docs::PREVIEW.contains(&ext) {
         Kind::Doc
+    } else if crate::archive::ARCHIVE.contains(&ext) {
+        Kind::Archive
     } else {
         Kind::Other
     }

@@ -33,6 +33,8 @@ pub const WM_SEEKPREV: u32 = WM_APP + 9;
 pub const WM_DETAILS: u32 = WM_APP + 10;
 /// a PDF page is rendered
 pub const WM_PDF: u32 = WM_APP + 11;
+/// an archive is unpacked
+pub const WM_ARCHIVE: u32 = WM_APP + 12;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
@@ -59,6 +61,8 @@ pub enum Doc {
     Font(crate::docs::FontDoc),
     Preview(crate::docs::Preview),
     Pdf(PdfView),
+    /// waiting for something (an archive being unpacked)
+    Busy(String),
 }
 
 /// A PDF on screen: pages as bitmaps in the width they were asked for.
@@ -445,6 +449,10 @@ pub struct App {
     pdf_tx: Sender<crate::pdf::Page>,
     pdf_rx: Receiver<crate::pdf::Page>,
     pdf_next: u64,
+    /// inside an archive: (the archive, where it is unpacked)
+    pub archive: Option<(PathBuf, PathBuf)>,
+    arc_tx: Sender<crate::archive::Done>,
+    arc_rx: Receiver<crate::archive::Done>,
 }
 
 /// Album cover of the song that plays, with a tiny copy for the blurred backdrop.
@@ -491,6 +499,7 @@ impl App {
         let thumbs = Thumbs::new(hwnd, th_tx, WM_THUMB);
         let (list_tx, list_rx) = channel();
         let (pdf_tx, pdf_rx) = std::sync::mpsc::channel();
+        let (arc_tx, arc_rx) = std::sync::mpsc::channel();
         let (mpv_tx, mpv_rx) = channel();
         App {
             hwnd,
@@ -604,6 +613,9 @@ impl App {
             pdf_tx,
             pdf_rx,
             pdf_next: 0,
+            archive: None,
+            arc_tx,
+            arc_rx,
         }
     }
 
@@ -693,6 +705,42 @@ impl App {
                 self.redraw();
             }
             None => self.fail(tx("Diese Schriftdatei kann Windows nicht lesen", "Windows cannot read this font file").into()),
+        }
+    }
+
+    fn open_archive(&mut self, path: &Path) {
+        self.stop_player();
+        self.svg = None;
+        self.mode = Mode::Doc;
+        self.doc = Some(Doc::Busy(tx("Archiv wird geöffnet …", "Opening the archive …").into()));
+        crate::archive::unpack(path.to_path_buf(), self.arc_tx.clone(), self.hwnd, WM_ARCHIVE);
+        self.redraw();
+    }
+
+    /// The archive is unpacked: its pictures (and the rest) become the list.
+    pub fn on_archive(&mut self) {
+        while let Ok((arc, r)) = self.arc_rx.try_recv() {
+            if self.cur.as_ref().map(|c| &c.path) != Some(&arc) {
+                continue;
+            }
+            match r {
+                Ok(dir) => {
+                    crate::archive::touch(&dir);
+                    let list = crate::archive::walk(&dir, &arc);
+                    let Some(first) = list.first().cloned() else {
+                        self.fail(tx("In diesem Archiv ist nichts, das sich anzeigen lässt", "There is nothing to show in this archive").into());
+                        continue;
+                    };
+                    self.archive = Some((arc, dir));
+                    self.stop_watching();
+                    self.list = list;
+                    self.idx = 0;
+                    self.list_dir = None;
+                    self.show_entry(first);
+                    self.prefetch();
+                }
+                Err(e) => self.fail(e),
+            }
         }
     }
 
@@ -1035,6 +1083,7 @@ impl App {
     }
 
     pub fn open_url(&mut self, url: String) {
+        self.archive = None;
         self.leave_current();
         self.list = Vec::new();
         self.list_dir = None;
@@ -1052,6 +1101,7 @@ impl App {
 
     /// Opens a file (its folder becomes the list) or the first media file of a folder.
     pub fn open_path(&mut self, path: PathBuf) {
+        self.archive = None;
         // a shortcut opens what it points to
         if util::ext_lower(&path) == "lnk" {
             if let Some(t) = crate::docs::resolve_link(&path) {
@@ -1204,6 +1254,8 @@ impl App {
             Kind::MpvImage => self.play_av(e.path.to_string_lossy().into_owned(), true),
             Kind::Text => self.show_text(&e.path),
             Kind::Font => self.show_font(&e.path),
+            Kind::Archive if self.s.archives => self.open_archive(&e.path),
+            Kind::Archive => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),
             Kind::Doc if ext == "pdf" && self.s.pdf_own => self.show_pdf(&e.path),
             Kind::Doc if self.s.preview_handlers => self.show_preview(&e.path),
             Kind::Doc => self.fail(tx("Die Windows-Vorschau ist in den Einstellungen ausgeschaltet", "Windows previews are turned off in the settings").into()),
@@ -1211,7 +1263,9 @@ impl App {
             Kind::Other if self.s.preview_handlers && crate::docs::preview_handler(&ext).is_some() => self.show_preview(&e.path),
             Kind::Video | Kind::Audio | Kind::Other => self.play_av(e.path.to_string_lossy().into_owned(), false),
         }
-        if e.kind.is_image() || e.kind == Kind::Other {
+        // files inside an unpacked archive are not worth remembering (the archive is)
+        let in_archive = self.archive.as_ref().is_some_and(|(_, d)| e.path.starts_with(d));
+        if !in_archive && (e.kind.is_image() || !e.kind.is_av()) {
             settings::touch_recent(&mut self.recent, &e.path.to_string_lossy(), 0.0, 0.0);
         }
         self.prefetch();
@@ -2809,6 +2863,7 @@ impl App {
 
     /// Several files at once (dropped together): they are the list, in the order given.
     pub fn open_many(&mut self, paths: Vec<PathBuf>) {
+        self.archive = None;
         let mut list: Vec<Entry> = Vec::new();
         for p in paths {
             if p.is_dir() {

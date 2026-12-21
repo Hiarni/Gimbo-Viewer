@@ -249,6 +249,12 @@ pub fn rows() -> Vec<SRow> {
         },
         SRow {
             group: g_doc,
+            label: ("Archive und Comics öffnen", "Open archives and comics"),
+            desc: ("ZIP, 7z, RAR, CBZ, CBR und EPUB wie einen Ordner durchblättern", "Browse ZIP, 7z, RAR, CBZ, CBR and EPUB like a folder"),
+            kind: Toggle(|s| s.archives, |s, v| s.archives = v),
+        },
+        SRow {
+            group: g_doc,
             label: ("Windows-Vorschau nutzen", "Use Windows previews"),
             desc: ("PDF, Office, XPS und weitere Dateien mit den Vorschauen von Windows", "PDF, Office, XPS and more through the previews Windows has"),
             kind: Toggle(|s| s.preview_handlers, |s, v| s.preview_handlers = v),
@@ -795,6 +801,12 @@ impl App {
             }
             Mode::Doc => {
                 self.draw_doc(g, area);
+                if let Some(Doc::Busy(t)) = &self.doc {
+                    let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+                    spinner(g, cx, cy - 14.0, 13.0, now);
+                    g.text(t, Font::Ui, rect(area.left, cy + 12.0, gfx::rw(&area), 22.0), T2, Align::Center);
+                    return true;
+                }
                 false
             }
             Mode::Failed => {
@@ -820,7 +832,7 @@ impl App {
             Some(Doc::Text(_)) => self.draw_text_doc(g, area, top, bottom),
             Some(Doc::Font(_)) => self.draw_font_doc(g, area, top, bottom),
             Some(Doc::Pdf(_)) => self.draw_pdf(g, area, top, bottom),
-            None => {}
+            Some(Doc::Busy(_)) | None => {}
         }
     }
 
@@ -1245,7 +1257,7 @@ impl App {
                 Some(Doc::Font(f)) => parts.push(format!("{} {}", f.faces.len(), if f.faces.len() == 1 { tx("Schnitt", "style") } else { tx("Schnitte", "styles") })),
                 Some(Doc::Preview(_)) => parts.push(util::ext_lower(&c.path).to_ascii_uppercase()),
                 Some(Doc::Pdf(v)) => parts.push(format!("{} {} / {}", tx("Seite", "Page"), v.current + 1, v.pdf.pages)),
-                None => {}
+                Some(Doc::Busy(_)) | None => {}
             },
             Mode::Player => {
                 if self.play.dw > 0 && self.play.has_video {
@@ -1267,7 +1279,12 @@ impl App {
         if c.size > 0 {
             parts.push(util::fmt_bytes(c.size));
         }
-        let name = if c.url.is_some() && !self.play.title.is_empty() { self.play.title.clone() } else { c.name.clone() };
+        let mut name = if c.url.is_some() && !self.play.title.is_empty() { self.play.title.clone() } else { c.name.clone() };
+        if let Some((arc, dir)) = &self.archive {
+            if let Ok(rel) = c.path.strip_prefix(dir) {
+                name = format!("{} › {}", util::file_name(arc), rel.to_string_lossy());
+            }
+        }
         (name, parts.join("  ·  "))
     }
 
@@ -1554,6 +1571,7 @@ impl App {
                     Kind::Audio => '\u{E8D6}',
                     Kind::Text | Kind::Doc => '\u{E8A5}',
                     Kind::Font => '\u{E8D2}',
+                    Kind::Archive => '\u{F012}',
                     _ => '\u{E91B}',
                 };
                 g.icon(glyph, Font::IconSmall, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, T3);
@@ -1748,7 +1766,7 @@ impl App {
                         rows.push((tx("Art", "Kind").into(), util::ext_lower(&c.path).to_ascii_uppercase()));
                         rows.push((tx("Anzeige", "Shown by").into(), tx("Vorschau von Windows", "Windows preview").into()));
                     }
-                    None => {}
+                    Some(Doc::Busy(_)) | None => {}
                 }
                 rows.push((tx("Größe", "Size").into(), util::fmt_bytes(c.size)));
                 if !date.is_empty() {

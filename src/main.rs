@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod archive;
 mod decode;
 mod docs;
 mod details;
@@ -146,6 +147,7 @@ fn main() {
     app.shot = a.shot.map(|p| (p, util::now() + 2.5));
     if !test_run {
         update::cleanup();
+        archive::cleanup();
     }
     if a.updated.is_some() {
         app.osd_text(format!("{} {}", util::tx("Aktualisiert auf", "Updated to"), env!("CARGO_PKG_VERSION")), '\u{E895}');

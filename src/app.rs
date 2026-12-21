@@ -126,6 +126,8 @@ pub struct Play {
     pub vrot: i64,
     /// window was already fitted to this video
     pub fitted: bool,
+    /// the size it was fitted to (mpv first reports a provisional size, then the real one)
+    pub fitted_to: Option<(u32, u32)>,
 }
 
 #[derive(PartialEq)]
@@ -1534,10 +1536,10 @@ impl App {
                 PROP_FORMAT => p.fmt = if let Val::Str(s) = v { s } else { String::new() },
                 PROP_VBITRATE => p.vbitrate = v.f64().unwrap_or(0.0),
                 PROP_ABITRATE => p.abitrate = v.f64().unwrap_or(0.0),
-                PROP_DW => p.dw = if let Val::I64(v) = v { v } else { 0 },
-                PROP_DH => {
+                // before the file is loaded these belong to mpv's empty start window (960×540)
+                PROP_DW if p.loaded => p.dw = if let Val::I64(v) = v { v } else { 0 },
+                PROP_DH if p.loaded => {
                     p.dh = if let Val::I64(v) = v { v } else { 0 };
-                    util::trace(&format!("Videogröße {}×{}", p.dw, p.dh));
                     self.update_video_visibility();
                 }
                 PROP_TITLE => {
@@ -1639,10 +1641,18 @@ impl App {
         self.play.has_video = has_video && self.play.dw > 0;
         let show = self.mode == Mode::Player && self.play.has_video;
         self.show_video(show);
-        if show && !self.play.fitted && self.play.dw > 0 {
-            self.play.fitted = true;
-            let (w, h) = (self.play.dw as u32, self.play.dh as u32);
-            self.fit_window_to(w, h);
+        if show && self.play.dw > 0 {
+            let size = (self.play.dw as u32, self.play.dh as u32);
+            if !self.play.fitted {
+                self.play.fitted = true;
+                if self.fit_window_to(size.0, size.1) {
+                    self.play.fitted_to = Some(size);
+                }
+            } else if self.play.fitted_to.is_some_and(|f| f != size) && self.fit_allowed() {
+                // the real size came after the provisional one: follow it
+                self.play.fitted_to = Some(size);
+                win::fit_window(self.hwnd, size.0, size.1);
+            }
         }
         self.redraw();
     }
@@ -1832,18 +1842,21 @@ impl App {
     // ============================================================ window size
 
     /// After opening the first media file: window to the picture size, at most 90 % of the screen.
-    pub fn fit_window_to(&mut self, w: u32, h: u32) {
+    /// Fits the window to the first media of the session; true if it did.
+    pub fn fit_window_to(&mut self, w: u32, h: u32) -> bool {
         if !self.first_media {
-            return;
+            return false;
         }
         self.first_media = false;
-        if !self.s.fit_window || self.user_sized || self.fullscreen || w == 0 || h == 0 {
-            return;
-        }
-        if unsafe { IsZoomed(self.hwnd).as_bool() } {
-            return;
+        if !self.fit_allowed() || w == 0 || h == 0 {
+            return false;
         }
         win::fit_window(self.hwnd, w, h);
+        true
+    }
+
+    fn fit_allowed(&self) -> bool {
+        self.s.fit_window && !self.user_sized && !self.fullscreen && !unsafe { IsZoomed(self.hwnd).as_bool() }
     }
 
     // ============================================================ thumbnails

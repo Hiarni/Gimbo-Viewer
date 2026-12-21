@@ -2207,6 +2207,8 @@ impl App {
             VK_S if ctrl => {}
             VK_S if player => self.cycle_track("sub"),
             VK_A if player => self.cycle_track("audio"),
+            // Ctrl+, before the plain comma, which steps a frame back in a video
+            VK_OEM_COMMA if ctrl => self.do_action(Action::Settings),
             VK_OEM_COMMA if player => self.frame_step(true),
             VK_OEM_PERIOD if player => self.frame_step(false),
             VK_OEM_4 if player => self.step_speed(false),
@@ -2216,7 +2218,6 @@ impl App {
             VK_C if ctrl && shift => self.do_action(Action::CopyPath),
             VK_C if ctrl => self.copy_image(),
             VK_E if ctrl => self.do_action(Action::ShowInFolder),
-            VK_OEM_COMMA if ctrl => self.do_action(Action::Settings),
             VK_P if player => self.toggle_pause(),
             _ => return false,
         }

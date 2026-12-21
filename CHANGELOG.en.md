@@ -12,6 +12,23 @@
 
 </div>
 
+## 1.3.3
+
+- Three bug fixes: long PDFs, own key bindings and moving to a file with sound
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-3.svg" alt="3 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Long PDFs: pages no longer stay blank after fast scrolling, and their text can be marked again |
+| <picture><img src="https://img.shields.io/badge/Keys-8B5CF6?style=flat-square" alt="Keys"></picture> | A key taken from an action or switched off keeps its own job in the overview, cropping, texts and PDFs (Enter opens and saves, arrows and Space move) |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | No more short wait when moving to a file with sound: the speakers are only asked for while amplifying above 100 % |
+
+</details>
+
 ## 1.3.2
 
 - Volume above 100 % with a clean limiter instead of rounding off, films with 5.1 sound get louder too

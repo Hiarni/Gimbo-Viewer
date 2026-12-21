@@ -12,6 +12,23 @@
 
 </div>
 
+## 1.3.3
+
+- Drei Fehlerbehebungen: lange PDFs, eigene Tastenbelegung und Dateiwechsel mit Ton
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-3.svg" alt="3 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Lange PDFs: Seiten bleiben nach schnellem Scrollen nicht mehr leer, ihr Text lässt sich wieder markieren |
+| <picture><img src="https://img.shields.io/badge/Tasten-8B5CF6?style=flat-square" alt="Tasten"></picture> | Eine einer Aktion weggenommene oder abgeschaltete Taste behält in Übersicht, Zuschneiden, Texten und PDFs ihre feste Aufgabe (Enter öffnet und speichert, Pfeile und Leertaste bewegen) |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Kein kurzes Warten mehr beim Dateiwechsel mit Ton: die Lautsprecher werden nur noch abgefragt, wenn über 100 % verstärkt wird |
+
+</details>
+
 ## 1.3.2
 
 - Lautstärke über 100 % mit sauberem Begrenzer statt Abrunden, auch Filme mit 5.1-Ton werden lauter

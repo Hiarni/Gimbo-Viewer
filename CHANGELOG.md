@@ -12,6 +12,26 @@
 
 </div>
 
+## 1.2.0
+
+- Neuer Reiter „Tasten & Maus“: jede Aktion auf eine oder zwei eigene Tasten legen oder abschalten, bei doppelter Belegung tauschen; Hinweise und Menü zeigen die eigene Belegung
+- Maus wählbar: Mausrad bei Bildern und bei Video, Klick und Doppelklick, mittlere Maustaste und Seitentasten
+- Text markieren und kopieren in Text- und Quelltextdateien: Ziehen, Doppelklick, Dreifachklick, Umschalt+Klick, Strg+A, Strg+C und im Rechtsklick-Menü
+- Text in PDFs markieren und kopieren, auch in eingescannten, über die Texterkennung von Windows (auf dem PC, abschaltbar)
+- „Text im Bild kopieren“ im Rechtsklick-Menü
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-2.svg" alt="2 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Der Mauszeiger flackert am Fensterrand nicht mehr, Ränder und Ecken zum Ziehen sind leichter zu treffen |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Ein Doppelklick aufs Video schaltet nur noch Vollbild und pausiert nicht mehr nebenbei |
+
+</details>
+
 ## 1.1.0
 
 - Einstellungen in Reitern (Allgemein, Bilder, Werkzeuge, Video & Musik, Dokumente & 3D, Update, Über), mit Suche (Strg+F) und Bildlaufleiste

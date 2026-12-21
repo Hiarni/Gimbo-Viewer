@@ -12,6 +12,26 @@
 
 </div>
 
+## 1.2.0
+
+- New tab “Keys & mouse”: put every action on one or two keys of your own or switch it off, swap when a key is taken; hints and menu show your keys
+- Choose what the mouse does: wheel on pictures and on videos, click and double click, middle and side buttons
+- Mark and copy text in text and source files: drag, double click, triple click, Shift+click, Ctrl+A, Ctrl+C and in the right-click menu
+- Mark and copy text in PDFs, scanned ones too, through Windows' text recognition (on your PC, can be turned off)
+- “Copy the text in the picture” in the right-click menu
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-2.svg" alt="2 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | The pointer no longer flickers at the window border, edges and corners for resizing are easier to catch |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | A double click on a video only toggles full screen and no longer pauses it as well |
+
+</details>
+
 ## 1.1.0
 
 - Settings in tabs (General, Pictures, Tools, Video & music, Documents & 3D, Update, About), with a search (Ctrl+F) and a scroll bar

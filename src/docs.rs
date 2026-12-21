@@ -37,7 +37,10 @@ pub const PREVIEW: &[&str] = &[
 ];
 
 pub struct TextDoc {
+    /// the rows shown: the file's lines, a very long one in pieces
     pub lines: Vec<String>,
+    /// the file's line number of each row; 0 for a row that goes on from the one before
+    pub num: Vec<u32>,
     /// how the bytes were read (UTF-8, UTF-16, Windows-1252)
     pub encoding: &'static str,
     pub cut: bool,
@@ -56,8 +59,47 @@ pub fn load_text(path: &Path) -> Option<TextDoc> {
     let (text, encoding) = decode_text(&data);
     let ext = util::ext_lower(path);
     let text = if matches!(ext.as_str(), "json" | "geojson") { pretty_json(&text).unwrap_or(text) } else { text };
-    let lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")).collect();
-    Some(TextDoc { lines, encoding, cut, kind: kind_name(&ext) })
+    let (lines, num) = rows(text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")));
+    Some(TextDoc { lines, num, encoding, cut, kind: kind_name(&ext) })
+}
+
+impl TextDoc {
+    /// Lines of the file (not rows).
+    pub fn line_count(&self) -> usize {
+        self.num.iter().filter(|&&n| n > 0).count()
+    }
+}
+
+/// Above this a line is minified code or data: shown in pieces of about a screen's width, as one
+/// line of megabytes could not be scrolled through and would be laid out again every frame.
+const LONG_LINE: usize = 4000;
+const PIECE: usize = 200;
+
+fn rows(lines: impl Iterator<Item = String>) -> (Vec<String>, Vec<u32>) {
+    let (mut out, mut num) = (Vec::new(), Vec::new());
+    for (i, l) in lines.enumerate() {
+        let n = (i + 1).min(u32::MAX as usize) as u32;
+        if l.len() <= LONG_LINE {
+            out.push(l);
+            num.push(n);
+            continue;
+        }
+        let chars: Vec<char> = l.chars().collect();
+        let mut at = 0;
+        while at < chars.len() {
+            let mut end = (at + PIECE).min(chars.len());
+            // after a space or a separator, when there is one near the end
+            if end < chars.len() {
+                if let Some(k) = (at + PIECE * 3 / 4..end).rev().find(|&k| matches!(chars[k], ' ' | ',' | ';' | '{' | '}' | '>')) {
+                    end = k + 1;
+                }
+            }
+            out.push(chars[at..end].iter().collect());
+            num.push(if at == 0 { n } else { 0 });
+            at = end;
+        }
+    }
+    (out, num)
 }
 
 fn kind_name(ext: &str) -> &'static str {
@@ -393,6 +435,21 @@ pub fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_lines_come_in_pieces() {
+        let long = "a,".repeat(5000);
+        let (rows, num) = rows(["kurz".to_string(), long.clone(), "ende".to_string()].into_iter());
+        assert!(rows.len() > 40);
+        assert!(rows.iter().all(|r| r.chars().count() <= PIECE));
+        assert_eq!(rows[1..rows.len() - 1].concat(), long);
+        assert_eq!((num[0], num[1], num[2], *num.last().unwrap()), (1, 2, 0, 3));
+        // copied, the pieces are one line again
+        let t = TextDoc { lines: rows, num, encoding: "UTF-8", cut: false, kind: "Text" };
+        assert_eq!(t.line_count(), 3);
+        let end = crate::textsel::TPos { line: t.lines.len() - 1, ch: 4 };
+        let all = crate::textsel::cut_lines(&t.lines, crate::textsel::TPos { line: 0, ch: 0 }, end, |l| t.num[l] == 0);
+        assert_eq!(all, format!("kurz\r\n{long}\r\nende"));
+    }
     #[test]
     fn deep_json_stays_small() {
         let deep = "[".repeat(100_000);

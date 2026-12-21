@@ -47,14 +47,15 @@ pub fn word_at(s: &str, ch: usize) -> (usize, usize) {
 }
 
 /// The chars `a..b` of the lines from `from` to `to` (inclusive), lines joined by CR LF.
-pub fn cut_lines<S: AsRef<str>>(lines: &[S], from: TPos, to: TPos) -> String {
+/// The marked text; `goes_on(l)` says row `l` continues the row before (no line break between).
+pub fn cut_lines<S: AsRef<str>>(lines: &[S], from: TPos, to: TPos, goes_on: impl Fn(usize) -> bool) -> String {
     let mut out = String::new();
     for l in from.line..=to.line.min(lines.len().saturating_sub(1)) {
         let s = lines[l].as_ref();
         let a = if l == from.line { from.ch } else { 0 };
         let b = if l == to.line { to.ch } else { usize::MAX };
         out.extend(s.chars().skip(a).take(b.saturating_sub(a)));
-        if l != to.line {
+        if l != to.line && !goes_on(l + 1) {
             out.push_str("\r\n");
         }
     }
@@ -83,14 +84,14 @@ impl App {
     pub fn selected_text(&self) -> Option<String> {
         let (a, b) = self.sel_range()?;
         match &self.doc {
-            Some(Doc::Text(t)) => Some(cut_lines(&t.lines, a, b)),
+            Some(Doc::Text(t)) => Some(cut_lines(&t.lines, a, b, |l| t.num.get(l) == Some(&0))),
             Some(Doc::Pdf(v)) => {
                 let lines: Vec<(usize, String)> = v.ocr_lines().into_iter().filter(|(id, _)| (a.line..=b.line).contains(id)).collect();
                 let (first, last) = (lines.first()?, lines.last()?);
                 let from = TPos { line: 0, ch: if first.0 == a.line { a.ch } else { 0 } };
                 let to = TPos { line: lines.len() - 1, ch: if last.0 == b.line { b.ch } else { usize::MAX } };
                 let texts: Vec<&str> = lines.iter().map(|l| l.1.as_str()).collect();
-                Some(cut_lines(&texts, from, to))
+                Some(cut_lines(&texts, from, to, |_| false))
             }
             _ => None,
         }
@@ -295,9 +296,9 @@ mod tests {
         assert_eq!(word_at("", 3), (0, 0));
         let lines = ["erste Zeile", "zweite", "dritte Zeile"];
         let p = |line, ch| TPos { line, ch };
-        assert_eq!(cut_lines(&lines, p(0, 6), p(2, 6)), "Zeile\r\nzweite\r\ndritte");
-        assert_eq!(cut_lines(&lines, p(1, 1), p(1, 4)), "wei");
-        assert_eq!(cut_lines(&lines, p(2, 7), p(2, 99)), "Zeile");
+        assert_eq!(cut_lines(&lines, p(0, 6), p(2, 6), |_| false), "Zeile\r\nzweite\r\ndritte");
+        assert_eq!(cut_lines(&lines, p(1, 1), p(1, 4), |_| false), "wei");
+        assert_eq!(cut_lines(&lines, p(2, 7), p(2, 99), |_| false), "Zeile");
     }
 
     #[test]

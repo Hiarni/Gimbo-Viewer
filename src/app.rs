@@ -1343,7 +1343,10 @@ impl App {
     /// Ctrl+C without a mark: the whole text file, or all text found in the PDF so far.
     pub fn copy_all_text(&mut self) {
         let (all, msg) = match &self.doc {
-            Some(Doc::Text(t)) => (t.lines.join("\r\n"), tx("Ganzer Text kopiert", "Whole text copied")),
+            Some(Doc::Text(t)) => {
+                let end = crate::textsel::TPos { line: t.lines.len().saturating_sub(1), ch: usize::MAX };
+                (crate::textsel::cut_lines(&t.lines, crate::textsel::TPos { line: 0, ch: 0 }, end, |l| t.num.get(l) == Some(&0)), tx("Ganzer Text kopiert", "Whole text copied"))
+            }
             Some(Doc::Pdf(v)) => (v.ocr_lines().into_iter().map(|l| l.1).collect::<Vec<_>>().join("\r\n"), tx("Erkannter Text kopiert", "Recognised text copied")),
             _ => return,
         };

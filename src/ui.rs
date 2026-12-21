@@ -937,7 +937,9 @@ impl App {
                     g.fill(rect(ex, ey, size * 0.6, lh), SELECT);
                 }
             }
-            g.text_fmt(&(i + 1).to_string(), &fmt, rect(x0, y, gutter - 14.0, lh), T3, Align::Right, false);
+            if let Some(&no) = t.num.get(i).filter(|&&no| no > 0) {
+                g.text_fmt(&no.to_string(), &fmt, rect(x0, y, gutter - 14.0, lh), T3, Align::Right, false);
+            }
             let h = if line.is_empty() { lh } else { g.text_fmt(line, &fmt, rect(tx0, y, tw, if wrap { 10_000.0 } else { lh }), T1, Align::Left, wrap).max(lh) };
             trows.push(crate::textsel::TRow { line: i, top: y, h });
             y += h;
@@ -1577,7 +1579,7 @@ impl App {
             Mode::Doc => match &self.doc {
                 Some(Doc::Text(t)) => {
                     parts.push(t.kind.to_string());
-                    parts.push(format!("{} {}", t.lines.len(), tx("Zeilen", "lines")));
+                    parts.push(format!("{} {}", t.line_count(), tx("Zeilen", "lines")));
                 }
                 Some(Doc::Font(f)) => parts.push(format!("{} {}", f.faces.len(), if f.faces.len() == 1 { tx("Schnitt", "style") } else { tx("Schnitte", "styles") })),
                 Some(Doc::Preview(_)) => parts.push(util::ext_lower(&c.path).to_ascii_uppercase()),
@@ -2085,7 +2087,7 @@ impl App {
                 match &self.doc {
                     Some(Doc::Text(t)) => {
                         rows.push((tx("Art", "Kind").into(), t.kind.into()));
-                        rows.push((tx("Zeilen", "Lines").into(), format!("{}{}", t.lines.len(), if t.cut { tx(" (gekürzt)", " (cut)") } else { "" })));
+                        rows.push((tx("Zeilen", "Lines").into(), format!("{}{}", t.line_count(), if t.cut { tx(" (gekürzt)", " (cut)") } else { "" })));
                         rows.push((tx("Kodierung", "Encoding").into(), t.encoding.into()));
                     }
                     Some(Doc::Font(f)) => {

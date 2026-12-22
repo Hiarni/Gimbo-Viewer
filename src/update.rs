@@ -526,8 +526,10 @@ fn swap_files(from: &Path, to: &Path) -> Result<(), String> {
             let _ = std::fs::remove_file(new(n));
         }
     };
+    // on the disk before anything is renamed: a power cut right after must not leave a
+    // program of the right size full of zeros (and the good one only as ".old")
     for n in &names {
-        if let Err(e) = std::fs::copy(from.join(n), new(n)) {
+        if let Err(e) = std::fs::copy(from.join(n), new(n)).and_then(|_| util::sync_file(&new(n))) {
             drop_new();
             return Err(format!("{n}: {e}"));
         }

@@ -40,6 +40,28 @@ fn listed_size(list: &str) -> u64 {
     list.lines().filter_map(|l| l.split_whitespace().nth(4)?.parse::<u64>().ok()).fold(0, u64::saturating_add)
 }
 
+/// The ordinary files in the list (not folders or links).
+fn listed_files(list: &str) -> usize {
+    list.lines().filter(|l| l.starts_with('-')).count()
+}
+
+/// The files unpacked into `dir` (our own marks aside).
+fn files_in(dir: &Path) -> usize {
+    let mut n = 0;
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => todo.push(e.path()),
+                Ok(_) if !e.file_name().to_string_lossy().starts_with(".gimbo-") => n += 1,
+                _ => {}
+            }
+        }
+    }
+    n
+}
+
 fn unreadable() -> String {
     util::tx("Das Archiv lässt sich nicht lesen", "The archive cannot be read").to_string()
 }
@@ -47,25 +69,25 @@ fn unreadable() -> String {
 /// What an archive unpacks to, from its own list. Every archive is listed, whatever its first
 /// bytes look like: a few KB can unpack to many GB (a zip can carry "ustar" where a tar has it,
 /// a tar can hold sparse entries); a plain tar lists quickly, header to header.
-/// The size unpacked, and whether the whole archive could be listed (else it is cut off or
-/// damaged after what was listed).
-fn unpacked_size(archive: &Path) -> Result<(u64, bool), String> {
+/// The size unpacked, and when the whole archive could be listed (else it is cut off or
+/// damaged after what was listed) the number of files in it.
+fn unpacked_size(archive: &Path) -> Result<(u64, Option<usize>), String> {
     // a broken archive unpacks what comes before the damage: count that; one that lists
     // nothing at all is not unpacked blind (it could be any size)
     let Some((list, whole)) = util::tar_list(archive) else { return Err(unreadable()) };
     if !whole && list.trim().is_empty() {
         return Err(unreadable());
     }
-    Ok((listed_size(&list), whole))
+    Ok((listed_size(&list), whole.then(|| listed_files(&list))))
 }
 
 /// All archives in the cache together: the oldest give way past this.
 const MAX_CACHE: u64 = 8 << 30;
 
-/// Whether the archive may be unpacked (and was listed whole), or why not: too large for the
-/// cache or the drive. Older archives in the cache make room first (`keep` is this one's own
-/// folder).
-fn may_unpack(archive: &Path, keep: &Path) -> Result<bool, String> {
+/// Whether the archive may be unpacked (and, listed whole, its number of files), or why not:
+/// too large for the cache or the drive. Older archives in the cache make room first (`keep`
+/// is this one's own folder).
+fn may_unpack(archive: &Path, keep: &Path) -> Result<Option<usize>, String> {
     let (size, whole) = unpacked_size(archive)?;
     if size <= MAX_UNPACKED {
         make_room(&util::cache_dir().join("archive"), size, keep, MAX_CACHE);
@@ -170,15 +192,15 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
         .spawn(move || {
             let dir = cache_for(&archive);
             let mark = dir.join(DONE);
-            let listed_whole = if mark.exists() { Ok(true) } else { may_unpack(&archive, &dir) };
+            let listed = if mark.exists() { Ok(None) } else { may_unpack(&archive, &dir) };
             let r = if mark.exists() {
                 // used now: the cleanup at the start (running at the same moment) leaves it
                 touch(&dir);
                 Ok(dir)
-            } else if let Err(why) = listed_whole {
+            } else if let Err(why) = listed {
                 Err(why)
             } else {
-                let listed_whole = listed_whole == Ok(true);
+                let listed = listed.unwrap_or(None);
                 // into a folder of this unpacking's own, which takes the shared name only when
                 // complete: another window, or this one opening the archive again meanwhile
                 // (→ and back), never sees or removes a half
@@ -192,10 +214,11 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                     util::trace("Archiv: Entpacken abgebrochen, ein anderes wird gezeigt");
                     return;
                 };
-                // tar also fails for single entries it cannot write (a link, one entry with a
-                // password): listed whole, the archive itself is complete
+                // tar also fails for entries it cannot write (a link to nothing): complete when
+                // every file listed came out all the same (not so when the network dropped out
+                // while unpacking, after the list was read whole)
                 let got = walk(&work, &archive).first().is_some();
-                let complete = untarred || (listed_whole && got);
+                let complete = untarred || (got && listed.is_some_and(|n| files_in(&work) >= n));
                 // this window's own: another one may be showing its own part of the archive
                 let partial = dir.with_extension(format!("partial{}", std::process::id()));
                 if !complete && got {
@@ -323,6 +346,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
+    fn files_from_the_list() {
+        let list = "-rw-r--r--  0 0      0        3000 Jan 01  1970 01.jpg\nhrw-r--r--  0 0      0           0 Jan 01  1970 link.jpg link to fehlt.jpg\ndrwxr-xr-x  0 0      0           0 Jan 01  1970 sub/\n-rw-r--r--  0 0      0        3000 Jan 01  1970 sub/02.jpg\n";
+        assert_eq!(listed_files(list), 2);
+        // a page missing after unpacking (the network dropped out): not complete
+        let d = std::env::temp_dir().join("gimbo-files-in");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("01.jpg"), b"x").unwrap();
+        std::fs::write(d.join(DONE), b"1").unwrap();
+        assert_eq!(files_in(&d), 1);
+        std::fs::write(d.join("sub").join("02.jpg"), b"x").unwrap();
+        assert_eq!(files_in(&d), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn sizes_from_the_list() {
         let list = "-rw-rw-r--  0 0      0           6 Dez 21 11:03 sub dir/a.txt\ndrwxr-xr-x  0 0      0           0 Dez 21 11:03 sub dir/\n-rw-rw-r--  0 0      0      123456 Dez 21 11:03 a b.bin\n";
         assert_eq!(listed_size(list), 123_462);
@@ -382,10 +421,12 @@ mod tests {
             let p = d.join(name);
             let own = std::fs::metadata(&p).unwrap().len();
             let (n, whole) = unpacked_size(&p).unwrap();
-            assert!(whole);
+            assert!(whole.is_some());
             assert!(own < 100_000 && n >= 3_000_000, "{name}: {own} -> {n}");
         }
-        assert_eq!(unpacked_size(&d.join("plain.tar")).unwrap(), (1490, true));
+        let (n, files) = unpacked_size(&d.join("plain.tar")).unwrap();
+        assert_eq!(n, 1490);
+        assert!(files.is_some());
         // a packed one that lists fine and is small enough is unpacked
         assert!(may_unpack(&d.join("packed.tar"), &d).is_ok());
         let _ = std::fs::remove_dir_all(&d);

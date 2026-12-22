@@ -411,12 +411,36 @@ pub fn cleanup() {
             let Ok(rd) = std::fs::read_dir(util::cache_dir().join("archive")) else { return };
             let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 3600);
             for e in rd.flatten() {
-                if stale(&e.path(), old) {
+                if stale(&e.path(), old) || orphaned(&e.path()) {
                     let _ = std::fs::remove_dir_all(e.path());
                 }
             }
         })
         .ok();
+}
+
+/// A work folder of a window that is gone (closed while unpacking, or crashed): nobody finishes
+/// it, and without a mark it would not count towards the cache's limit.
+fn orphaned(dir: &Path) -> bool {
+    let Some(ext) = dir.extension().and_then(|e| e.to_str()) else { return false };
+    let pid = ext.strip_prefix("partial").or_else(|| ext.strip_prefix("part").and_then(|r| r.split('-').next()));
+    let Some(pid) = pid.and_then(|p| p.parse::<u32>().ok()) else { return false };
+    pid != std::process::id() && !running(pid)
+}
+
+/// A process with this number is still there (a number used again only keeps a folder longer).
+fn running(pid: u32) -> bool {
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            // not allowed to look: someone else's, leave it
+            return windows::core::Error::from_thread().code() != windows::Win32::Foundation::ERROR_INVALID_PARAMETER.to_hresult();
+        };
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(h, &mut code).is_ok() && code == 259; // STILL_ACTIVE
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+        alive
+    }
 }
 
 /// Not used since `old`: by the mark of the last opening, or (while another window still
@@ -712,6 +736,18 @@ mod tests {
         let left: Vec<bool> = ["alt", "mittel", "neu", "dieses", "halb.part1-1"].iter().map(|n| root.join(n).exists()).collect();
         assert_eq!(left, [false, false, true, true, true]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn work_folders_of_closed_windows_go() {
+        let root = std::env::temp_dir().join("gimbo-orphan-test");
+        let _ = std::fs::remove_dir_all(&root);
+        // a number no process has (Windows hands out multiples of 4)
+        let gone = 4_000_000_001u32;
+        let me = std::process::id();
+        let names = [format!("a.part{gone}-1"), format!("a.partial{gone}"), format!("b.part{me}-2"), format!("b.partial{me}"), "c".into(), "d.zip".into()];
+        let left: Vec<bool> = names.iter().map(|n| orphaned(&root.join(n))).collect();
+        assert_eq!(left, [true, true, false, false, false, false]);
     }
 
     #[test]

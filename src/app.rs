@@ -717,8 +717,10 @@ pub struct App {
     pub key_repeat: bool,
     /// since when ← / → is held
     hold_since: f64,
-    dup_tx: Sender<crate::dupes::Found>,
-    dup_rx: Receiver<crate::dupes::Found>,
+    dup_tx: Sender<(u64, crate::dupes::Found)>,
+    dup_rx: Receiver<(u64, crate::dupes::Found)>,
+    /// the search running now: its number (older answers are dropped) and its stop sign
+    dup_run: (u64, std::sync::Arc<std::sync::atomic::AtomicBool>),
     ocr_tx: Sender<(PathBuf, Result<String, String>)>,
     ocr_rx: Receiver<(PathBuf, Result<String, String>)>,
     read_tx: Sender<(PathBuf, Read)>,
@@ -950,6 +952,7 @@ impl App {
             hold_since: 0.0,
             dup_tx,
             dup_rx,
+            dup_run: (0, Default::default()),
             ocr_tx,
             read_tx,
             read_rx,
@@ -1215,6 +1218,8 @@ impl App {
     /// G: all files of the folder as tiles (and back).
     pub fn toggle_grid(&mut self) {
         if self.grid.take().is_some() {
+            // a search for equal files ends with it
+            self.dup_run.1.store(true, std::sync::atomic::Ordering::Relaxed);
             self.redraw();
             return;
         }
@@ -1253,6 +1258,8 @@ impl App {
     pub fn grid_dupes(&mut self) {
         let Some(gr) = &mut self.grid else { return };
         if gr.dupes.is_some() || gr.scanning {
+            // a search still reading stops (it would read GBs for nothing)
+            self.dup_run.1.store(true, std::sync::atomic::Ordering::Relaxed);
             gr.dupes = None;
             gr.scanning = false;
             gr.scroll = 0.0;
@@ -1262,14 +1269,16 @@ impl App {
         }
         gr.scanning = true;
         let files: Vec<(PathBuf, u64)> = self.list.iter().filter(|e| e.url_free()).map(|e| (e.path.clone(), e.size)).collect();
-        crate::dupes::find(files, self.dup_tx.clone(), self.hwnd, WM_DUPES);
+        self.dup_run.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.dup_run = (self.dup_run.0 + 1, Default::default());
+        crate::dupes::find(files, self.dup_run.1.clone(), self.dup_run.0, self.dup_tx.clone(), self.hwnd, WM_DUPES);
         self.redraw();
     }
 
     pub fn on_dupes(&mut self) {
-        while let Ok(found) = self.dup_rx.try_recv() {
+        while let Ok((id, found)) = self.dup_rx.try_recv() {
             let Some(gr) = &mut self.grid else { continue };
-            if !gr.scanning {
+            if !gr.scanning || id != self.dup_run.0 {
                 continue;
             }
             gr.scanning = false;

@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -12,15 +14,17 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 /// Groups of equal files, the largest waste first.
 pub type Found = Vec<Vec<PathBuf>>;
 
-pub fn find(files: Vec<(PathBuf, u64)>, out: Sender<Found>, hwnd: HWND, msg: u32) {
+/// Searches on a worker; `stop` ends it early (nothing is sent then), `id` comes back with
+/// the result so an answer to an earlier search is not taken for the newest.
+pub fn find(files: Vec<(PathBuf, u64)>, stop: Arc<AtomicBool>, id: u64, out: Sender<(u64, Found)>, hwnd: HWND, msg: u32) {
     let h = hwnd.0 as isize;
     std::thread::Builder::new()
         .name("dupes".into())
         .spawn(move || {
             let t = crate::util::now();
-            let r = groups(files);
+            let Some(r) = groups(files, &stop) else { return };
             crate::util::trace(&format!("Doppelte: {} Gruppen in {:.0} ms", r.len(), (crate::util::now() - t) * 1000.0));
-            let _ = out.send(r);
+            let _ = out.send((id, r));
             unsafe {
                 let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(0), LPARAM(0));
             }
@@ -28,7 +32,9 @@ pub fn find(files: Vec<(PathBuf, u64)>, out: Sender<Found>, hwnd: HWND, msg: u32
         .ok();
 }
 
-pub fn groups(files: Vec<(PathBuf, u64)>) -> Found {
+/// The groups, or None once `stop` was set (checked before each file is read).
+pub fn groups(files: Vec<(PathBuf, u64)>, stop: &AtomicBool) -> Option<Found> {
+    let stopped = || stop.load(Ordering::Relaxed);
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     for (p, s) in files {
         if s > 0 {
@@ -39,6 +45,9 @@ pub fn groups(files: Vec<(PathBuf, u64)>) -> Found {
     for (size, same) in by_size.into_iter().filter(|(_, v)| v.len() > 1) {
         let mut by_head: HashMap<Vec<u8>, Vec<PathBuf>> = HashMap::new();
         for p in same {
+            if stopped() {
+                return None;
+            }
             if let Some(h) = head(&p) {
                 by_head.entry(h).or_default().push(p);
             }
@@ -51,6 +60,9 @@ pub fn groups(files: Vec<(PathBuf, u64)>) -> Found {
             }
             let mut by_sum: HashMap<String, Vec<PathBuf>> = HashMap::new();
             for p in same {
+                if stopped() {
+                    return None;
+                }
                 if let Some(s) = crate::update::sha256_file(&p) {
                     by_sum.entry(s).or_default().push(p);
                 }
@@ -59,12 +71,14 @@ pub fn groups(files: Vec<(PathBuf, u64)>) -> Found {
         }
     }
     out.sort_by_key(|(size, v)| std::cmp::Reverse(size * (v.len() as u64 - 1)));
-    out.into_iter()
-        .map(|(_, mut v)| {
-            v.sort();
-            v
-        })
-        .collect()
+    Some(
+        out.into_iter()
+            .map(|(_, mut v)| {
+                v.sort();
+                v
+            })
+            .collect(),
+    )
 }
 
 fn head(p: &std::path::Path) -> Option<Vec<u8>> {
@@ -99,7 +113,9 @@ mod tests {
             std::fs::write(&p, data).unwrap();
             list.push((p, data.len() as u64));
         }
-        let g = groups(list);
+        // stopped before it began: nothing
+        assert!(groups(list.clone(), &AtomicBool::new(true)).is_none());
+        let g = groups(list, &AtomicBool::new(false)).unwrap();
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].len(), 2);
         let _ = std::fs::remove_dir_all(&d);

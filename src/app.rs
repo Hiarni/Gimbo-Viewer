@@ -4495,7 +4495,9 @@ impl App {
             crate::update::apply_staged(&self.upd);
         }
         settings::save_recent(&self.recent, false);
-        if let Some((x, y, w, h, max)) = win::placement(self.hwnd, self.fullscreen, self.saved_place.as_ref()) {
+        // in full screen or picture in picture: the place from before counts, not the corner
+        let before = if self.pip.is_some() { self.pip.as_ref() } else { self.saved_place.as_ref() };
+        if let Some((x, y, w, h, max)) = win::placement(self.hwnd, self.fullscreen || self.pip.is_some(), before) {
             self.s.win = Some((x, y, w, h));
             self.s.maximized = max;
         }

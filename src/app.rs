@@ -607,6 +607,9 @@ pub struct App {
     pub gfx: Option<Gfx>,
     pub s: Settings,
     pub recent: Vec<Recent>,
+    /// when the history last went to disk (it also goes every so often, not only on closing:
+    /// a crash would lose the places in films otherwise)
+    recent_saved: f64,
     pub mode: Mode,
     pub cur: Option<Cur>,
     pub list: Vec<Entry>,
@@ -842,6 +845,7 @@ impl App {
             video_hwnd,
             gfx: None,
             recent: settings::load_recent(),
+            recent_saved: util::now(),
             s,
             mode: Mode::Start,
             cur: None,
@@ -2437,6 +2441,7 @@ impl App {
         if self.s.history && !in_archive && (e.kind.is_image() || !e.kind.is_av()) {
             settings::touch_recent(&mut self.recent, &e.path.to_string_lossy(), 0.0, 0.0);
         }
+        self.keep_recent(30.0);
         self.prefetch();
         self.redraw();
     }
@@ -3688,8 +3693,22 @@ impl App {
                 self.mpv_state = MpvState::Off;
             }
         }
+        // the place in a film is kept every minute while it plays
+        if self.play.loaded && !self.play.paused && util::now() - self.recent_saved >= 60.0 {
+            self.leave_current();
+            self.keep_recent(60.0);
+        }
         if repaint {
             self.redraw();
+        }
+    }
+
+    /// The history to disk, when it was saved longer than `every` seconds ago.
+    fn keep_recent(&mut self, every: f64) {
+        let now = util::now();
+        if now - self.recent_saved >= every {
+            self.recent_saved = now;
+            settings::save_recent(&mut self.recent, false);
         }
     }
 

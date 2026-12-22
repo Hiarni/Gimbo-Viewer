@@ -157,6 +157,14 @@ pub fn af_chain(normalize: bool, volume: f64, out: Option<&(String, i64)>) -> St
     parts.join(",")
 }
 
+/// Held back while a folder is being read (see `App::later`).
+enum Later {
+    Archive(crate::archive::Done),
+    Next(PathBuf),
+    Reload(PathBuf),
+    Relist(PathBuf),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Start,
@@ -604,6 +612,9 @@ pub struct App {
     pub list_dir: Option<PathBuf>,
     /// a folder that was opened and is still being read (or "|drop|<n>": dropped files)
     opening_dir: Option<PathBuf>,
+    /// what came in while a folder was being read; done after all if that folder brings nothing
+    /// to show (it is dropped once the folder takes the window)
+    later: Vec<Later>,
     drops: u64,
     list_tx: Sender<(PathBuf, Vec<Entry>)>,
     list_rx: Receiver<(PathBuf, Vec<Entry>)>,
@@ -694,6 +705,8 @@ pub struct App {
     pub crop: Option<(f32, f32, f32, f32)>,
     /// folder watching: a new number ends the older watcher
     pub watch_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// the generation whose folder went away (stick pulled): watched again when opened again
+    watch_gone: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub watched: Option<PathBuf>,
     /// comparing: the pinned picture on the right (path, bitmap, full size)
     pub compare: Option<Compare>,
@@ -834,6 +847,7 @@ impl App {
             idx: 0,
             list_dir: None,
             opening_dir: None,
+            later: Vec::new(),
             drops: 0,
             list_tx,
             list_rx,
@@ -952,6 +966,7 @@ impl App {
             crop_mode: false,
             crop: None,
             watch_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            watch_gone: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             watched: None,
             compare: None,
             details: Default::default(),
@@ -1467,28 +1482,48 @@ impl App {
     /// The archive is unpacked: its pictures (and the rest) become the list.
     pub fn on_archive(&mut self) {
         while let Ok((arc, r)) = self.arc_rx.try_recv() {
-            if self.cur.as_ref().map(|c| &c.path) != Some(&arc) {
+            // a folder opened meanwhile is being read: it takes the window, unless it brings nothing
+            if self.opening_dir.is_some() {
+                self.later.push(Later::Archive((arc, r)));
                 continue;
             }
-            match r {
-                // a folder opened meanwhile is being read: it takes the window, not this
-                _ if self.opening_dir.is_some() => {}
-                Ok(dir) => {
-                    crate::archive::touch(&dir);
-                    let list = crate::archive::walk(&dir, &arc);
-                    let Some(first) = list.first().cloned() else {
-                        self.fail(tx("In diesem Archiv ist nichts, das sich anzeigen lässt", "There is nothing to show in this archive").into());
-                        continue;
-                    };
-                    self.archive = Some((arc, dir));
-                    self.stop_watching();
-                    self.list = list;
-                    self.idx = 0;
-                    self.list_dir = None;
-                    self.show_entry(first);
-                    self.prefetch();
-                }
-                Err(e) => self.fail(e),
+            self.archive_done(arc, r);
+        }
+    }
+
+    fn archive_done(&mut self, arc: PathBuf, r: Result<PathBuf, String>) {
+        if self.cur.as_ref().map(|c| &c.path) != Some(&arc) {
+            return;
+        }
+        match r {
+            Ok(dir) => {
+                crate::archive::touch(&dir);
+                let list = crate::archive::walk(&dir, &arc);
+                let Some(first) = list.first().cloned() else {
+                    self.fail(tx("In diesem Archiv ist nichts, das sich anzeigen lässt", "There is nothing to show in this archive").into());
+                    return;
+                };
+                self.archive = Some((arc, dir));
+                self.stop_watching();
+                self.list = list;
+                self.idx = 0;
+                self.list_dir = None;
+                self.show_entry(first);
+                self.prefetch();
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// The folder being read brought nothing to show: what was held back meanwhile is done now.
+    fn do_later(&mut self) {
+        for l in std::mem::take(&mut self.later) {
+            match l {
+                Later::Archive((arc, r)) => self.archive_done(arc, r),
+                Later::Next(p) if self.cur.as_ref().is_some_and(|c| c.path == p) && self.play.eof => self.on_eof(),
+                Later::Reload(p) if self.cur.as_ref().is_some_and(|c| c.path == p) => self.reload_current(),
+                Later::Relist(dir) => self.list_in_background(dir, true),
+                _ => {}
             }
         }
     }
@@ -2004,6 +2039,7 @@ impl App {
     pub fn open_url(&mut self, url: String) {
         self.archive = None;
         self.opening_dir = None;
+        self.later.clear();
         self.leave_current();
         self.list = Vec::new();
         self.list_dir = None;
@@ -2024,6 +2060,7 @@ impl App {
         self.archive = None;
         // whatever is opened now wins over a folder still being read
         self.opening_dir = None;
+        self.later.clear();
         // a shortcut opens what it points to
         if util::ext_lower(&path) == "lnk" {
             if let Some(t) = crate::docs::resolve_link(&path) {
@@ -2045,7 +2082,7 @@ impl App {
             // read by a worker (a large folder or a network drive takes long): the window goes on,
             // and says so after a moment
             self.opening_dir = Some(path.clone());
-            self.list_in_background(path);
+            self.list_in_background(path, false);
             unsafe {
                 let _ = SetTimer(Some(self.hwnd), TIMER_LISTING, 300, None);
             }
@@ -2068,17 +2105,23 @@ impl App {
         self.show_entry(entry);
         // the folder comes from a worker: a picture is on screen before a large folder is read
         if let Some(dir) = dir {
-            self.list_in_background(dir);
+            self.list_in_background(dir, false);
         }
     }
 
-    pub fn list_in_background(&mut self, dir: PathBuf) {
+    /// `again`: the folder is listed anew, and a list that broke off would lose the rest of it
+    /// (none is sent then; a first listing shows what it got).
+    pub fn list_in_background(&mut self, dir: PathBuf, again: bool) {
         let tx = self.list_tx.clone();
         let sort = self.s.sort;
         let hwnd = self.hwnd.0 as isize;
         std::thread::spawn(move || {
             let t = util::now();
-            let list = media::list_folder(&dir, sort);
+            let list = match media::list_folder_whole(&dir, sort) {
+                Ok(l) => l,
+                Err(_) if again => return,
+                Err(l) => l,
+            };
             util::trace(&format!("Ordner gelesen: {} Dateien in {:.1} ms", list.len(), (util::now() - t) * 1000.0));
             let _ = tx.send((dir, list));
             unsafe {
@@ -2141,6 +2184,7 @@ impl App {
             self.show_entry(first);
         } else {
             self.osd(tx("Keine Bilder, Videos oder Musik in diesem Ordner", "No pictures, videos or music in this folder"), '\u{E783}');
+            self.do_later();
         }
         self.redraw();
     }
@@ -2156,8 +2200,15 @@ impl App {
                 continue;
             }
             let Some(cur) = &self.cur else { continue };
-            // (a folder opened meanwhile is being read: the old one is left as it is)
-            if cur.path.parent() != Some(dir.as_path()) || self.opening_dir.is_some() {
+            if cur.path.parent() != Some(dir.as_path()) {
+                continue;
+            }
+            // a folder opened meanwhile is being read: the old one is listed again only if that
+            // one brings nothing
+            if self.opening_dir.is_some() {
+                if !self.later.iter().any(|l| matches!(l, Later::Relist(d) if *d == dir)) {
+                    self.later.push(Later::Relist(dir));
+                }
                 continue;
             }
             let (cur_path, ck) = (cur.path.clone(), cur.kind);
@@ -2304,8 +2355,10 @@ impl App {
         self.leave_current();
         let name = util::file_name(&e.path);
         self.cur = Some(Cur { path: e.path.clone(), url: None, kind: e.kind, name, size: e.size, mtime: e.mtime, opened: util::now() });
-        // something else is shown: a folder still being read no longer takes over
+        // something else is shown: a folder still being read no longer takes over, and what waited
+        // for it is over
         self.opening_dir = None;
+        self.later.clear();
         self.rot = 0;
         self.flip = false;
         self.fit = true;
@@ -3690,8 +3743,13 @@ impl App {
             let key = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
             settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
         }
-        // (not while a folder opened meanwhile is being read: that one comes next)
-        if next && !self.play.loop_file && self.opening_dir.is_none() {
+        // (not while a folder opened meanwhile is being read: that one comes next, unless it
+        // brings nothing)
+        if next && !self.play.loop_file && self.opening_dir.is_some() {
+            if let Some(c) = &self.cur {
+                self.later.push(Later::Next(c.path.clone()));
+            }
+        } else if next && !self.play.loop_file {
             // the next file of the same kind in the folder
             let n = self.list.len();
             for d in 1..n {
@@ -4205,12 +4263,18 @@ impl App {
     /// Reads the current file again (after it was changed here or outside).
     pub fn reload_current(&mut self) {
         let Some(c) = self.cur.clone() else { return };
-        // a folder opened meanwhile is being read: it takes the window
-        if self.opening_dir.is_some() {
-            return;
-        }
+        // the picture held in memory is old now, whatever comes next (also when the folder
+        // being read shows this very file)
         self.pics.retain(|p| p.path != c.path);
         self.thumb_cache.retain(|(p, _), _| p != &c.path);
+        // a folder opened meanwhile is being read: it takes the window, unless it brings nothing;
+        // a turn just saved no longer waits to be saved (a second Ctrl+S would turn it again)
+        if self.opening_dir.is_some() {
+            self.rot = 0;
+            self.flip = false;
+            self.later.push(Later::Reload(c.path));
+            return;
+        }
         let e = media::entry_for(&c.path);
         if let Some(old) = self.list.get_mut(self.idx).filter(|x| x.path == c.path) {
             *old = e.clone();
@@ -4342,13 +4406,16 @@ impl App {
 
     /// Keeps the list in step with the folder: new, renamed and removed files appear at once.
     pub fn watch(&mut self, dir: &Path) {
-        if !self.s.watch_folder || self.shot.is_some() || self.watched.as_deref() == Some(dir) {
+        use std::sync::atomic::Ordering;
+        // the same folder still watched (not gone and back since, like a stick pulled and put in again)
+        let alive = self.watch_gone.load(Ordering::Relaxed) != self.watch_gen.load(Ordering::Relaxed);
+        if !self.s.watch_folder || self.shot.is_some() || (self.watched.as_deref() == Some(dir) && alive) {
             return;
         }
         self.watched = Some(dir.to_path_buf());
-        use std::sync::atomic::Ordering;
         let generation = self.watch_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let g = self.watch_gen.clone();
+        let gone_at = self.watch_gone.clone();
         let tx_ = self.list_tx.clone();
         let sort = self.s.sort;
         let hwnd = self.hwnd.0 as isize;
@@ -4359,7 +4426,10 @@ impl App {
                 use windows::Win32::Storage::FileSystem::*;
                 use windows::Win32::System::Threading::WaitForSingleObject;
                 let w = util::WStr::new(&dir);
-                let Ok(h) = FindFirstChangeNotificationW(w.p(), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE) else { return };
+                let Ok(h) = FindFirstChangeNotificationW(w.p(), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE) else {
+                    gone_at.store(generation, Ordering::Relaxed);
+                    return;
+                };
                 while g.load(Ordering::Relaxed) == generation {
                     if WaitForSingleObject(h, 1000) != windows::Win32::Foundation::WAIT_OBJECT_0 {
                         continue;
@@ -4369,6 +4439,7 @@ impl App {
                     // fails once the folder is gone (stick pulled, share dropped): the handle stays
                     // signalled, and waiting on it would go round at full speed
                     if FindNextChangeNotification(h).is_err() {
+                        gone_at.store(generation, Ordering::Relaxed);
                         break;
                     }
                     let until = util::now() + 5.0;
@@ -4380,6 +4451,7 @@ impl App {
                         }
                     }
                     if gone {
+                        gone_at.store(generation, Ordering::Relaxed);
                         break;
                     }
                     if g.load(Ordering::Relaxed) != generation {
@@ -4434,6 +4506,7 @@ impl App {
     fn opened_many(&mut self, mut list: Vec<Entry>) {
         self.end_listing();
         if list.is_empty() {
+            self.do_later();
             return;
         }
         if list.len() == 1 {
@@ -5194,21 +5267,26 @@ impl App {
             if self.grid_key(k, ctrl) {
                 return true;
             }
-            // what acts on the shown file (turn, crop, copy, save, slideshow, playback) has no
-            // file to act on: the overview hides it. Settings, full screen, panels, opening pass.
-            let passes = matches!(k, VK_F11 | VK_I | VK_T) || (ctrl && matches!(k, VK_OEM_COMMA | VK_O | VK_V | VK_E)) || (ctrl && shift && k == VK_C);
+            // what acts on the shown file (turn, crop, copy, save, show in Explorer, copy path,
+            // slideshow, playback) has no file to act on: the overview hides it. Settings, full
+            // screen (F for a video), panels, opening pass.
+            let passes = matches!(k, VK_F11 | VK_I | VK_T) || (k == VK_F && self.mode == Mode::Player && !self.play.still) || (ctrl && matches!(k, VK_OEM_COMMA | VK_O | VK_V));
             if !passes {
                 return true;
             }
         }
         // an open menu takes the keys: Esc closes it, the rest would act behind it (a video
-        // behind the overview, the next file under items made for the previous one)
-        if self.ui.menu.is_some() {
-            if k == VK_ESCAPE {
+        // behind the overview, the next file under items made for the previous one). The keys a
+        // player popup names in its title (S, A, [ ]) close it and do their part.
+        if let Some(m) = &self.ui.menu {
+            let named = m.title.is_some() && !ctrl && matches!(k, VK_S | VK_A | VK_OEM_4 | VK_OEM_6);
+            if k == VK_ESCAPE || named {
                 self.ui.menu = None;
                 self.redraw();
             }
-            return true;
+            if !named {
+                return true;
+            }
         }
         if self.ui.settings {
             if ctrl && k == VK_F {

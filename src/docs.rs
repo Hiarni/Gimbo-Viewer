@@ -45,6 +45,8 @@ pub struct TextDoc {
     pub encoding: &'static str,
     pub cut: bool,
     pub kind: &'static str,
+    /// the widest row, in widths of one narrow character (wide ones count as an em)
+    pub widest: f32,
 }
 
 /// Up to 16 MB of a text file, in whatever encoding it has.
@@ -60,7 +62,19 @@ pub fn load_text(path: &Path) -> Option<TextDoc> {
     let ext = util::ext_lower(path);
     let text = if matches!(ext.as_str(), "json" | "geojson") { pretty_json(&text).unwrap_or(text) } else { text };
     let (lines, num) = rows(text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")));
-    Some(TextDoc { lines, num, encoding, cut, kind: kind_name(&ext) })
+    let widest = lines.iter().map(|l| row_width(l)).fold(0.0, f32::max);
+    Some(TextDoc { lines, num, encoding, cut, kind: kind_name(&ext), widest })
+}
+
+/// A row's width in narrow characters of the monospaced font: CJK, full-width forms and emoji
+/// take a whole em, about 1.6 of them.
+pub fn row_width(s: &str) -> f32 {
+    s.chars()
+        .map(|c| {
+            let wide = matches!(c as u32, 0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD);
+            if wide { 1.0 / 0.62 } else { 1.0 }
+        })
+        .sum()
 }
 
 impl TextDoc {
@@ -442,6 +456,14 @@ pub fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wide_characters_count_wider() {
+        assert_eq!(row_width("abc"), 3.0);
+        // CJK and emoji take an em: a Japanese line reaches further than its letter count
+        assert!(row_width("日本語") > 4.5);
+        assert!(row_width("😀") > 1.5);
+    }
+
     use super::*;
     #[test]
     fn long_lines_come_in_pieces() {
@@ -452,7 +474,7 @@ mod tests {
         assert_eq!(rows[1..rows.len() - 1].concat(), long);
         assert_eq!((num[0], num[1], num[2], *num.last().unwrap()), (1, 2, 0, 3));
         // copied, the pieces are one line again
-        let t = TextDoc { lines: rows, num, encoding: "UTF-8", cut: false, kind: "Text" };
+        let t = TextDoc { lines: rows, num, encoding: "UTF-8", cut: false, kind: "Text", widest: 0.0 };
         assert_eq!(t.line_count(), 3);
         let end = crate::textsel::TPos { line: t.lines.len() - 1, ch: 4 };
         let all = crate::textsel::cut_lines(&t.lines, crate::textsel::TPos { line: 0, ch: 0 }, end, |l| t.num[l] == 0);

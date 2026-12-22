@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, FILETIME, HANDLE};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, FILETIME, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic,
     FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, WIN32_FIND_DATAW,
@@ -163,6 +163,8 @@ pub fn list_folder_whole(dir: &Path, sort: Sort) -> Result<Vec<Entry>, Vec<Entry
         )
     } {
         Ok(h) => h,
+        // an empty drive root has no "." or "..": nothing found there is a whole, empty list
+        Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(out),
         Err(_) => return Err(out),
     };
     loop {

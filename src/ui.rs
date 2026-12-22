@@ -972,18 +972,17 @@ impl App {
         g.fill(rect(area.left, top, gutter + 8.0, bottom - top), hexa(0xFFFFFF, 0.025));
         let mut shown = 0usize;
         let wrap = self.s.text_wrap;
-        // without wrapping a long line goes on past the edge: moved sideways (shift+wheel, tilt)
-        let sx = if wrap { 0.0 } else { self.doc_hscroll };
+        // without wrapping a long line goes on past the edge: moved sideways (shift+wheel, tilt),
+        // as far as the widest row of the whole file reaches (measured once, when it was read)
+        self.doc_hmax = if wrap { 0.0 } else { (t.widest * size * 0.62 + 40.0 - tw).max(0.0) };
+        self.doc_hscroll = self.doc_hscroll.min(self.doc_hmax);
+        let sx = self.doc_hscroll;
         let tx = tx0 - sx;
-        let mut widest = 0.0f32;
         let sel = self.sel_range();
         let mut trows = Vec::new();
         for (i, line) in t.lines.iter().enumerate().skip(first) {
             if y > bottom {
                 break;
-            }
-            if !wrap {
-                widest = widest.max(line.chars().count() as f32 * size * 0.62);
             }
             // the text (and its mark) stays right of the line numbers when moved sideways
             g.push_clip(rect(tx0 - 2.0, top, (area.right - tx0 + 2.0).max(0.0), bottom - top));
@@ -1011,10 +1010,6 @@ impl App {
             shown += 1;
         }
         g.pop_clip();
-        self.doc_hmax = (widest + 40.0 - tw).max(0.0);
-        if self.doc_hscroll > self.doc_hmax {
-            self.doc_hscroll = self.doc_hmax;
-        }
         self.ui.trows = trows;
         self.ui.tlay = (tx0, tw, wrap);
         self.ui.tfmt = Some(fmt.clone());
@@ -4054,7 +4049,7 @@ impl App {
                     self.change_text_size(-s);
                 }
             }
-            Mode::Doc if matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_))) && shift && self.doc_hmax > 0.0 => self.doc_hscroll_by(-notches * 120.0),
+            Mode::Doc if matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_))) && shift && !ctrl && self.doc_hmax > 0.0 => self.doc_hscroll_by(-notches * 120.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) => self.doc_scroll_by(-notches * 3.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Font(_))) => self.doc_scroll_by(-notches * 90.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Model(_))) => self.model_zoom(1.12f32.powf(notches)),
@@ -4462,7 +4457,7 @@ impl App {
         // documents in or out of the list: the folder is read again and filtered anew
         if s.browse_docs != before.browse_docs {
             if let Some(dir) = self.list_dir.clone() {
-                self.list_in_background(dir);
+                self.list_in_background(dir, true);
             }
         }
         if s.vol_max != before.vol_max {

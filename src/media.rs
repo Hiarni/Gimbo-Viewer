@@ -292,11 +292,17 @@ pub fn disc(path: &Path) -> Option<(&'static str, PathBuf)> {
     if util::ext_lower(path) != "iso" {
         return None;
     }
+    iso_read(path).flatten().map(|k| (k, path.to_path_buf()))
+}
+
+/// What an .iso holds: a DVD ("dvd"), a Blu-ray ("bd"), or neither (Some(None)); None when it
+/// could not be read. It reads up to 8 MB: asked first on a worker (a NAS), then known.
+pub fn iso_read(path: &Path) -> Option<Option<&'static str>> {
     // opening an image asks twice (which way to open it, then how to play it): read once
     static LAST: std::sync::Mutex<Option<(PathBuf, Option<&'static str>)>> = std::sync::Mutex::new(None);
     if let Some((p, kind)) = LAST.lock().unwrap().as_ref() {
         if p == path {
-            return kind.map(|k| (k, path.to_path_buf()));
+            return Some(*kind);
         }
     }
     // the folder names stand in the directory records near the start (ISO 9660 and UDF alike)
@@ -320,7 +326,7 @@ pub fn disc(path: &Path) -> Option<(&'static str, PathBuf)> {
     if read.is_some() {
         *LAST.lock().unwrap() = Some((path.to_path_buf(), kind));
     }
-    kind.map(|k| (k, path.to_path_buf()))
+    read
 }
 
 /// The short video of a live or motion photo: a .mov or .mp4 of the same name next to it
@@ -431,6 +437,15 @@ mod tests {
         assert_eq!(kind_of(Path::new("a.docx")), Kind::Doc);
         assert_eq!(kind_of(Path::new("a.xyz")), Kind::Other);
         assert_eq!(kind_of(Path::new("a.iso")), Kind::Disc);
+        // an image that cannot be read is not taken for files (it would be unpacked on a guess)
+        let d = std::env::temp_dir().join("gimbo-iso-test");
+        let _ = std::fs::create_dir_all(&d);
+        assert_eq!(iso_read(&d.join("fehlt.iso")), None);
+        std::fs::write(d.join("film.iso"), b"....VIDEO_TS....").unwrap();
+        assert_eq!(iso_read(&d.join("film.iso")), Some(Some("dvd")));
+        std::fs::write(d.join("daten.iso"), b"....DATEN....").unwrap();
+        assert_eq!(iso_read(&d.join("daten.iso")), Some(None));
+        let _ = std::fs::remove_dir_all(&d);
         assert_eq!(kind_of(Path::new("a.STL")), Kind::Model);
     }
 

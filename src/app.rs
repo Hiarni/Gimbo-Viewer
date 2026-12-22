@@ -62,6 +62,8 @@ pub enum Read {
     /// a file or folder on the network was reached (the NAS is awake): its full path, or none
     /// when it did not answer
     Reached(Option<PathBuf>),
+    /// what a disc image holds: a film (true), files (false), or unreadable (none)
+    Disc(Option<bool>),
 }
 
 pub const TIMER_TICK: usize = 1;
@@ -1275,6 +1277,16 @@ impl App {
                         None => self.fail(tx("Diese Schriftdatei kann Windows nicht lesen", "Windows cannot read this font file").into()),
                     }
                 }
+                Read::Disc(film) if is_cur && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) => match film {
+                    Some(true) => {
+                        self.doc = None;
+                        self.play_av(path.to_string_lossy().into_owned(), false);
+                    }
+                    Some(false) if self.s.archives => self.open_archive(&path),
+                    Some(false) => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),
+                    // not read (a NAS that did not answer): never unpacked as files on a guess
+                    None => self.fail(tx("Das Abbild ließ sich nicht lesen", "The disc image could not be read").into()),
+                },
                 Read::Rows(rows) if is_cur => {
                     self.file_rows = Some((path, util::now(), rows));
                     self.redraw();
@@ -1291,6 +1303,16 @@ impl App {
         // read once on a worker (a font on a sleeping drive): Windows then reads it from memory
         self.doc = Some(Doc::Busy(tx("Schrift wird gelesen …", "Reading the font …").into()));
         self.read_in_background(path, |p| Read::FontRead(std::fs::read(p).is_ok()));
+        self.redraw();
+    }
+
+    /// An .iso: a DVD or Blu-ray plays, other files open as an archive.
+    fn open_disc(&mut self, path: &Path) {
+        self.stop_player();
+        self.svg = None;
+        self.mode = Mode::Doc;
+        self.doc = Some(Doc::Busy(tx("Wird geöffnet …", "Opening …").into()));
+        self.read_in_background(path, |p| Read::Disc(media::iso_read(p).map(|k| k.is_some())));
         self.redraw();
     }
 
@@ -2602,9 +2624,10 @@ impl App {
             Kind::Font => self.show_font(&e.path),
             Kind::Model if self.s.models => self.open_model(&e.path),
             Kind::Model => self.fail(tx("3D-Modelle sind in den Einstellungen ausgeschaltet", "3D models are turned off in the settings").into()),
-            Kind::Disc if media::disc(&e.path).is_some() => self.play_av(e.path.to_string_lossy().into_owned(), false),
-            Kind::Archive | Kind::Disc if self.s.archives => self.open_archive(&e.path),
-            Kind::Archive | Kind::Disc => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),
+            // (read on a worker: up to 8 MB, perhaps from a NAS)
+            Kind::Disc => self.open_disc(&e.path),
+            Kind::Archive if self.s.archives => self.open_archive(&e.path),
+            Kind::Archive => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),
             Kind::Doc if ext == "pdf" && self.s.pdf_own => self.show_pdf(&e.path),
             Kind::Doc if self.s.preview_handlers => self.show_preview(&e.path),
             Kind::Doc => self.fail(tx("Die Windows-Vorschau ist in den Einstellungen ausgeschaltet", "Windows previews are turned off in the settings").into()),

@@ -4862,6 +4862,11 @@ impl App {
             self.osd(tx("Dateien in einem Archiv lassen sich hier nicht löschen", "Files inside an archive cannot be deleted here"), '\u{E783}');
             return false;
         }
+        // its turn still being written: the finished file would come back after the delete
+        if self.turning.as_deref() == Some(p) || self.saving_as.as_deref() == Some(p) {
+            self.osd(tx("Die Datei wird noch gespeichert, gleich noch einmal versuchen", "The file is still being saved, try again in a moment"), '\u{E783}');
+            return false;
+        }
         true
     }
 

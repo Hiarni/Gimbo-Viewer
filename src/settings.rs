@@ -623,7 +623,9 @@ fn merge_recent(mine: &[Recent], disk: &[Recent], cleared: u64, seen: &[(String,
     let mut out: Vec<Recent> = mine.iter().filter(|r| r.when > cleared).cloned().collect();
     let new = |d: &&Recent| !seen.iter().any(|(p, w)| *w == d.when && p.eq_ignore_ascii_case(&d.path));
     let gone = |d: &&Recent| forgotten.iter().any(|(f, at)| d.when <= *at && f.eq_ignore_ascii_case(&d.path));
-    for d in disk.iter().filter(new).filter(|d| !gone(d)) {
+    // (an entry on disk from before a clearing here stays out too: the clearing may not have been
+    // written, a file held by a backup)
+    for d in disk.iter().filter(new).filter(|d| !gone(d) && d.when > cleared) {
         match out.iter_mut().find(|r| r.path.eq_ignore_ascii_case(&d.path)) {
             Some(r) if r.when >= d.when => {}
             Some(r) => *r = d.clone(),
@@ -803,6 +805,9 @@ mod tests {
         // another window cleared at 500: what this one opened before goes, what after stays
         let out = super::merge_recent(&[r("vorher", 400), r("danach", 600)], &[], 500, &[], &[]);
         assert_eq!(out.iter().map(|x| x.path.as_str()).collect::<Vec<_>>(), vec!["danach"]);
+        // cleared here at 500, but not written: a film another window played at 100 stays out
+        let out = super::merge_recent(&[r("neu", 600)], &[r("film", 100)], 500, &[], &[]);
+        assert_eq!(out.iter().map(|x| x.path.as_str()).collect::<Vec<_>>(), vec!["neu"]);
         let (list, cleared) = super::parse_recent("#cleared\t500\n600\t1.0\t2.0\t0\t0\tC:\\a.mp4\n");
         assert_eq!((list.len(), cleared), (1, 500));
     }

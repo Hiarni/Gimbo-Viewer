@@ -207,6 +207,12 @@ pub fn entry_for(path: &Path) -> Entry {
 /// A DVD or Blu-ray: a disc image, its folder, or the VIDEO_TS / BDMV folder itself.
 /// Gives mpv's protocol and the device to set.
 pub fn disc(path: &Path) -> Option<(&'static str, PathBuf)> {
+    // a video or song is no folder: asked on every load, and on a sleeping network drive the
+    // question alone takes seconds
+    let ext = util::ext_lower(path);
+    if kind_of_ext(&ext).is_av() || kind_of_ext(&ext).is_image() || path.to_string_lossy().contains("://") {
+        return None;
+    }
     if path.is_dir() {
         let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
         let parent = || path.parent().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf());
@@ -306,6 +312,13 @@ mod tests {
 
     /// The setup offers exactly the types the app opens (installer\GimboViewer.iss is generated
     /// from these lists: after a change, run make_iss.py again).
+    #[test]
+    fn songs_and_videos_are_no_discs() {
+        // decided by the name alone, without asking the drive (a sleeping NAS answers in seconds)
+        assert!(super::disc(std::path::Path::new(r"\\nirgends-1234\filme\a.mkv")).is_none());
+        assert!(super::disc(std::path::Path::new("https://example.com/a.mp4")).is_none());
+    }
+
     #[test]
     fn setup_knows_every_type() {
         let iss = include_str!("../installer/GimboViewer.iss").to_ascii_lowercase();

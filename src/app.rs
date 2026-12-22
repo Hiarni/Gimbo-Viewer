@@ -4257,6 +4257,10 @@ impl App {
             self.osd(tx("Es wird noch gespeichert, gleich noch einmal versuchen", "Still saving, try again in a moment"), '\u{E783}');
             return;
         }
+        // its turn being written: read later, the picture would be turned twice
+        if self.still_saving(&c.path) {
+            return;
+        }
         // what the user sees now: the dialog's own message loop may show the next picture meanwhile
         // (slideshow, a file handed over from Explorer)
         let crop = self.crop_px();
@@ -4871,7 +4875,7 @@ impl App {
         if self.mode == Mode::Picture {
             // a big picture on a network drive takes seconds: read and turned on a worker; a held
             // key starts no more (each would hold the whole picture twice)
-            if self.key_repeat {
+            if self.key_repeat || self.still_saving(&c.path) {
                 return;
             }
             self.copy_seq += 1;
@@ -4914,11 +4918,17 @@ impl App {
             return false;
         }
         // its turn still being written: the finished file would come back after the delete
-        if self.turning.as_deref() == Some(p) || self.saving_as.as_deref() == Some(p) {
+        !self.still_saving(p)
+    }
+
+    /// The file is still being written (its turn, Save as onto it): read now, it would be turned
+    /// twice or come back after a delete. Says so.
+    fn still_saving(&mut self, p: &Path) -> bool {
+        let busy = self.turning.as_deref() == Some(p) || self.saving_as.as_deref() == Some(p);
+        if busy {
             self.osd(tx("Die Datei wird noch gespeichert, gleich noch einmal versuchen", "The file is still being saved, try again in a moment"), '\u{E783}');
-            return false;
         }
-        true
+        busy
     }
 
     fn ask_delete(&mut self) {

@@ -2524,6 +2524,9 @@ impl App {
         let (w, h) = g.size();
         let hv = self.ui.hover;
         let alive = self.recent_alive();
+        // a network path is only asked for its picture once it answered: one on a NAS out of
+        // reach would hold up the one worker that makes all the pictures (filmstrip, overview)
+        let answered = self.recent_alive.lock().unwrap().clone();
         let recent: Vec<(usize, PathBuf, String, String)> = self
             .recent
             .iter()
@@ -2602,7 +2605,8 @@ impl App {
                 g.stroke_round(r, 9.0, STROKE, 1.0);
                 let ir = rect(r.left, r.top, tw, 54.0);
                 g.push_round(r, 9.0);
-                match self.thumb(p, size_px) {
+                let ask = !util::on_network(&p.to_string_lossy()) || answered.get(&*p.to_string_lossy()) == Some(&true);
+                match if ask { self.thumb(p, size_px) } else { None } {
                     Some((b, bw, bh)) => g.draw_bitmap_src(&b, ir, cover_src(bw, bh, &ir), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC),
                     None => {
                         g.fill(ir, hex(0x20232B));

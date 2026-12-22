@@ -272,8 +272,15 @@ pub fn initial_rect(saved: Option<(i32, i32, i32, i32)>, own: Option<(u32, u32)>
     unsafe {
         if let (Some((x, y, w, h)), None) = (saved, own) {
             let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
-            if !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() {
-                return (x, y, w, h);
+            let m = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
+            if !m.is_invalid() {
+                // kept inside that screen (saved on a larger one, or before its resolution
+                // changed: the controls at the bottom would be out of reach)
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if !GetMonitorInfoW(m, &mut mi).as_bool() {
+                    return (x, y, w, h);
+                }
+                return fit_into(mi.rcWork, (x, y, w, h));
             }
         }
         let m = if own.is_some() {
@@ -340,6 +347,15 @@ pub fn toggle_maximize(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
     }
+}
+
+/// A window rectangle moved and, if need be, made smaller to lie inside `wa`.
+fn fit_into(wa: RECT, (x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let w = w.min(wa.right - wa.left);
+    let h = h.min(wa.bottom - wa.top);
+    let x = x.clamp(wa.left, wa.right - w);
+    let y = y.clamp(wa.top, wa.bottom - h);
+    (x, y, w, h)
 }
 
 pub fn toggle_fullscreen(a: &mut App) {
@@ -550,6 +566,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 return LRESULT(0);
+            }
+            // the screen's resolution changed (or a screen went): full screen covers it again
+            WM_DISPLAYCHANGE => {
+                if app().is_some_and(|a| a.fullscreen) {
+                    let r = monitor_info(hwnd).rcMonitor;
+                    let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
             }
             WM_EXITSIZEMOVE => {
                 if let Some(a) = app() {
@@ -1275,3 +1298,18 @@ pub fn save_window_shot(hwnd: HWND, path: &Path) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn saved_window_is_kept_on_its_screen() {
+        let wa = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        // saved on a 4K screen: smaller, inside
+        assert_eq!(super::fit_into(wa, (100, 50, 2400, 1400)), (0, 0, 1920, 1040));
+        // hanging over the right edge: moved in
+        assert_eq!(super::fit_into(wa, (1500, 100, 800, 600)), (1120, 100, 800, 600));
+        // inside: unchanged
+        assert_eq!(super::fit_into(wa, (10, 20, 800, 600)), (10, 20, 800, 600));
+    }
+}

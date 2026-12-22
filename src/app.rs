@@ -558,8 +558,9 @@ pub struct App {
     pub list: Vec<Entry>,
     pub idx: usize,
     pub list_dir: Option<PathBuf>,
-    /// a folder that was opened and is still being read
+    /// a folder that was opened and is still being read (or "|drop|<n>": dropped files)
     opening_dir: Option<PathBuf>,
+    drops: u64,
     list_tx: Sender<(PathBuf, Vec<Entry>)>,
     list_rx: Receiver<(PathBuf, Vec<Entry>)>,
     pool: Pool,
@@ -750,6 +751,7 @@ impl App {
             idx: 0,
             list_dir: None,
             opening_dir: None,
+            drops: 0,
             list_tx,
             list_rx,
             pool,
@@ -1852,8 +1854,8 @@ impl App {
         }
     }
 
-    /// The folder opened as such is read: its first file is shown.
-    fn opened_folder(&mut self, dir: PathBuf, mut list: Vec<media::Entry>) {
+    /// Reading is over: the waiting note goes.
+    fn end_listing(&mut self) {
         self.opening_dir = None;
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_LISTING);
@@ -1861,6 +1863,11 @@ impl App {
         if self.ui.osd.as_ref().is_some_and(|o| o.1 == '\u{E8B7}') {
             self.ui.osd = None;
         }
+    }
+
+    /// The folder opened as such is read: its first file is shown.
+    fn opened_folder(&mut self, dir: PathBuf, mut list: Vec<media::Entry>) {
+        self.end_listing();
         crate::media::sort_entries(&mut list, self.s.sort);
         if !self.s.browse_docs && list.iter().any(|e| e.kind.is_media()) {
             list.retain(|e| e.kind.is_media());
@@ -1880,7 +1887,11 @@ impl App {
     pub fn on_listed(&mut self) {
         while let Ok((dir, list)) = self.list_rx.try_recv() {
             if self.opening_dir.as_ref() == Some(&dir) {
-                self.opened_folder(dir, list);
+                if dir.to_string_lossy().starts_with("|drop|") {
+                    self.opened_many(list);
+                } else {
+                    self.opened_folder(dir, list);
+                }
                 continue;
             }
             let Some(cur) = &self.cur else { continue };
@@ -3856,15 +3867,36 @@ impl App {
 
     /// Several files at once (dropped together): they are the list, in the order given.
     pub fn open_many(&mut self, paths: Vec<PathBuf>) {
-        self.archive = None;
-        let mut list: Vec<Entry> = Vec::new();
-        for p in paths {
-            if p.is_dir() {
-                list.extend(media::list_folder(&p, self.s.sort));
-            } else if p.is_file() {
-                list.push(media::entry_for(&p));
+        // read by a worker like a folder (network drives): the answer comes to `on_listed` under
+        // a name no folder has
+        self.drops += 1;
+        let key = PathBuf::from(format!("|drop|{}", self.drops));
+        self.opening_dir = Some(key.clone());
+        let tx = self.list_tx.clone();
+        let sort = self.s.sort;
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let mut list: Vec<Entry> = Vec::new();
+            for p in paths {
+                if p.is_dir() {
+                    list.extend(media::list_folder(&p, sort));
+                } else if p.is_file() {
+                    list.push(media::entry_for(&p));
+                }
             }
+            let _ = tx.send((key, list));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
+            }
+        });
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_LISTING, 300, None);
         }
+    }
+
+    /// The dropped files and folders are read: they are the list, in the order given.
+    fn opened_many(&mut self, mut list: Vec<Entry>) {
+        self.end_listing();
         if list.is_empty() {
             return;
         }
@@ -3873,10 +3905,13 @@ impl App {
             self.open_path(p);
             return;
         }
+        self.archive = None;
         let n = list.len();
         let first = list[0].clone();
         self.list = list;
         self.list_dir = None;
+        // the folder open before must not take the list back when something changes there
+        self.stop_watching();
         self.idx = 0;
         self.show_entry(first);
         self.osd_text(format!("{} {n} {}", tx("Wiedergabeliste:", "Playlist:"), tx("Dateien", "files")), '\u{E90B}');

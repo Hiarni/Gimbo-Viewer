@@ -991,7 +991,7 @@ mod tests {
         b.extend([40u8, 60, 200].repeat(64));
         let (bmp, jpg) = (d.join("rot.bmp"), d.join("rot.jpg"));
         std::fs::write(&bmp, b).unwrap();
-        crate::edit::save_as(&bmp, &jpg, None, 0, false).unwrap();
+        crate::edit::save_as(&bmp, &jpg, None, 0, false, true).unwrap();
         let plain = std::fs::read(&jpg).unwrap();
         let with = |icc: &[u8]| {
             let mut v = plain[..2].to_vec();
@@ -1011,7 +1011,7 @@ mod tests {
         let px = |p: &std::path::Path, color| crate::edit::upright_bgra(p, 0, false, color).unwrap().2[..3].to_vec();
         assert_eq!(px(&jpg, true), seen);
         assert_eq!(px(&jpg, false), raw);
-        crate::edit::save_as(&jpg, &bmp, None, 0, false).unwrap();
+        crate::edit::save_as(&jpg, &bmp, None, 0, false, true).unwrap();
         assert_eq!(px(&bmp, false), seen);
         // 16 bit per channel, which Windows' colour transform refuses
         let png = d.join("rot16.png");
@@ -1055,8 +1055,11 @@ mod tests {
         // (the decoder is an extension that may be missing)
         if std::panic::catch_unwind(|| first_pixel(&wp, false)).is_ok() {
             assert!(near(first_pixel(&wp, true).0, seen));
-            crate::edit::save_as(&wp, &copy, None, 0, false).unwrap();
+            crate::edit::save_as(&wp, &copy, None, 0, false, true).unwrap();
             assert!(near(first_pixel(&copy, true).0, seen));
+            // colour management off: the copy is as unchanged as the view
+            crate::edit::save_as(&wp, &copy, None, 0, false, false).unwrap();
+            assert_eq!(first_pixel(&copy, false).0, first_pixel(&wp, false).0);
         }
         // its tables point nowhere
         let mut bad = p3.to_vec();
@@ -1127,7 +1130,7 @@ mod tests {
         let shown = first_pixel(&src, true).0;
         assert!(shown[0] > 100, "{shown:?}");
         for to in [&jpg, &png] {
-            crate::edit::save_as(&src, to, None, 0, false).unwrap();
+            crate::edit::save_as(&src, to, None, 0, false, true).unwrap();
             let seen = first_pixel(to, true).0;
             assert!(seen.iter().zip(shown).all(|(a, b)| a.abs_diff(b) <= 2), "{to:?} {seen:?} {shown:?}");
         }

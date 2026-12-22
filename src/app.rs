@@ -350,6 +350,8 @@ pub struct Play {
     pub loaded: bool,
     /// put out by the media key Stop: "Play" loads the file again
     pub stopped: bool,
+    /// where it was then
+    pub stopped_at: f64,
     /// a playlist entry failed and no next one started yet: mpv going idle now means the list
     /// ran out without anything that plays
     pub entry_failed: bool,
@@ -667,6 +669,8 @@ pub struct App {
     pub list_dir: Option<PathBuf>,
     /// a folder that was opened and is still being read (or "|drop|<n>": dropped files)
     opening_dir: Option<PathBuf>,
+    /// the file that waits behind the overview, the one playing before was deleted there
+    held: Option<PathBuf>,
     /// what came in while a folder was being read; done after all if that folder brings nothing
     /// to show (it is dropped once the folder takes the window)
     later: Vec<Later>,
@@ -923,6 +927,7 @@ impl App {
             idx: 0,
             list_dir: None,
             opening_dir: None,
+            held: None,
             later: Vec::new(),
             drops: 0,
             list_tx,
@@ -1465,6 +1470,7 @@ impl App {
         if self.mode == Mode::Player && !self.play.paused && !self.play.still {
             self.toggle_pause();
         }
+        self.held = None;
         self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, scanning: false, order: Vec::new(), cells: Vec::new(), cols: 1, rows_visible: 1, months: None });
         self.redraw();
     }
@@ -1484,6 +1490,9 @@ impl App {
         if i < self.list.len() {
             if i != self.idx || self.cur.as_ref().map(|c| &c.path) != Some(&self.list[i].path) {
                 self.go_to(i);
+            } else if self.held.take().is_some() && self.mode == Mode::Player && self.play.paused {
+                // chosen while it waited (see `delete_now`): now it is wanted
+                self.toggle_pause();
             }
         }
         self.redraw();
@@ -2596,7 +2605,7 @@ impl App {
             if !self.s.browse_docs {
                 // texts, PDFs and fonts only among their own kind; a folder of documents opened as
                 // such shows all of them, and goes on to
-                let all_docs = !ck.is_media() && self.list.iter().any(|e| !e.kind.is_media() && e.kind != ck);
+                let all_docs = !ck.is_media() && !self.list.iter().any(|e| e.kind.is_media()) && self.list.iter().any(|e| e.kind != ck);
                 list.retain(|e| e.kind.is_media() || e.path == cur_path || (!ck.is_media() && (all_docs || e.kind == ck)));
             }
             let mut found = list.iter().position(|e| e.path == cur_path);
@@ -3850,6 +3859,11 @@ impl App {
     }
 
     pub fn play_av(&mut self, url: String, still: bool) {
+        self.play_from(url, still, None);
+    }
+
+    /// `at`: the place to start from, else the one remembered.
+    fn play_from(&mut self, url: String, still: bool, at: Option<f64>) {
         self.svg = None;
         // a cut-out begun on a picture (that turned out to be animated, or a link pasted) ends:
         // Esc and Enter belong to the player again
@@ -3864,7 +3878,8 @@ impl App {
         self.cover = None;
         // the song before may still have its cover on the way: not for this one
         self.cover_want = None;
-        let start = if !still && self.s.resume && self.s.history { settings::resume_pos(&self.recent, &url).unwrap_or(0.0) } else { 0.0 };
+        let known = if !still && self.s.resume && self.s.history { settings::resume_pos(&self.recent, &url) } else { None };
+        let start = at.or(known).unwrap_or(0.0);
         self.ensure_mpv();
         match &self.mpv_state {
             MpvState::Ready => self.load_av(&url, still, start),
@@ -3898,8 +3913,11 @@ impl App {
         // turn and speed are mpv's for all files: each file starts as `play` says (0°, 1×)
         m.set_str("video-rotate", "0");
         m.set_f64("speed", 1.0);
-        // behind the overview (the playing file deleted there) the next one waits
-        let hold = self.grid.is_some() && !still;
+        // the playing file deleted in the overview: the next one waits behind it
+        let hold = self.grid.is_some() && !still && self.held.as_deref() == Some(Path::new(url));
+        if !hold {
+            self.held = None;
+        }
         m.set_flag("pause", hold);
         self.play.paused = hold;
         // errors count from the entry this load makes on (its id comes with the answer)
@@ -4099,6 +4117,7 @@ impl App {
                     // stopped by the media key, not by a file loaded after it: its place is kept
                     // now, mpv forgets it
                     self.leave_current();
+                    self.play.stopped_at = self.play.time;
                     self.play.stopped = true;
                     self.play.paused = true;
                 }
@@ -4307,7 +4326,9 @@ impl App {
                 (_, _, Some(c)) => c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned()),
                 _ => return,
             };
-            self.play_av(url, false);
+            // (also without history, for a short clip and for one from an archive)
+            let at = self.play.stopped_at;
+            self.play_from(url, false, (at > 0.0).then_some(at));
             return;
         }
         let Some(m) = &self.mpv else { return };
@@ -4764,12 +4785,12 @@ impl App {
         }
         // read, turned and written on a worker: a big PNG on a network drive takes seconds
         self.turning = Some(c.path.clone());
-        let (rot, flip) = (self.rot, self.flip);
+        let (rot, flip, color) = (self.rot, self.flip, self.s.color_manage);
         self.read_in_background(&c.path, move |p| {
             unsafe {
                 let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             }
-            Read::Turned(crate::edit::save_rotation(p, rot, flip))
+            Read::Turned(crate::edit::save_rotation(p, rot, flip, color))
         });
     }
 
@@ -4777,6 +4798,10 @@ impl App {
         self.turning = None;
         match r {
             Ok(lossless) => {
+                // pinned for comparing: the turn is in the file now, it is read again
+                if let Some(c) = self.compare.as_mut().filter(|c| c.path == path) {
+                    (c.rot, c.flip, c.bmp, c.asked_again) = (0, false, None, false);
+                }
                 if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
                     self.reload_current();
                 } else {
@@ -4917,7 +4942,7 @@ impl App {
         // what the user sees now: the dialog's own message loop may show the next picture meanwhile
         // (slideshow, a file handed over from Explorer)
         let crop = self.crop_px();
-        let (rot, flip) = (self.rot, self.flip);
+        let (rot, flip, color) = (self.rot, self.flip, self.s.color_manage);
         let Some(dest) = win::save_dialog(self.hwnd, name) else { return };
         // a turn of another picture is still being written to the file chosen
         if self.still_saving(&dest) {
@@ -4929,7 +4954,7 @@ impl App {
             unsafe {
                 let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             }
-            let r = crate::edit::save_as(p, &dest, crop, rot, flip);
+            let r = crate::edit::save_as(p, &dest, crop, rot, flip, color);
             Read::SavedAs(dest, r)
         });
     }
@@ -5785,6 +5810,7 @@ impl App {
             self.osd(tx("Nicht gelöscht", "Not deleted"), '\u{E783}');
             // declined (no recycle bin there) or failed: the file plays on (is shown) where it was
             if stopped || closed {
+                self.hold_next(self.idx);
                 self.go_to(self.idx);
             }
             return;
@@ -5819,9 +5845,15 @@ impl App {
             self.mode = Mode::Start;
         } else {
             let i = self.idx.min(self.list.len() - 1);
+            self.hold_next(i);
             self.go_to(i);
         }
         self.redraw();
+    }
+
+    /// Behind the overview the file loaded next waits, it would play with nobody seeing it.
+    fn hold_next(&mut self, i: usize) {
+        self.held = self.list.get(i).filter(|_| self.grid.is_some()).map(|e| e.path.clone());
     }
 
     // ============================================================ keyboard

@@ -709,10 +709,12 @@ impl App {
         }
         if let Some(path) = self.compare.as_ref().filter(|c| c.bmp.is_none()).map(|c| c.path.clone()) {
             let pic = self.pics.iter().find(|p| p.path == path);
-            let (bmp, asked) = (pic.and_then(|p| p.bmp.clone()), pic.is_some_and(|p| p.pending.is_some()));
+            let (bmp, asked) = (pic.and_then(|p| p.bmp.clone().map(|b| (b, p.full_w, p.full_h))), pic.is_some_and(|p| p.pending.is_some()));
             match (self.compare.as_mut(), bmp) {
-                (Some(c), Some(b)) => {
+                (Some(c), Some((b, w, h))) => {
                     c.bmp = Some(b);
+                    // (turned and saved meanwhile, it has other sides)
+                    (c.w, c.h) = (w, h);
                     c.asked_again = false;
                 }
                 // asked once and gone again (deleted, drive away): comparing ends

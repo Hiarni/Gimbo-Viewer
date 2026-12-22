@@ -72,7 +72,7 @@ fn swap_in(tmp: &Path, target: &Path) -> Result<(), String> {
 /// JPEG keeps every pixel (only the orientation tag changes); PNG and BMP are written again
 /// without loss when they are plain (see `plain_picture`, `png_plain`). JPEG XR is not: Windows
 /// writes it again with loss. Returns whether it was the JPEG way.
-pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
+pub fn save_rotation(path: &Path, rot: u8, flip: bool, color: bool) -> Result<bool, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     if jpeg::is_jpeg(&data) {
         let o = jpeg::turned(jpeg_orientation(&data), rot, flip);
@@ -89,7 +89,7 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
         )
         .into());
     }
-    save_as(path, path, None, rot, flip)?;
+    save_as(path, path, None, rot, flip, color)?;
     Ok(false)
 }
 
@@ -174,7 +174,8 @@ fn png_plain(data: &[u8]) -> bool {
 
 /// The picture as it is on screen (EXIF orientation, turn, mirror), optionally cut to
 /// `crop` (x, y, w, h in those on-screen picture pixels), written as the type of `dest`.
-pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool) -> Result<(), String> {
+/// `color`: the view turns colour profiles into sRGB (see `encode`).
+pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool, color: bool) -> Result<(), String> {
     let ext = util::ext_lower(dest);
     let container = container_for(&ext).ok_or_else(|| tx("Dieses Zielformat kann Windows nicht schreiben", "Windows cannot write this format").to_string())?;
     // written beside the target first (the extension decides the format): a failure half way
@@ -182,8 +183,8 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
     let tmp = dest.with_extension(format!("gimbo-tmp.{ext}"));
     // EXIF that Windows cannot write back (a maker note it does not know) does not stop the save
     // (the colour profile stays)
-    let r = encode(src, &tmp, container, crop, rot, flip, true)
-        .or_else(|_| encode(src, &tmp, container, crop, rot, flip, false))
+    let r = encode(src, &tmp, container, crop, rot, flip, color, true)
+        .or_else(|_| encode(src, &tmp, container, crop, rot, flip, color, false))
         .and_then(|()| util::sync_file(&tmp).map_err(|e| e.to_string()))
         .and_then(|()| swap_in(&tmp, dest));
     if r.is_err() {
@@ -227,7 +228,8 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool, color: bool) -> Option<(u32
 }
 
 /// The WIC part of `save_as`; its objects (which hold `src` open) are gone when it returns.
-fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool, exif: bool) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool, color: bool, exif: bool) -> Result<(), String> {
     let e = |e: windows::core::Error| e.message();
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e)?;
@@ -244,7 +246,8 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let blocks: Option<IWICMetadataBlockReader> = if exif && same_jpeg { frame.cast().ok() } else { None };
         // no profile goes along (a BMP takes none, a grey or CMYK one does not fit, that of a WebP
         // or HEIC Windows does not hand out): the colours are turned into sRGB instead, as shown
-        let own = if container == GUID_ContainerFormatBmp || colors.is_empty() { crate::decode::to_srgb(&f, src, &frame, &frame.cast().map_err(e)?, &mut String::new()) } else { None };
+        // (not with colour management off: then the view shows them as they are)
+        let own = if color && (container == GUID_ContainerFormatBmp || colors.is_empty()) { crate::decode::to_srgb(&f, src, &frame, &frame.cast().map_err(e)?, &mut String::new()) } else { None };
         let mut source = crate::decode::upright(&f, own.unwrap_or(frame.into()), o).map_err(e)?;
         if let Some((x, y, cw, ch)) = crop {
             let (mut sw, mut sh) = (0u32, 0u32);
@@ -456,10 +459,10 @@ mod tests {
         }
         let (bmp, png) = (d.join("bild.bmp"), d.join("bild.png"));
         std::fs::write(&bmp, bmp_v5(false)).unwrap();
-        super::save_as(&bmp, &png, None, 0, false).unwrap();
+        super::save_as(&bmp, &png, None, 0, false, true).unwrap();
         let zone = d.join("bild.png:Zone.Identifier");
         std::fs::write(&zone, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
-        assert_eq!(super::save_rotation(&png, 1, false), Ok(false));
+        assert_eq!(super::save_rotation(&png, 1, false, true), Ok(false));
         assert_eq!(std::fs::read(&zone).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -500,13 +503,13 @@ mod tests {
         std::fs::write(&clear, bmp_v5(true)).unwrap();
         // its transparency would be gone: refused, the file is as it was
         assert!(!super::plain_picture(&clear, false));
-        assert!(super::save_rotation(&clear, 1, false).is_err());
+        assert!(super::save_rotation(&clear, 1, false, true).is_err());
         assert_eq!(std::fs::read(&clear).unwrap(), bmp_v5(true));
         // one without transparency is turned: 2 × 2 with red, green, blue, grey
         let solid = d.join("solid.bmp");
         std::fs::write(&solid, bmp_v5(false)).unwrap();
         let before = super::upright_bgra(&solid, 1, false, false).unwrap();
-        assert_eq!(super::save_rotation(&solid, 1, false), Ok(false));
+        assert_eq!(super::save_rotation(&solid, 1, false, true), Ok(false));
         assert_eq!(super::upright_bgra(&solid, 0, false, false).unwrap(), before);
         // but not one with a colour profile inside, nor something else named .bmp
         let mut own = bmp_v5(false);
@@ -514,7 +517,7 @@ mod tests {
         assert!(!super::bmp_plain(&own) && !super::bmp_plain(b"GIF89a"));
         // into a PNG it may go
         let png = d.join("clear.png");
-        assert!(super::save_as(&clear, &png, None, 0, false).is_ok());
+        assert!(super::save_as(&clear, &png, None, 0, false, true).is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -568,7 +571,7 @@ mod tests {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             exif_jpeg(&src);
         }
-        super::encode(&src, &dest, GUID_ContainerFormatJpeg, None, 0, false, true).unwrap();
+        super::encode(&src, &dest, GUID_ContainerFormatJpeg, None, 0, false, true, true).unwrap();
         unsafe {
             let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
             let w = WStr::new(&dest);
@@ -641,11 +644,11 @@ mod tests {
         t.extend_from_slice(&0u32.to_le_bytes());
         let p = d.join("kaputt.tif");
         std::fs::write(&p, &t).unwrap();
-        assert!(super::save_rotation(&p, 1, false).is_err());
+        assert!(super::save_rotation(&p, 1, false, true).is_err());
         // "Save as" over an existing file: it stays as it was
         let over = d.join("vorhanden.png");
         std::fs::write(&over, b"alt").unwrap();
-        assert!(super::save_as(&p, &over, None, 0, false).is_err());
+        assert!(super::save_as(&p, &over, None, 0, false, true).is_err());
         assert_eq!(std::fs::read(&over).unwrap(), b"alt");
         let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
         let _ = std::fs::remove_dir_all(&d);
@@ -692,10 +695,10 @@ mod tests {
         assert_eq!(super::upright_bgra(&flat0, 1, false, false).map(|p| (p.0, p.1)), Some((2, 4)));
         let deep = write("tief.png", GUID_WICPixelFormat16bppGray, 16);
         let before = std::fs::read(&deep).unwrap();
-        assert!(super::save_rotation(&deep, 1, false).is_err());
+        assert!(super::save_rotation(&deep, 1, false, true).is_err());
         assert_eq!(std::fs::read(&deep).unwrap(), before, "the 16 bit picture stays as it was");
         let flat = write("flach.png", GUID_WICPixelFormat8bppGray, 8);
-        assert_eq!(super::save_rotation(&flat, 1, false), Ok(false));
+        assert_eq!(super::save_rotation(&flat, 1, false, true), Ok(false));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -137,7 +137,7 @@ mod tests {
         std::fs::write(&f, &b).unwrap();
         // the same as a JPEG lying on its side by EXIF
         let j = d.join("sechs.jpg");
-        crate::edit::save_as(&f, &j, None, 0, false).unwrap();
+        crate::edit::save_as(&f, &j, None, 0, false, true).unwrap();
         let side = crate::jpeg::with_orientation(&std::fs::read(&j).unwrap(), 6).unwrap();
         std::fs::write(&j, side).unwrap();
         for (f, rot, flip) in [&f, &j].into_iter().flat_map(|f| (0..4u8).flat_map(move |r| [(f, r, false), (f, r, true)])) {

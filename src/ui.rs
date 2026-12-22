@@ -3921,8 +3921,22 @@ impl App {
         self.go(if back { -1 } else { 1 });
     }
 
+    /// Whole notches for actions that go one step at a time (next file, tile or text size):
+    /// a touchpad sends many small turns, each would otherwise be a whole step.
+    fn wheel_steps(&mut self, delta: f32) -> i32 {
+        if self.ui.wheel_acc * delta < 0.0 {
+            self.ui.wheel_acc = 0.0;
+        }
+        self.ui.wheel_acc += delta;
+        let n = (self.ui.wheel_acc / 120.0).trunc();
+        self.ui.wheel_acc -= n * 120.0;
+        n as i32
+    }
+
     pub fn on_wheel(&mut self, delta: f32, x: f32, y: f32, ctrl: bool) {
         let notches = delta / 120.0;
+        // one step back (turned up) or on per whole notch, none for a part of one
+        let step = |a: &mut Self| -> i32 { -a.wheel_steps(delta).signum() };
         if self.ui.settings {
             self.ui.settings_scroll = (self.ui.settings_scroll - notches * 72.0).clamp(0.0, self.ui.settings_max_scroll);
             self.redraw();
@@ -3942,7 +3956,10 @@ impl App {
         }
         if self.grid.is_some() {
             if ctrl {
-                self.grid_size(if notches > 0.0 { 1 } else { -1 });
+                let s = step(self);
+                if s != 0 {
+                    self.grid_size(-s);
+                }
             } else if let Some(gr) = &mut self.grid {
                 gr.scroll = (gr.scroll - notches * 140.0).clamp(0.0, gr.max);
                 self.redraw();
@@ -3957,28 +3974,40 @@ impl App {
         }
         let h = self.hit_at(x, y);
         if matches!(h, Hit::Strip(_)) {
-            self.go(if notches > 0.0 { -1 } else { 1 });
+            let s = step(self);
+            if s != 0 {
+                self.go(s as i64);
+            }
             return;
         }
         match self.mode {
             Mode::Picture | Mode::Svg => {
                 if self.s.wheel_navigates != ctrl {
-                    self.go(if notches > 0.0 { -1 } else { 1 });
+                    let s = step(self);
+                    if s != 0 {
+                        self.go(s as i64);
+                    }
                 } else {
                     self.zoom_at(1.2f32.powf(notches), x, y);
                 }
             }
             Mode::Player if !self.play.still && (self.s.wheel_video == 1) != ctrl => self.seek_rel(notches as f64 * 5.0),
             Mode::Player if !self.play.still => self.change_volume(notches as f64 * 5.0),
-            Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) && ctrl => self.change_text_size(if notches > 0.0 { 1 } else { -1 }),
+            Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) && ctrl => {
+                let s = step(self);
+                if s != 0 {
+                    self.change_text_size(-s);
+                }
+            }
             Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) => self.doc_scroll_by(-notches * 3.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Font(_))) => self.doc_scroll_by(-notches * 90.0),
-            Mode::Doc if matches!(self.doc, Some(Doc::Model(_))) => self.model_zoom(if notches > 0.0 { 1.12 } else { 1.0 / 1.12 }),
-            Mode::Doc if matches!(self.doc, Some(Doc::Pdf(_))) && ctrl => self.pdf_zoom(if notches > 0.0 { 1.1 } else { 1.0 / 1.1 }),
+            Mode::Doc if matches!(self.doc, Some(Doc::Model(_))) => self.model_zoom(1.12f32.powf(notches)),
+            Mode::Doc if matches!(self.doc, Some(Doc::Pdf(_))) && ctrl => self.pdf_zoom(1.1f32.powf(notches)),
             Mode::Doc if matches!(self.doc, Some(Doc::Pdf(_))) => self.doc_scroll_by(-notches * 120.0),
             _ => {
-                if notches.abs() > 0.0 {
-                    self.go(if notches > 0.0 { -1 } else { 1 })
+                let s = step(self);
+                if s != 0 {
+                    self.go(s as i64);
                 }
             }
         }

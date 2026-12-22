@@ -546,6 +546,8 @@ pub struct Ui {
     pub tfmt: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
     /// when the last double click came (a third click marks the line)
     pub last_dbl: f64,
+    /// wheel turned but not yet a whole notch (touchpads and fine wheels send small steps)
+    pub wheel_acc: f32,
     /// when a click opened a file or closed a layer: the second half of a double click there
     /// must not act on the view that came
     pub view_click: f64,
@@ -876,6 +878,7 @@ impl App {
                 tlay: (0.0, 1.0, false),
                 tfmt: None,
                 last_dbl: 0.0,
+                wheel_acc: 0.0,
                 view_click: 0.0,
                 pdf_rects: Vec::new(),
                 sb: [(0.0, 0.0); 4],

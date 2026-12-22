@@ -67,7 +67,10 @@ fn read(path: &Path, still: &dyn Fn() -> bool) -> Option<Result<Mesh, String>> {
     if !still() {
         return None;
     }
-    Some(parts.and_then(|(format, pos, idx, z_up)| build(format, pos, idx, z_up)))
+    match parts {
+        Ok((format, pos, idx, z_up)) => build(format, pos, idx, z_up, still),
+        Err(e) => Some(Err(e)),
+    }
 }
 
 /// A file read in pieces of 4 MB, asked between them whether it is still wanted.
@@ -120,16 +123,17 @@ fn parse(bytes: &[u8], path: &Path) -> Result<Parts, String> {
     })
 }
 
-fn build(format: &'static str, mut pos: Vec<[f32; 3]>, mut idx: Vec<u32>, z_up: bool) -> Result<Mesh, String> {
+/// None once nobody waits for it any more.
+fn build(format: &'static str, mut pos: Vec<[f32; 3]>, mut idx: Vec<u32>, z_up: bool, still: &dyn Fn() -> bool) -> Option<Result<Mesh, String>> {
     idx.truncate(idx.len() / 3 * 3);
     if idx.len() < 3 || pos.is_empty() {
-        return Err(util::tx("Das Modell enthält keine Flächen", "The model has no faces").into());
+        return Some(Err(util::tx("Das Modell enthält keine Flächen", "The model has no faces").into()));
     }
     if idx.len() / 3 > MAX_TRIS {
-        return Err(too_big());
+        return Some(Err(too_big()));
     }
     if idx.iter().any(|&i| i as usize >= pos.len()) {
-        return Err(bad());
+        return Some(Err(bad()));
     }
     // STL repeats each point for every face: shared points first, so faces can be smoothed
     if format == "STL" {
@@ -163,18 +167,21 @@ fn build(format: &'static str, mut pos: Vec<[f32; 3]>, mut idx: Vec<u32>, z_up: 
     // models are smoothed only (splitting costs time and memory there)
     let points = pos.len();
     let (pos, nrm, idx) = if idx.len() / 3 <= 3_000_000 {
-        creased(&pos, &idx)
+        creased(&pos, &idx, still)?
     } else {
         let n = normals(&pos, &idx);
         (pos, n, idx)
     };
-    Ok(Mesh { pos, nrm, idx, points, dims, format })
+    Some(Ok(Mesh { pos, nrm, idx, points, dims, format }))
 }
 
 /// Normals per corner: only faces that meet at less than 45° share them; points on a
-/// hard edge are doubled.
-fn creased(pos: &[[f32; 3]], idx: &[u32]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>) {
+/// hard edge are doubled. None once nobody waits for it any more.
+fn creased(pos: &[[f32; 3]], idx: &[u32], still: &dyn Fn() -> bool) -> Option<(Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>)> {
     const COS: f32 = 0.707;
+    // more faces than this around one point are no surface to smooth (the zeros of a download
+    // broken off, a fan of thousands): each corner asks all of them, that would take hours
+    const MOST: usize = 1024;
     let nf = idx.len() / 3;
     let mut fw = Vec::with_capacity(nf);
     let mut fu = Vec::with_capacity(nf);
@@ -206,10 +213,14 @@ fn creased(pos: &[[f32; 3]], idx: &[u32]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<
     let mut out_i = Vec::with_capacity(idx.len());
     let mut seen: std::collections::HashMap<(u32, [i16; 3]), u32> = std::collections::HashMap::with_capacity(pos.len());
     for (k, &v) in idx.iter().enumerate() {
+        if k % 65_536 == 0 && !still() {
+            return None;
+        }
         let f = k / 3;
         let me = fu[f];
         let mut s = [0f32; 3];
-        for &g in &around[start[v as usize] as usize..start[v as usize + 1] as usize] {
+        let faces = &around[start[v as usize] as usize..start[v as usize + 1] as usize];
+        for &g in if faces.len() > MOST { &[][..] } else { faces } {
             let o = fu[g as usize];
             // faces turned the other way round (bad winding) still count as neighbours
             let d = me[0] * o[0] + me[1] * o[1] + me[2] * o[2];
@@ -229,7 +240,7 @@ fn creased(pos: &[[f32; 3]], idx: &[u32]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<
         });
         out_i.push(id);
     }
-    (out_p, out_n, out_i)
+    Some((out_p, out_n, out_i))
 }
 
 fn weld(pos: &[[f32; 3]]) -> (Vec<[f32; 3]>, Vec<u32>) {
@@ -1164,7 +1175,21 @@ mod tests {
         assert_eq!(pts.len(), 6);
         assert_eq!(idx, vec![0, 1, 2, 3, 4, 5]);
         // and the normals of a cut list never reach past the faces
-        let _ = creased(&pts, &[0, 1, 2]);
+        let _ = creased(&pts, &[0, 1, 2], &|| true);
+    }
+
+    #[test]
+    fn many_faces_around_one_point_end_in_time() {
+        // 300 000 faces around point 0: each corner asking all of them would take hours
+        let n = 300_000u32;
+        let pos: Vec<[f32; 3]> = (0..n + 2).map(|i| if i == 0 { [0.0; 3] } else { [(i as f32 * 0.01).cos(), (i as f32 * 0.01).sin(), 0.0] }).collect();
+        let idx: Vec<u32> = (1..=n).flat_map(|i| [0, i, i + 1]).collect();
+        let t = std::time::Instant::now();
+        let (_, nrm, out) = creased(&pos, &idx, &|| true).unwrap();
+        assert_eq!(out.len(), idx.len());
+        assert!(nrm.iter().all(|n| n.iter().all(|v| v.is_finite())));
+        assert!(t.elapsed().as_secs() < 20);
+        assert!(creased(&pos, &idx, &|| false).is_none());
     }
 
     #[test]

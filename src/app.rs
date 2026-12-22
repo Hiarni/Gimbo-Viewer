@@ -2166,6 +2166,23 @@ impl App {
                     gone = true;
                 }
             }
+            // changed outside (saved in another program, turned in another window): what was read
+            // of it is old; the shown picture is read again (not a playing video or a document)
+            let old: HashMap<&PathBuf, (u64, u64)> = self.list.iter().map(|o| (&o.path, (o.size, o.mtime))).collect();
+            let changed: Vec<PathBuf> = list.iter().filter(|e| old.get(&e.path).is_some_and(|&v| v != (e.size, e.mtime))).map(|e| e.path.clone()).collect();
+            drop(old);
+            for p in &changed {
+                let busy = self.turning.as_ref() == Some(p) || self.saving_as.as_ref() == Some(p);
+                if *p == cur_path && (busy || !matches!(self.mode, Mode::Picture | Mode::Svg)) {
+                    continue;
+                }
+                self.pics.retain(|x| x.path != *p);
+                self.thumb_cache.retain(|(x, _), _| x != p);
+                if *p == cur_path && !gone && found.is_some() {
+                    util::trace(&format!("außen geändert, neu gelesen: {}", p.display()));
+                    gone = true;
+                }
+            }
             if let Some(i) = found {
                 self.idx = i;
                 let chosen = self.grid_chosen();

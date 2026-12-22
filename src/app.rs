@@ -1098,14 +1098,12 @@ impl App {
 
     /// The mouse at the right edge shows the info panel, leaving it hides it again.
     pub fn edge_peek(&mut self, x: f32, y: f32) {
-        let able = self.s.info_edge
-            && !self.s.info_panel
-            && self.mode != Mode::Start
-            && !self.ui.settings
-            && self.ui.menu.is_none()
-            && self.ui.confirm.is_none()
-            && self.grid.is_none()
-            && !matches!(self.ui.drag, Drag::Seek | Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. } | Drag::Pan { .. } | Drag::Select | Drag::Scroll { .. });
+        // while something is dragged the panel stays as it is: it neither comes in (marking
+        // text up to the edge) nor goes away (dragging its own scroll bar)
+        if matches!(self.ui.drag, Drag::Seek | Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. } | Drag::Pan { .. } | Drag::Select | Drag::Scroll { .. }) {
+            return;
+        }
+        let able = self.s.info_edge && !self.s.info_panel && self.mode != Mode::Start && !self.ui.settings && self.ui.menu.is_none() && self.ui.confirm.is_none() && self.grid.is_none();
         let (w, _) = self.size();
         let pw = self.info_w().min(w * 0.5);
         let want = able && if self.ui.info_peek { x >= w - pw - 24.0 } else { x >= w - 18.0 && y > crate::ui::TOP_H };
@@ -1874,7 +1872,7 @@ impl App {
         let max = match &self.doc {
             // paged into the last line (taller than the window when wrapped): nearly through it
             // (and a step from there stays there instead of jumping back to the line's start)
-            Some(Doc::Text(_)) => ((self.doc_lines() - 1.0).max(0.0) + if self.s.text_wrap && d.fract() != 0.0 { 0.95 } else { 0.0 }).max(self.doc_scroll),
+            Some(Doc::Text(_)) => ((self.doc_lines() - 1.0).max(0.0) + self.last_line_overhang()).max(self.doc_scroll),
             _ => self.doc_max,
         };
         self.doc_scroll = (self.doc_scroll + d).clamp(0.0, max);
@@ -1882,6 +1880,24 @@ impl App {
     }
 
     /// How far Page Down (or, `up`, Page Up) moves: a window's height.
+    /// How far into the last line the text may scroll: a wrapped line taller than the window up
+    /// to its end, a short one not at all (else the window would end up empty).
+    fn last_line_overhang(&self) -> f32 {
+        let Some(Doc::Text(t)) = &self.doc else { return 0.0 };
+        let (Some(g), Some(fmt), Some(l)) = (self.gfx.as_ref(), self.ui.tfmt.as_ref(), t.lines.last()) else { return 0.0 };
+        if !self.s.text_wrap || l.is_empty() {
+            return 0.0;
+        }
+        let (vt, vb) = self.ui.tview;
+        let view = vb - vt - 8.0;
+        // (not drawn yet: nothing known about the window)
+        if view <= 0.0 {
+            return 0.0;
+        }
+        let full = g.text_height(l, fmt, self.ui.tlay.1, true).max(1.0);
+        ((full - view) / full).clamp(0.0, 0.95)
+    }
+
     fn doc_page(&self, up: bool) -> f32 {
         let h = self.size().1 - crate::ui::TOP_H - 40.0;
         match &self.doc {
@@ -2510,7 +2526,8 @@ impl App {
     /// Stores where a video was left and stops what plays.
     fn leave_current(&mut self) {
         if let Some(cur) = &self.cur {
-            if self.mode == Mode::Player && !self.play.still && self.play.loaded {
+            // (not one from an archive: its unpacked copy goes away with the cache)
+            if self.mode == Mode::Player && !self.play.still && self.play.loaded && !self.in_archive(&cur.path) {
                 let key = cur.url.clone().unwrap_or_else(|| cur.path.to_string_lossy().into_owned());
                 let list = self.play.entries > 1;
                 let pos = if self.play.eof || list { 0.0 } else { self.play.time };
@@ -3956,7 +3973,8 @@ impl App {
         }
         let audio = !self.play.has_video;
         let next = if audio { self.s.next_audio } else { self.s.next_video };
-        if let Some(c) = self.cur.as_ref().filter(|_| self.s.history) {
+        // (not one from an archive: its unpacked copy goes away with the cache)
+        if let Some(c) = self.cur.as_ref().filter(|c| self.s.history && !self.in_archive(&c.path)) {
             let key = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
             settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
         }

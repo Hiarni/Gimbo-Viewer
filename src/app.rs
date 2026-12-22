@@ -217,6 +217,8 @@ pub struct Grid {
     pub scanning: bool,
     /// the order and columns of the last frame (for the arrow keys)
     pub order: Vec<usize>,
+    /// column and row of each place in `order` (groups start new rows)
+    pub cells: Vec<(usize, usize)>,
     pub cols: usize,
     pub rows_visible: usize,
     /// the month groups of the last frame, with the list's fingerprint they were made from
@@ -1395,7 +1397,7 @@ impl App {
         if self.mode == Mode::Player && !self.play.paused && !self.play.still {
             self.toggle_pause();
         }
-        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, scanning: false, order: Vec::new(), cols: 1, rows_visible: 1, months: None });
+        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, scanning: false, order: Vec::new(), cells: Vec::new(), cols: 1, rows_visible: 1, months: None });
         self.redraw();
     }
 
@@ -1474,14 +1476,25 @@ impl App {
         let pos = gr.order.iter().position(|&i| i == gr.sel).unwrap_or(0) as i64;
         let n = gr.order.len() as i64;
         let cols = gr.cols.max(1) as i64;
-        let page = cols * gr.rows_visible.max(1) as i64;
+        // up and down go by the rows on screen: a month that ends mid-row would shift the column
+        let by_row = |rows: i64| -> i64 {
+            let Some(&(c, r)) = gr.cells.get(pos as usize) else { return pos + rows * cols };
+            let last = gr.cells.last().map(|x| x.1).unwrap_or(0) as i64;
+            let want = (r as i64 + rows).clamp(0, last) as usize;
+            if want == r {
+                return if rows < 0 { 0 } else { n - 1 };
+            }
+            // the tile of that row nearest the column (a short row: its last one)
+            gr.cells.iter().enumerate().filter(|(_, x)| x.1 == want).min_by_key(|(_, x)| x.0.abs_diff(c)).map(|(i, _)| i as i64).unwrap_or(pos)
+        };
+        let rows_page = gr.rows_visible.max(1) as i64;
         let to = match k {
             VK_LEFT => pos - 1,
             VK_RIGHT => pos + 1,
-            VK_UP => pos - cols,
-            VK_DOWN => pos + cols,
-            VK_PRIOR => pos - page,
-            VK_NEXT => pos + page,
+            VK_UP => by_row(-1),
+            VK_DOWN => by_row(1),
+            VK_PRIOR => by_row(-rows_page),
+            VK_NEXT => by_row(rows_page),
             VK_HOME => 0,
             VK_END => n - 1,
             VK_RETURN | VK_SPACE => {
@@ -3329,11 +3342,20 @@ impl App {
         }
         if !self.keys.is_empty() && self.shown && now - self.shown_at > 0.4 {
             // letters and digits are their keys; < > left/right, ! settings, _ space, ~ info hover
-            for c in std::mem::take(&mut self.keys) {
+            let mut keys = std::mem::take(&mut self.keys).into_iter();
+            while let Some(c) = keys.next() {
                 match c {
+                    // a pause: the rest after the next frames (a view opened needs its layout)
+                    ',' => {
+                        self.keys = keys.collect();
+                        self.shown_at = now;
+                        break;
+                    }
                     '!' => self.do_action(Action::Settings),
                     '<' => _ = self.on_key(VK_LEFT.0, false, false),
                     '>' => _ = self.on_key(VK_RIGHT.0, false, false),
+                    '[' => _ = self.on_key(VK_DOWN.0, false, false),
+                    '`' => _ = self.on_key(VK_UP.0, false, false),
                     '_' => _ = self.on_key(VK_SPACE.0, false, false),
                     '+' => _ = self.on_key(VK_ADD.0, false, false),
                     '-' => _ = self.on_key(VK_SUBTRACT.0, false, false),

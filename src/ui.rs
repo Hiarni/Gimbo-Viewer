@@ -1255,6 +1255,9 @@ impl App {
         let mut y = 8.0;
         let mut heads: Vec<(f32, usize)> = Vec::new();
         let mut tiles: Vec<(usize, f32, f32)> = Vec::new();
+        // column and row of each tile, rows counted over all groups (a group starts a new row)
+        let mut cells: Vec<(usize, usize)> = Vec::new();
+        let mut row0 = 0usize;
         for (gi, (title, _, idx)) in groups.iter().enumerate() {
             if !title.is_empty() {
                 heads.push((y, gi));
@@ -1263,8 +1266,10 @@ impl App {
             for (k, &i) in idx.iter().enumerate() {
                 let (c, r) = (k % cols, k / cols);
                 tiles.push((i, left + c as f32 * (tile + gap), y + r as f32 * (tile + gap)));
+                cells.push((c, row0 + r));
             }
             let rows = idx.len().div_ceil(cols);
+            row0 += rows;
             y += rows as f32 * (tile + gap) + 10.0;
         }
         let total = y + 70.0;
@@ -1286,6 +1291,7 @@ impl App {
         }
         gr.scroll = gr.scroll.clamp(0.0, gr.max);
         gr.order = order;
+        gr.cells = cells;
         let (scroll, sel) = (gr.scroll, gr.sel);
         let oy = top - scroll;
         g.push_clip(rect(0.0, top, right, bottom - top));

@@ -174,9 +174,15 @@ pub fn pretty_json(s: &str) -> Option<String> {
             out.push_str("  ");
         }
     };
+    // every bracket or comma brings a line with its indent: crafted JSON of brackets only grows
+    // about 66 times (16 MB to a gigabyte); past this it is shown as it is
+    let most = t.len() * 8 + (8 << 20);
     let chars: Vec<char> = t.chars().collect();
     let mut i = 0;
     while i < chars.len() {
+        if out.len() > most {
+            return None;
+        }
         let c = chars[i];
         if in_str {
             out.push(c);
@@ -485,6 +491,10 @@ mod tests {
         let deep = "[".repeat(100_000);
         let out = pretty_json(&deep).unwrap();
         assert!(out.len() < deep.len() * 70, "{} bytes", out.len());
+        // 2 MB of brackets would become 130 MB: left as it is
+        assert!(pretty_json(&"[".repeat(2 << 20)).is_none());
+        let commas = format!("[{}1]", "1,".repeat(1 << 20));
+        assert!(pretty_json(&commas).is_some());
     }
     #[test]
     fn encodings() {

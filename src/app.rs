@@ -1749,9 +1749,18 @@ impl App {
         let (all, msg) = match &self.doc {
             Some(Doc::Text(t)) => {
                 let end = crate::textsel::TPos { line: t.lines.len().saturating_sub(1), ch: usize::MAX };
-                (crate::textsel::cut_lines(&t.lines, crate::textsel::TPos { line: 0, ch: 0 }, end, |l| t.num.get(l) == Some(&0)), tx("Ganzer Text kopiert", "Whole text copied"))
+                (crate::textsel::cut_lines(&t.lines, crate::textsel::TPos { line: 0, ch: 0 }, end, |l| t.num.get(l) == Some(&0)), tx("Ganzer Text kopiert", "Whole text copied").to_string())
             }
-            Some(Doc::Pdf(v)) => (v.ocr_lines().into_iter().map(|l| l.1).collect::<Vec<_>>().join("\r\n"), tx("Erkannter Text kopiert", "Recognised text copied")),
+            // text is only recognised on pages that were on screen: how many that are is said
+            Some(Doc::Pdf(v)) => {
+                let (done, all) = (v.ocr.len() as u32, v.pdf.pages);
+                let msg = if done < all {
+                    format!("{} ({} {done} {} {all})", tx("Erkannter Text kopiert", "Recognised text copied"), tx("Seiten:", "pages:"), tx("von", "of"))
+                } else {
+                    tx("Erkannter Text kopiert", "Recognised text copied").to_string()
+                };
+                (v.ocr_lines().into_iter().map(|l| l.1).collect::<Vec<_>>().join("\r\n"), msg)
+            }
             _ => return,
         };
         if all.is_empty() {
@@ -1759,7 +1768,7 @@ impl App {
             return;
         }
         if self.clip_text(&all) {
-            self.osd(msg, '\u{E8C8}');
+            self.osd_text(msg, '\u{E8C8}');
         }
     }
 
@@ -4746,6 +4755,13 @@ impl App {
                 if shown {
                     self.crop_mode = false;
                     self.crop = None;
+                }
+                // written over a file of the folder: what is held of it is old now; the one on
+                // screen is read again (without folder watching nobody else would)
+                self.pics.retain(|p| p.path != dest);
+                self.thumb_cache.retain(|(p, _), _| *p != dest);
+                if self.cur.as_ref().is_some_and(|c| c.url.is_none() && c.path.to_string_lossy().eq_ignore_ascii_case(&dest.to_string_lossy())) {
+                    self.reload_current();
                 }
                 self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), util::file_name(&dest)), '\u{E74E}');
                 self.redraw();

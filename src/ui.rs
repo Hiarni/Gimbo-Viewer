@@ -1784,63 +1784,84 @@ impl App {
         bx += 40.0;
         let now_s = if live { tx("LIVE", "LIVE").to_string() } else { util::fmt_time(p.time) };
         let tw = g.measure(&now_s, Font::UiSemi);
-        g.text(&now_s, Font::UiSemi, rect(bx, by, tw + 2.0, 38.0), T1, Align::Left);
-        if !live {
-            g.text(&format!(" / {}", util::fmt_time(p.duration)), Font::Ui, rect(bx + tw, by, 120.0, 38.0), T2, Align::Left);
-        }
+        let total = format!(" / {}", util::fmt_time(p.duration));
+        let total_w = if live { 0.0 } else { g.measure(&total, Font::Ui) };
 
-        // right side, from the right edge
+        // right side, from the right edge; in a narrow island what does not fit beside the time
+        // is left out (speed, loop, tracks, then the volume bar: they are in the menu and on keys)
+        // (room taken as for the longest time this file shows: the buttons do not come and go
+        // while it plays)
+        let tw_room = if live { tw } else { tw.max(g.measure(&util::fmt_time(p.duration), Font::UiSemi)) + 4.0 };
+        let left_end = bx + tw_room + total_w + 8.0;
+        let fits = |rx: f32, w: f32| rx - w >= left_end;
         let mut rx = x + iw - 10.0;
         rx -= 32.0;
         icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), if self.fullscreen { '\u{E73F}' } else { '\u{E740}' }, Hit::Fullscreen, hv, false, true);
+        // the time, with its length when there is room for it
+        let show_total = !live && left_end <= rx - 32.0;
+        let left_end = if show_total { left_end } else { bx + tw_room + 8.0 };
+        let fits = |rx: f32, w: f32| if show_total { fits(rx, w) } else { rx - w >= left_end };
+        g.text(&now_s, Font::UiSemi, rect(bx, by, tw + 2.0, 38.0), T1, Align::Left);
+        if show_total {
+            g.text(&total, Font::Ui, rect(bx + tw, by, total_w + 4.0, 38.0), T2, Align::Left);
+        }
         // volume
-        rx -= 96.0;
-        let vr = rect(rx + 6.0, by + 12.0, 84.0, 14.0);
-        self.ui.vol_rect = vr;
-        let vcy = (vr.top + vr.bottom) / 2.0;
-        // the bar goes to the highest volume; past 100 % it turns amber (amplified, like VLC)
-        let vmax = self.s.vol_max.max(100) as f32;
-        let at100 = 84.0 * 100.0 / vmax;
-        g.fill_round(rect(vr.left, vcy - 2.0, 84.0, 4.0), 2.0, hexa(0xFFFFFF, 0.18));
-        let vf = ((if p.muted { 0.0 } else { p.volume }) as f32 / vmax).clamp(0.0, 1.0);
-        let vfw = (84.0 * vf).max(0.0);
-        g.fill_round(rect(vr.left, vcy - 2.0, vfw.min(at100).max(4.0), 4.0), 2.0, T1);
-        if vfw > at100 {
-            g.fill_round(rect(vr.left + at100 - 2.0, vcy - 2.0, vfw - at100 + 2.0, 4.0), 2.0, AMP);
+        let bar = fits(rx, 96.0 + 32.0);
+        if bar {
+            rx -= 96.0;
         }
-        if vmax > 100.0 {
-            g.fill(rect(vr.left + at100 - 0.5, vcy - 5.0, 1.0, 10.0), hexa(0xFFFFFF, 0.45));
+        if bar {
+            let vr = rect(rx + 6.0, by + 12.0, 84.0, 14.0);
+            self.ui.vol_rect = vr;
+            let vcy = (vr.top + vr.bottom) / 2.0;
+            // the bar goes to the highest volume; past 100 % it turns amber (amplified, like VLC)
+            let vmax = self.s.vol_max.max(100) as f32;
+            let at100 = 84.0 * 100.0 / vmax;
+            g.fill_round(rect(vr.left, vcy - 2.0, 84.0, 4.0), 2.0, hexa(0xFFFFFF, 0.18));
+            let vf = ((if p.muted { 0.0 } else { p.volume }) as f32 / vmax).clamp(0.0, 1.0);
+            let vfw = (84.0 * vf).max(0.0);
+            g.fill_round(rect(vr.left, vcy - 2.0, vfw.min(at100).max(4.0), 4.0), 2.0, T1);
+            if vfw > at100 {
+                g.fill_round(rect(vr.left + at100 - 2.0, vcy - 2.0, vfw - at100 + 2.0, 4.0), 2.0, AMP);
+            }
+            if vmax > 100.0 {
+                g.fill(rect(vr.left + at100 - 0.5, vcy - 5.0, 1.0, 10.0), hexa(0xFFFFFF, 0.45));
+            }
+            if hv == Hit::Volume || self.ui.drag == Drag::Volume {
+                g.circle(vr.left + vfw, vcy, 5.5, hex(0xFFFFFF));
+            }
+            reg.push((rect(vr.left - 4.0, by + 4.0, 92.0, 30.0), Hit::Volume));
+        } else {
+            self.ui.vol_rect = rect(0.0, 0.0, 0.0, 0.0);
         }
-        if hv == Hit::Volume || self.ui.drag == Drag::Volume {
-            g.circle(vr.left + vfw, vcy, 5.5, hex(0xFFFFFF));
-        }
-        reg.push((rect(vr.left - 4.0, by + 4.0, 92.0, 30.0), Hit::Volume));
         rx -= 32.0;
         icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), vol_icon(p.volume, p.muted), Hit::Mute, hv, false, true);
         let audio_tracks = p.tracks.iter().filter(|t| t.kind == "audio").count();
         let subs = p.tracks.iter().filter(|t| t.kind == "sub").count();
-        if audio_tracks > 1 {
+        if audio_tracks > 1 && fits(rx, 36.0) {
             rx -= 36.0;
             icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), '\u{E8D6}', Hit::AudioTrack, hv, false, true);
         }
-        if subs > 0 {
+        if subs > 0 && fits(rx, 36.0) {
             rx -= 36.0;
             let on = p.tracks.iter().any(|t| t.kind == "sub" && t.selected);
             icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), '\u{E7F0}', Hit::Subs, hv, on, true);
         }
-        if p.loop_file {
+        if p.loop_file && fits(rx, 36.0) {
             rx -= 36.0;
             icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), '\u{E8ED}', Hit::Loop, hv, true, true);
         }
         // speed pill: always there, shows the value when it is not 1×
         let sp = if (p.speed - 1.0).abs() < 1e-3 { "1×".to_string() } else { format!("{}×", trim_num(p.speed)) };
         let sw = g.measure(&sp, Font::SmallSemi) + 14.0;
-        rx -= sw + 6.0;
-        let sr = rect(rx, by + 8.0, sw, 22.0);
-        let changed = (p.speed - 1.0).abs() > 1e-3;
-        g.fill_round(sr, 6.0, if hv == Hit::Speed { hexa(0xFFFFFF, 0.16) } else { hexa(0xFFFFFF, if changed { 0.12 } else { 0.06 }) });
-        g.text(&sp, Font::SmallSemi, sr, if changed { T1 } else { T2 }, Align::Center);
-        reg.push((sr, Hit::Speed));
+        if fits(rx, sw + 6.0) {
+            rx -= sw + 6.0;
+            let sr = rect(rx, by + 8.0, sw, 22.0);
+            let changed = (p.speed - 1.0).abs() > 1e-3;
+            g.fill_round(sr, 6.0, if hv == Hit::Speed { hexa(0xFFFFFF, 0.16) } else { hexa(0xFFFFFF, if changed { 0.12 } else { 0.06 }) });
+            g.text(&sp, Font::SmallSemi, sr, if changed { T1 } else { T2 }, Align::Center);
+            reg.push((sr, Hit::Speed));
+        }
 
         // hover bubble over the seek bar: picture, time and chapter
         if !live && (hv == Hit::Seek || self.ui.drag == Drag::Seek) {
@@ -1907,16 +1928,39 @@ impl App {
             items.insert(0, (Some('|'), Hit::None, false));
             items.insert(0, (Some('\u{E768}'), Hit::Live, self.live_playing()));
         }
-        let width: f32 = items
-            .iter()
-            .map(|(g, h, _)| match (g, h) {
-                (Some('|'), _) => 9.0,
-                (None, _) => 58.0,
-                _ => 32.0,
-            })
-            .sum::<f32>()
-            + 12.0;
-        let x0 = area.left + (gfx::rw(&area) - width) / 2.0;
+        let width_of = |items: &[(Option<char>, Hit, bool)]| {
+            items
+                .iter()
+                .map(|(g, h, _)| match (g, h) {
+                    (Some('|'), _) => 9.0,
+                    (None, _) => 58.0,
+                    _ => 32.0,
+                })
+                .sum::<f32>()
+                + 12.0
+        };
+        // narrow (a small window, comparing beside the info panel): the less used buttons go
+        // first, so the bar stays inside its half (they are in the menu and on their keys)
+        for drop in [Hit::Flip, Hit::Actual, Hit::StripToggle, Hit::Delete, Hit::Rotate] {
+            if width_of(&items) <= gfx::rw(&area) - 8.0 {
+                break;
+            }
+            items.retain(|(_, h, _)| *h != drop);
+            // no dividers left next to each other or at an end
+            let mut kept: Vec<(Option<char>, Hit, bool)> = Vec::new();
+            for it in items.drain(..) {
+                if it.0 == Some('|') && kept.last().is_none_or(|l| l.0 == Some('|')) {
+                    continue;
+                }
+                kept.push(it);
+            }
+            while kept.last().is_some_and(|l| l.0 == Some('|')) {
+                kept.pop();
+            }
+            items = kept;
+        }
+        let width = width_of(&items);
+        let x0 = (area.left + (gfx::rw(&area) - width) / 2.0).max(area.left + 4.0);
         let y0 = bottom - 16.0 - 42.0;
         let r = rect(x0, y0, width, 42.0);
         g.shadow(r, 12.0, 0.8);
@@ -3982,6 +4026,10 @@ impl App {
     /// The volume at a point of the bar; it sticks to 100 % on the way past.
     fn volume_at(&mut self, x: f32) {
         let r = self.ui.vol_rect;
+        // (no bar in a narrow island)
+        if gfx::rw(&r) <= 0.0 {
+            return;
+        }
         let max = self.s.vol_max.max(100) as f64;
         let mut v = ((x - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64 * max;
         if max > 100.0 && (v - 100.0).abs() < max * 0.04 {

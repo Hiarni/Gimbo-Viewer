@@ -373,12 +373,11 @@ pub fn ext_lower(p: &Path) -> String {
 
 /// Natural order as in Explorer (2 before 10, case ignored). Not StrCmpLogicalW: with ½, ² or
 /// ³ in names it is no order (a < b < c < a), and sorting by it ends the program. Here a run of
-/// digits is one number, every other character counts lower-cased, and what is still equal
-/// (01 and 1, a and A) goes by the characters themselves: always an order.
+/// digits is one number, every other character counts by `sort_key`, and what is still equal
+/// (01 and 1, a and A, a and ä) goes by the characters themselves: always an order.
 pub fn cmp_logical(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
     use std::cmp::Ordering::Equal;
     let digit = |c: u16| (0x30..=0x39).contains(&c);
-    let low = |c: u16| char::from_u32(c as u32).map(|ch| ch.to_lowercase().next().unwrap_or(ch) as u32).unwrap_or(c as u32);
     fn number(s: &[u16], mut i: usize) -> (&[u16], usize) {
         let start = i;
         while i < s.len() && (0x30..=0x39).contains(&s[i]) {
@@ -400,9 +399,7 @@ pub fn cmp_logical(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
             (i, j) = (ni, nj);
             continue;
         }
-        // a number stands where a '0' would
-        let kx = if digit(x) { 0x30 } else { low(x) };
-        let ky = if digit(y) { 0x30 } else { low(y) };
+        let (kx, ky) = (sort_key(x), sort_key(y));
         if kx != ky {
             return kx.cmp(&ky);
         }
@@ -410,6 +407,25 @@ pub fn cmp_logical(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
         j += 1;
     }
     (a.len() - i).cmp(&(b.len() - j)).then_with(|| a.cmp(b))
+}
+
+/// Where a character sorts, like Explorer: signs first, then numbers, then letters, an
+/// umlaut or accent with its letter (ä with a, é with e, ß with s).
+fn sort_key(c: u16) -> (u8, u32) {
+    // U+00C0..U+017F: the letter without its marks, '0' for × and ÷
+    const BASE: &[u8; 0xC0] = b"aaaaaaaceeeeiiiidnooooo0ouuuuytsaaaaaaaceeeeiiiidnooooo0ouuuuytyaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
+    if (0x30..=0x39).contains(&c) {
+        return (1, 0);
+    }
+    if (0xC0..0x180).contains(&c) && BASE[(c - 0xC0) as usize] != b'0' {
+        return (2, BASE[(c - 0xC0) as usize] as u32);
+    }
+    match char::from_u32(c as u32) {
+        Some(ch) if ch.is_alphanumeric() => (2, ch.to_lowercase().next().unwrap_or(ch) as u32),
+        Some(_) => (0, c as u32),
+        // half of a pair (emoji, rare scripts): after the letters
+        None => (3, c as u32),
+    }
 }
 
 pub fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
@@ -460,6 +476,15 @@ mod tests {
         assert_eq!(c("01.jpg", "1.jpg"), Less);
         assert_eq!(c("a", "ab"), Less);
         assert_eq!(c("99999999999999999999999.jpg", "100000000000000000000000.jpg"), Less);
+        // umlauts and accents with their letter, signs before numbers before letters
+        assert_eq!(c("Übersee.jpg", "Zoo.jpg"), Less);
+        assert_eq!(c("Ausflug.jpg", "Übersee.jpg"), Less);
+        assert_eq!(c("Müller.jpg", "Mz.jpg"), Less);
+        assert_eq!(c("Straße", "Strasze"), Less);
+        assert_eq!(c("Café 2", "Cafe 10"), Less);
+        assert_eq!(c("_DSC0001.JPG", "1.jpg"), Less);
+        assert_eq!(c("[alt].jpg", "a.jpg"), Less);
+        assert_eq!(c("1.jpg", "a.jpg"), Less);
     }
 
     /// Names that made StrCmpLogicalW go round in a circle (2 < 090 < ½ < 2): sorting them

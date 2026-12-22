@@ -78,7 +78,7 @@ fn read(path: &Path) -> Result<Mesh, String> {
         return Err(util::tx("Das Modell enthält keine Flächen", "The model has no faces").into());
     }
     if idx.len() / 3 > MAX_TRIS {
-        return Err(util::tx("Das Modell ist zu groß (mehr als 12 Millionen Dreiecke)", "The model is too large (more than 12 million triangles)").into());
+        return Err(too_big());
     }
     if idx.iter().any(|&i| i as usize >= pos.len()) {
         return Err(bad());
@@ -224,6 +224,10 @@ fn normals(pos: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
     n
 }
 
+fn too_big() -> String {
+    util::tx("Das Modell ist zu groß (mehr als 12 Millionen Dreiecke)", "The model is too large (more than 12 million triangles)").into()
+}
+
 fn bad() -> String {
     util::tx("Das Modell lässt sich nicht lesen", "The model cannot be read").into()
 }
@@ -353,8 +357,8 @@ fn ply(b: &[u8]) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
     };
     // every item needs at least a byte per property: a count the file cannot hold is broken
     // (an element without properties would loop and fill memory for nothing)
-    for (name, count, props) in &elems {
-        if *count > 0 && (props.is_empty() || count.saturating_mul(props.len()) > b.len() - body.min(b.len()) || (name == "vertex" && *count > 3 * MAX_TRIS)) {
+    for (_, count, props) in &elems {
+        if *count > 0 && (props.is_empty() || count.saturating_mul(props.len()) > b.len() - body.min(b.len())) {
             return None;
         }
     }
@@ -499,8 +503,9 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
     let nodes = doc.get("nodes").arr();
     let mut pos: Vec<[f32; 3]> = Vec::new();
     let mut idx: Vec<u32> = Vec::new();
-    let mut add_mesh = |mi: usize, m: &[f64; 16]| -> Option<()> {
-        for prim in meshes.get(mi)?.get("primitives").arr() {
+    // Err(true): too large, Err(false): broken
+    let mut add_mesh = |mi: usize, m: &[f64; 16]| -> Result<(), bool> {
+        for prim in meshes.get(mi).ok_or(false)?.get("primitives").arr() {
             let mode = match prim.get("mode") {
                 Json::Null => 4,
                 x => x.num() as u32,
@@ -512,7 +517,7 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
             if *pa == Json::Null {
                 continue;
             }
-            let p = read_acc(pa.num() as usize, 3)?;
+            let p = read_acc(pa.num() as usize, 3).ok_or(false)?;
             let first = pos.len() as u32;
             for v in p.chunks_exact(3) {
                 let (x, y, z) = (v[0], v[1], v[2]);
@@ -526,23 +531,24 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
             match prim.get("indices") {
                 Json::Null => idx.extend((0..n / 3 * 3).map(|i| first + i)),
                 ia => {
-                    for i in read_acc(ia.num() as usize, 1)? {
+                    for i in read_acc(ia.num() as usize, 1).ok_or(false)? {
                         idx.push(first + i as u32);
                     }
                 }
             }
             // stop while collecting: a mesh used by many nodes could fill memory first
             if idx.len() / 3 > MAX_TRIS || pos.len() > 3 * MAX_TRIS {
-                return None;
+                return Err(true);
             }
         }
-        Some(())
+        Ok(())
     };
+    let why = |big: bool| if big { too_big() } else { bad() };
     let scene = &doc.get("scenes").arr().get(doc.get("scene").num() as usize).cloned().unwrap_or(Json::Null);
     let roots: Vec<usize> = scene.get("nodes").arr().iter().map(|n| n.num() as usize).collect();
     if roots.is_empty() || nodes.is_empty() {
         for mi in 0..meshes.len() {
-            add_mesh(mi, &IDENT).ok_or_else(bad)?;
+            add_mesh(mi, &IDENT).map_err(why)?;
         }
     } else {
         let mut stack: Vec<(usize, [f64; 16], u32)> = roots.into_iter().map(|n| (n, IDENT, 0)).collect();
@@ -555,7 +561,7 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
             }
             let m = mul(&local(n), &parent);
             if *n.get("mesh") != Json::Null {
-                add_mesh(n.get("mesh").num() as usize, &m).ok_or_else(bad)?;
+                add_mesh(n.get("mesh").num() as usize, &m).map_err(why)?;
             }
             for c in n.get("children").arr() {
                 stack.push((c.num() as usize, m, depth + 1));

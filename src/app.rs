@@ -4809,7 +4809,12 @@ impl App {
                 self.osd(tx("Es wird noch gespeichert, gleich noch einmal versuchen", "Still saving, try again in a moment"), '\u{E783}');
             }
             Status::Available(r) if r.signed => {
-                let reopen = self.cur.as_ref().map(|c| c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned()));
+                // a page of an archive is a copy in the cache: the archive itself opens again
+                let reopen = match (&self.cur, &self.archive) {
+                    (Some(c), Some((arc, _))) if self.in_archive(&c.path) => Some(arc.to_string_lossy().into_owned()),
+                    (Some(c), _) => Some(c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned())),
+                    _ => None,
+                };
                 self.save_all(false);
                 crate::update::install(&self.upd, r, self.hwnd, WM_UPDATE, reopen);
             }

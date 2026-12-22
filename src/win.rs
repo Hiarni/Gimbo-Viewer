@@ -832,6 +832,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return LRESULT(0);
             }
+            // a stick or an SD card with the folder watched is to be removed: let go of it
+            WM_DEVICECHANGE if wp.0 as u32 == DBT_DEVICEQUERYREMOVE || wp.0 as u32 == DBT_DEVICEQUERYREMOVEFAILED => {
+                let hdr = lp.0 as *const DEV_BROADCAST_HDR;
+                if !hdr.is_null() && (*hdr).dbch_devicetype == DBT_DEVTYP_HANDLE {
+                    if let Some(a) = app() {
+                        if wp.0 as u32 == DBT_DEVICEQUERYREMOVE {
+                            a.drive_leaving();
+                        } else {
+                            a.drive_stayed();
+                        }
+                    }
+                }
+                return LRESULT(1);
+            }
             // logging off or shutting down sends no WM_CLOSE: save here, the process ends after
             WM_ENDSESSION if wp.0 != 0 => {
                 if let Some(a) = app() {

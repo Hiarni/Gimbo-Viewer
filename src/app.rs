@@ -717,6 +717,11 @@ pub struct App {
     /// the generation whose folder went away (stick pulled): watched again when opened again
     watch_gone: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub watched: Option<PathBuf>,
+    /// tells the watching worker to let go at once (a stick about to be removed), and whether
+    /// it has
+    watch_stop: Option<(std::sync::Arc<util::Event>, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// the folder let go of for a drive about to be removed (watched again if it stays)
+    watch_paused: Option<PathBuf>,
     /// comparing: the pinned picture on the right (path, bitmap, full size)
     pub compare: Option<Compare>,
     /// "all details" of the info panel, read in the background
@@ -980,6 +985,8 @@ impl App {
             watch_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             watch_gone: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             watched: None,
+            watch_stop: None,
+            watch_paused: None,
             compare: None,
             details: Default::default(),
             details_asked: None,
@@ -4505,8 +4512,14 @@ impl App {
         if !self.s.watch_folder || self.shot.is_some() || (self.watched.as_deref() == Some(dir) && alive) {
             return;
         }
+        // the folder before lets go at once
+        self.release_watch();
         self.watched = Some(dir.to_path_buf());
         let generation = self.watch_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let Some(stop) = util::Event::new() else { return };
+        let stop = std::sync::Arc::new(stop);
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.watch_stop = Some((stop.clone(), done.clone()));
         let g = self.watch_gen.clone();
         let gone_at = self.watch_gone.clone();
         let tx_ = self.list_tx.clone();
@@ -4516,15 +4529,41 @@ impl App {
         std::thread::Builder::new()
             .name("folder-watch".into())
             .spawn(move || unsafe {
+                use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
                 use windows::Win32::Storage::FileSystem::*;
-                use windows::Win32::System::Threading::WaitForSingleObject;
+                use windows::Win32::System::Threading::WaitForMultipleObjects;
+                use windows::Win32::UI::WindowsAndMessaging::*;
                 let w = util::WStr::new(&dir);
                 let Ok(h) = FindFirstChangeNotificationW(w.p(), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE) else {
                     gone_at.store(generation, Ordering::Relaxed);
+                    done.store(true, Ordering::Release);
                     return;
                 };
+                // the window hears when this drive is to be removed (a stick, an SD card): then
+                // the folder is let go of at once, as Windows refuses to remove it while open
+                let note = if util::on_network(&dir.to_string_lossy()) {
+                    None
+                } else {
+                    CreateFileW(w.p(), FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None).ok().and_then(|d| {
+                        let f = DEV_BROADCAST_HANDLE { dbch_size: std::mem::size_of::<DEV_BROADCAST_HANDLE>() as u32, dbch_devicetype: DBT_DEVTYP_HANDLE.0, dbch_handle: d, ..Default::default() };
+                        match RegisterDeviceNotificationW(HANDLE(hwnd as *mut _), &f as *const _ as *const _, DEVICE_NOTIFY_WINDOW_HANDLE) {
+                            Ok(n) => Some((d, n)),
+                            Err(_) => {
+                                let _ = CloseHandle(d);
+                                None
+                            }
+                        }
+                    })
+                };
+                // a change, or (1) told to stop
+                let wait = |ms: u32| WaitForMultipleObjects(&[h, stop.0], false, ms);
+                let stopped = |r: windows::Win32::Foundation::WAIT_EVENT| r.0 == WAIT_OBJECT_0.0 + 1;
                 while g.load(Ordering::Relaxed) == generation {
-                    if WaitForSingleObject(h, 1000) != windows::Win32::Foundation::WAIT_OBJECT_0 {
+                    let r = wait(1000);
+                    if stopped(r) {
+                        break;
+                    }
+                    if r != WAIT_OBJECT_0 {
                         continue;
                     }
                     // a copy brings a change for every piece written: listed once it has been quiet
@@ -4537,14 +4576,19 @@ impl App {
                     }
                     let until = util::now() + 5.0;
                     let mut gone = false;
-                    while util::now() < until && g.load(Ordering::Relaxed) == generation && WaitForSingleObject(h, 500) == windows::Win32::Foundation::WAIT_OBJECT_0 {
+                    while util::now() < until && g.load(Ordering::Relaxed) == generation {
+                        let r = wait(500);
+                        if r != WAIT_OBJECT_0 {
+                            gone = stopped(r);
+                            break;
+                        }
                         if FindNextChangeNotification(h).is_err() {
                             gone = true;
+                            gone_at.store(generation, Ordering::Relaxed);
                             break;
                         }
                     }
                     if gone {
-                        gone_at.store(generation, Ordering::Relaxed);
                         break;
                     }
                     if g.load(Ordering::Relaxed) != generation {
@@ -4557,6 +4601,11 @@ impl App {
                     let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
                 }
                 let _ = FindCloseChangeNotification(h);
+                if let Some((d, n)) = note {
+                    let _ = UnregisterDeviceNotification(n);
+                    let _ = CloseHandle(d);
+                }
+                done.store(true, Ordering::Release);
             })
             .ok();
     }
@@ -4564,6 +4613,34 @@ impl App {
     pub fn stop_watching(&mut self) {
         self.watched = None;
         self.watch_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.release_watch();
+    }
+
+    /// The watching worker lets go of its folder now.
+    fn release_watch(&mut self) {
+        if let Some((stop, _)) = self.watch_stop.take() {
+            stop.set();
+        }
+    }
+
+    /// A drive is about to be removed ("safely remove" of a stick or an SD card): the folder
+    /// watched on it is let go of before Windows asks whether anything still uses it.
+    pub fn drive_leaving(&mut self) {
+        let Some((stop, done)) = self.watch_stop.take() else { return };
+        self.watch_paused = self.watched.take();
+        self.watch_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        stop.set();
+        let until = util::now() + 2.0;
+        while !done.load(std::sync::atomic::Ordering::Acquire) && util::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The drive stayed after all (removing it failed): watched again.
+    pub fn drive_stayed(&mut self) {
+        if let Some(d) = self.watch_paused.take() {
+            self.watch(&d);
+        }
     }
 
     /// Several files at once (dropped together): they are the list, in the order given.

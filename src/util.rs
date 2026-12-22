@@ -249,6 +249,29 @@ pub fn tar_list(archive: &Path) -> Option<(String, bool)> {
 }
 
 /// Free bytes on the drive of `dir` (for the user, quotas included).
+/// A Windows event (to wake a waiting worker), closed with its last owner.
+pub struct Event(pub windows::Win32::Foundation::HANDLE);
+// a kernel handle: usable from any thread
+unsafe impl Send for Event {}
+unsafe impl Sync for Event {}
+impl Event {
+    pub fn new() -> Option<Event> {
+        unsafe { windows::Win32::System::Threading::CreateEventW(None, true, false, PCWSTR::null()).ok().map(Event) }
+    }
+    pub fn set(&self) {
+        unsafe {
+            let _ = windows::Win32::System::Threading::SetEvent(self.0);
+        }
+    }
+}
+impl Drop for Event {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
 /// On another computer (a NAS, a share, a mapped network drive): reaching it may take seconds
 /// while it wakes up. Asks nothing of the network itself.
 pub fn on_network(p: &str) -> bool {

@@ -4350,7 +4350,9 @@ impl App {
                     if g.load(Ordering::Relaxed) != generation {
                         break;
                     }
-                    let list = media::list_folder(&dir, sort);
+                    // a list broken off mid-way would make the rest of the folder vanish: the
+                    // next change lists again
+                    let Ok(list) = media::list_folder_whole(&dir, sort) else { continue };
                     let _ = tx_.send((dir.clone(), list));
                     let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
                 }

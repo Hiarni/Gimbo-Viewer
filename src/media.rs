@@ -137,6 +137,13 @@ pub enum Sort {
 
 /// All media files of a folder, sorted. Hidden and system files stay out.
 pub fn list_folder(dir: &Path, sort: Sort) -> Vec<Entry> {
+    list_folder_whole(dir, sort).unwrap_or_else(|part| part)
+}
+
+/// The folder's list, or (as the error) what came before reading broke off: a network drive that
+/// hiccups mid-way, a folder that is gone. A part must not stand for the whole folder.
+pub fn list_folder_whole(dir: &Path, sort: Sort) -> Result<Vec<Entry>, Vec<Entry>> {
+    let whole;
     let mut out = Vec::new();
     let pattern = WStr::new(dir.join("*"));
     let mut data = WIN32_FIND_DATAW::default();
@@ -151,7 +158,7 @@ pub fn list_folder(dir: &Path, sort: Sort) -> Vec<Entry> {
         )
     } {
         Ok(h) => h,
-        Err(_) => return out,
+        Err(_) => return Err(out),
     };
     loop {
         let attr = data.dwFileAttributes;
@@ -165,8 +172,7 @@ pub fn list_folder(dir: &Path, sort: Sort) -> Vec<Entry> {
             }
         }
         if unsafe { FindNextFileW(h, &mut data) }.is_err() {
-            let e = windows::core::Error::from_thread();
-            let _ = e.code() == ERROR_NO_MORE_FILES.to_hresult();
+            whole = windows::core::Error::from_thread().code() == ERROR_NO_MORE_FILES.to_hresult();
             break;
         }
     }
@@ -174,7 +180,7 @@ pub fn list_folder(dir: &Path, sort: Sort) -> Vec<Entry> {
         let _ = FindClose(h);
     }
     sort_entries(&mut out, sort);
-    out
+    if whole { Ok(out) } else { Err(out) }
 }
 
 pub fn sort_entries(v: &mut [Entry], sort: Sort) {
@@ -312,6 +318,20 @@ mod tests {
 
     /// The setup offers exactly the types the app opens (installer\GimboViewer.iss is generated
     /// from these lists: after a change, run make_iss.py again).
+    #[test]
+    fn a_folder_lists_whole_or_says_so() {
+        let d = std::env::temp_dir().join("gimbo-list-whole");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for n in ["a.jpg", "b.mp4", "c.txt"] {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        assert_eq!(list_folder_whole(&d, Sort::Name).map(|l| l.len()).ok(), Some(3));
+        // gone: not taken as an empty folder
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(list_folder_whole(&d, Sort::Name).is_err());
+    }
+
     #[test]
     fn songs_and_videos_are_no_discs() {
         // decided by the name alone, without asking the drive (a sleeping NAS answers in seconds)

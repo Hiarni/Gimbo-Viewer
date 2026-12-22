@@ -90,9 +90,12 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
             } else if let Some(why) = too_large(&archive) {
                 Err(why)
             } else {
-                // into a folder of this window's own, which takes the shared name only when
-                // complete: another window opening the same archive meanwhile never sees a half
-                let work = dir.with_extension(format!("part{}", std::process::id()));
+                // into a folder of this unpacking's own, which takes the shared name only when
+                // complete: another window, or this one opening the archive again meanwhile
+                // (→ and back), never sees or removes a half
+                static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let work = dir.with_extension(format!("part{}-{run}", std::process::id()));
                 let _ = std::fs::remove_dir_all(&work);
                 let _ = std::fs::create_dir_all(&work);
                 let t = util::now();
@@ -265,6 +268,33 @@ mod tests {
         assert!(too_large(&d.join("packed.tar")).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
+    #[test]
+    fn opened_twice_at_once_unpacks_whole() {
+        // → and back while it unpacks: two unpackings of the same archive in one window
+        let d = std::env::temp_dir().join("gimbo-twice");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for i in 0..40 {
+            std::fs::write(d.join(format!("{i:02}.txt")), vec![b'a' + (i % 26) as u8; 200_000]).unwrap();
+        }
+        let ok = util::tar().current_dir(&d).args(["--format", "zip", "-cf", "t.cbz", "*.txt"]).status().is_ok_and(|s| s.success())
+            || util::tar().current_dir(&d).arg("--format").arg("zip").arg("-cf").arg("t.cbz").args((0..40).map(|i| format!("{i:02}.txt"))).status().is_ok_and(|s| s.success());
+        assert!(ok);
+        let arc = d.join("t.cbz");
+        let _ = std::fs::remove_dir_all(cache_for(&arc));
+        let (tx, rx) = std::sync::mpsc::channel();
+        unpack(arc.clone(), tx.clone(), HWND(std::ptr::null_mut()), 0);
+        unpack(arc.clone(), tx, HWND(std::ptr::null_mut()), 0);
+        for _ in 0..2 {
+            let (_, r) = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+            let dir = r.unwrap();
+            let n = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "txt")).count();
+            assert_eq!(n, 40);
+        }
+        let _ = std::fs::remove_dir_all(cache_for(&arc));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn same_archive_same_place() {
         let p = std::env::temp_dir().join("gimbo-test-archive.zip");

@@ -3364,6 +3364,9 @@ impl App {
             Event::Seek => {}
             Event::Shutdown => {
                 self.mpv = None;
+                // its answers for stills still on the way do not come any more
+                self.frame_copy = None;
+                self.frame_save = None;
                 self.mpv_loads = 0;
                 self.mpv_entry = 0;
                 self.boost = 0.0;
@@ -4209,7 +4212,6 @@ impl App {
         }
     }
 
-    /// Asks for the picture at `t` of the playing file (local files with a video only).
     /// The file the seek bar previews: a live photo plays its video, not the picture in the list.
     pub fn seek_path(&self) -> Option<PathBuf> {
         match (&self.live, self.live_playing) {
@@ -4218,6 +4220,7 @@ impl App {
         }
     }
 
+    /// Asks for the picture at `t` of the playing file (local files with a video only).
     pub fn want_seek_picture(&mut self, t: f64) -> bool {
         let Some(c) = &self.cur else { return false };
         if !self.s.seek_preview || c.url.is_some() || !self.play.has_video || self.play.dw <= 0 || self.play.dh <= 0 || self.play.still {

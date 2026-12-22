@@ -1807,9 +1807,8 @@ impl App {
             let w1 = g.measure(&ts, Font::UiSemi);
             let w2 = ch.as_ref().map(|c| g.measure(c, Font::Small)).unwrap_or(0.0);
             // the picture of this file, even while the next one is on its way
-            let pic = pictures
-                .then(|| self.seek_bmp.as_ref().filter(|(path, _, _)| self.cur.as_ref().is_some_and(|c| &c.path == path)))
-                .flatten();
+            let seek_path = self.seek_path();
+            let pic = pictures.then(|| self.seek_bmp.as_ref().filter(|(path, _, _)| seek_path.as_ref() == Some(path))).flatten();
             let (pw, ph) = if pictures {
                 let pw = 192.0f32;
                 (pw, (pw * p.dh as f32 / p.dw as f32).clamp(48.0, 192.0))

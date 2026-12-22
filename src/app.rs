@@ -725,8 +725,9 @@ pub struct App {
     pub rows_asked: Option<(PathBuf, f64)>,
     /// a turn being written into this file (one at a time)
     turning: Option<PathBuf>,
-    /// where the still being written by mpv goes
-    frame_to: Option<PathBuf>,
+    /// where the stills being written by mpv go: for the clipboard, to keep
+    frame_copy: Option<PathBuf>,
+    frame_save: Option<PathBuf>,
     arc_rx: Receiver<crate::archive::Done>,
 }
 
@@ -950,7 +951,8 @@ impl App {
             svg_data: None,
             rows_asked: None,
             turning: None,
-            frame_to: None,
+            frame_copy: None,
+            frame_save: None,
             ocr_rx,
             arc_rx,
         }
@@ -1099,7 +1101,7 @@ impl App {
                     None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
                 },
                 Read::Turned(r) => self.turned(path, r),
-                Read::Rows(rows) => {
+                Read::Rows(rows) if is_cur => {
                     self.file_rows = Some((path, util::now(), rows));
                     self.redraw();
                 }
@@ -2027,7 +2029,10 @@ impl App {
             }
             let mut found = list.iter().position(|e| e.path == cur_path);
             let mut gone = false;
-            if found.is_none() && !list.is_empty() {
+            // only a file that was in the list and is gone now (a hidden file, one of an unknown
+            // kind or one written in other letters is simply not listed)
+            let left = found.is_none() && !list.is_empty() && self.list.iter().any(|o| o.path == cur_path) && !cur_path.exists();
+            if left {
                 // renamed outside: the one new file of the same kind takes its place
                 let old: std::collections::HashSet<&PathBuf> = self.list.iter().map(|o| &o.path).collect();
                 let new: Vec<usize> = (0..list.len()).filter(|&i| !old.contains(&list[i].path)).collect();
@@ -2042,6 +2047,8 @@ impl App {
                             c.path = to;
                         }
                         found = Some(i);
+                        // still being read under the old name: read again under the new one
+                        gone = matches!(self.doc, Some(Doc::Busy(_))) || (self.mode == Mode::Svg && self.svg.is_none()) || self.turning.as_ref() == Some(&cur_path);
                     }
                 }
                 if found.is_none() {
@@ -2300,6 +2307,10 @@ impl App {
                 keep.push(e.path.clone());
             }
         }
+        // (the pinned picture's job too, while it is on its way)
+        if let Some(c) = self.compare.as_ref().filter(|c| c.bmp.is_none()) {
+            keep.push(c.path.clone());
+        }
         // a dropped job no longer counts as loading: coming back asks again
         for j in self.pool.retain(|j| keep.contains(&j.path)) {
             if let Some(p) = self.pics.iter_mut().find(|p| p.path == j.path) {
@@ -2309,9 +2320,6 @@ impl App {
                     p.pending = None;
                 }
             }
-        }
-        if let Some(c) = self.compare.as_ref().filter(|c| c.bmp.is_none()) {
-            keep.push(c.path.clone());
         }
         for p in keep.iter().skip(1) {
             let have = self.pics.iter().any(|x| &x.path == p && (x.bmp.is_some() || x.pending.is_some()));
@@ -2449,6 +2457,7 @@ impl App {
         match self.svg_data.clone().filter(|(p, _)| *p == c.path) {
             Some((_, d)) => {
                 self.svg = None;
+                self.mode = Mode::Svg;
                 self.make_svg(&d, false);
             }
             None => self.show_svg(&c.path),
@@ -3690,6 +3699,10 @@ impl App {
         if self.mode != Mode::Player || !self.play.has_video || self.play.still {
             return;
         }
+        // one at a time: the next one's name is found before the first is written
+        if self.frame_save.is_some() {
+            return;
+        }
         let Some(c) = &self.cur else { return };
         let Some(m) = &self.mpv else { return };
         let dir = match self.s.frame_dir {
@@ -3711,12 +3724,13 @@ impl App {
         }
         // written by mpv on its own thread; said once it is there (or not)
         m.command_reply(FRAME_SAVE_REPLY, &["screenshot-to-file", &path.to_string_lossy(), "video"]);
-        self.frame_to = Some(path);
+        self.frame_save = Some(path);
     }
 
     /// mpv's answer to writing a still: saved (or copied), or why not.
     fn frame_written(&mut self, id: u64, ok: bool) {
-        let Some(path) = self.frame_to.take() else { return };
+        let slot = if id == FRAME_COPY_REPLY { &mut self.frame_copy } else { &mut self.frame_save };
+        let Some(path) = slot.take() else { return };
         if !ok || !path.is_file() {
             self.osd(tx("Standbild konnte nicht geschrieben werden", "The still could not be written"), '\u{E783}');
         } else if id == FRAME_COPY_REPLY {
@@ -3907,6 +3921,7 @@ impl App {
             return;
         }
         if self.turning.is_some() {
+            self.osd(tx("Eine Drehung wird noch gespeichert, gleich noch einmal versuchen", "A turn is still being saved, try again in a moment"), '\u{E783}');
             return;
         }
         // read, turned and written on a worker: a big PNG on a network drive takes seconds
@@ -3926,6 +3941,10 @@ impl App {
             Ok(lossless) => {
                 if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
                     self.reload_current();
+                } else {
+                    // left meanwhile: the unturned picture and its thumbnail are not shown again
+                    self.pics.retain(|p| p.path != path);
+                    self.thumb_cache.retain(|(p, _), _| *p != path);
                 }
                 self.osd(
                     if lossless { tx("Drehung gespeichert, ohne Qualitätsverlust", "Turn saved, without loss") } else { tx("Drehung gespeichert", "Turn saved") },
@@ -4191,16 +4210,20 @@ impl App {
     }
 
     /// Asks for the picture at `t` of the playing file (local files with a video only).
+    /// The file the seek bar previews: a live photo plays its video, not the picture in the list.
+    pub fn seek_path(&self) -> Option<PathBuf> {
+        match (&self.live, self.live_playing) {
+            (Some(v), true) => Some(PathBuf::from(v)),
+            _ => self.cur.as_ref().map(|c| c.path.clone()),
+        }
+    }
+
     pub fn want_seek_picture(&mut self, t: f64) -> bool {
         let Some(c) = &self.cur else { return false };
         if !self.s.seek_preview || c.url.is_some() || !self.play.has_video || self.play.dw <= 0 || self.play.dh <= 0 || self.play.still {
             return false;
         }
-        // a live photo plays its video file, not the picture shown in the list
-        let path = match (&self.live, self.live_playing) {
-            (Some(v), true) => PathBuf::from(v),
-            _ => c.path.clone(),
-        };
+        let Some(path) = self.seek_path() else { return false };
         let w = 192u32;
         let h = ((w as f64 * self.play.dh as f64 / self.play.dw as f64).round() as u32).clamp(48, 192) & !1;
         // about 300 pictures over the whole length, never closer than a second
@@ -4318,6 +4341,7 @@ impl App {
         // the pinned picture stays: it is read again (prefetch keeps it) and drawn once there
         if let Some(c) = &mut self.compare {
             c.bmp = None;
+            c.asked_again = false;
         }
     }
 
@@ -4551,11 +4575,12 @@ impl App {
         } else if self.mode == Mode::Player && self.play.has_video {
             // a still of the current frame
             // written by mpv on its own thread (a 4K PNG takes a moment), copied once there
-            if let Some(m) = &self.mpv {
+            // one at a time: a second Ctrl+C would delete the file the first is writing
+            if let Some(m) = self.mpv.as_ref().filter(|_| self.frame_copy.is_none()) {
                 let tmp = std::env::temp_dir().join(format!("GimboViewer-frame-{}.png", std::process::id()));
                 let _ = std::fs::remove_file(&tmp);
                 m.command_reply(FRAME_COPY_REPLY, &["screenshot-to-file", &tmp.to_string_lossy(), "video"]);
-                self.frame_to = Some(tmp);
+                self.frame_copy = Some(tmp);
             }
         } else {
             self.do_action(Action::CopyPath);

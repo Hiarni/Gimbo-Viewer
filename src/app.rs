@@ -1772,7 +1772,8 @@ impl App {
         // a shortcut opens what it points to
         if util::ext_lower(&path) == "lnk" {
             if let Some(t) = crate::docs::resolve_link(&path) {
-                if t != path && t.exists() {
+                // one step only: two shortcuts pointing at each other must not go round forever
+                if t != path && t.exists() && util::ext_lower(&t) != "lnk" {
                     return self.open_path(t);
                 }
             }

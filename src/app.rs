@@ -3303,12 +3303,15 @@ impl App {
             return;
         }
         self.rot = (self.rot + if cw { 1 } else { 3 }) % 4;
+        // a cut-out drawn before counts in the picture as it lay then
+        self.crop = None;
         self.reset_view(true);
     }
 
     pub fn flip_h(&mut self) {
         if self.content_size().is_some() {
             self.flip = !self.flip;
+            self.crop = None;
             self.redraw();
         }
     }

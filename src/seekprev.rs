@@ -113,6 +113,13 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
         if req.path.as_os_str().is_empty() {
             if loaded.take().is_some() {
                 m.command_wait(&["stop"]);
+                // take the end of the file off the queue, or the next load would read it as its own
+                let until = util::now() + 0.5;
+                while util::now() < until {
+                    if matches!(m.wait_event(0.05), Some(Event::EndFile { .. })) {
+                        break;
+                    }
+                }
             }
             continue;
         }

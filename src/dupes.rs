@@ -43,13 +43,15 @@ pub fn groups(files: Vec<(PathBuf, u64)>, stop: &AtomicBool) -> Option<Found> {
     }
     let mut out: Vec<(u64, Vec<PathBuf>)> = Vec::new();
     for (size, same) in by_size.into_iter().filter(|(_, v)| v.len() > 1) {
-        let mut by_head: HashMap<Vec<u8>, Vec<PathBuf>> = HashMap::new();
+        // by the SHA-256 of the first 64 KB, not the bytes themselves: 20 000 render frames of one
+        // size would otherwise hold 1.3 GB at once
+        let mut by_head: HashMap<[u8; 32], Vec<PathBuf>> = HashMap::new();
         for p in same {
             if stopped() {
                 return None;
             }
             if let Some(h) = head(&p) {
-                by_head.entry(h).or_default().push(p);
+                by_head.entry(crate::update::sha256(&h)).or_default().push(p);
             }
         }
         for (_, same) in by_head.into_iter().filter(|(_, v)| v.len() > 1) {

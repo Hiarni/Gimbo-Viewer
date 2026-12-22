@@ -283,10 +283,19 @@ pub fn news(notes: &str, german: bool) -> Vec<String> {
     let mut de = Vec::new();
     let mut en = Vec::new();
     let mut english = false;
+    // the fold-out list of fixes sits inside each language: skipped, not the end
+    let mut folded = false;
     for l in notes.lines() {
         let t = l.trim();
-        if t.starts_with("<details") || t.starts_with("<!--") {
+        if t.starts_with("<!--") {
             break;
+        }
+        if t.starts_with("<details") {
+            folded = true;
+        }
+        if folded {
+            folded = !t.contains("</details>");
+            continue;
         }
         if t.starts_with('#') || t.starts_with("**") {
             let low = t.to_ascii_lowercase();
@@ -797,6 +806,10 @@ mod tests {
     fn release_notes() {
         let n = "## Deutsch\n* Neu A\n* Neu B\n## English\n* New A\n<details>\n* nicht\n";
         assert_eq!(news(n, true), vec!["Neu A", "Neu B"]);
+        assert_eq!(news(n, false), vec!["New A"]);
+        // as scripts/release-notes.py writes them: the fixes fold out inside each language
+        let n = "### <img alt='DE'> Deutsch\n\n* Neu A\n\n<details>\n<summary>x</summary>\n\n| a | b |\n- nicht\n</details>\n\n**Installation:** x\n\n### <img alt='GB'> English\n\n* New A\n\n<details>\n- not\n</details>\n\n<!-- gimbo-signature\n- x\n-->\n";
+        assert_eq!(news(n, true), vec!["Neu A"]);
         assert_eq!(news(n, false), vec!["New A"]);
     }
 

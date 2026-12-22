@@ -2594,16 +2594,14 @@ impl App {
 
     /// Decodes the neighbours ahead and forgets pictures far away.
     pub fn prefetch(&mut self) {
-        if self.list.len() <= 1 {
-            return;
-        }
+        // (a folder with a single file has no neighbours, but pictures seen before still go)
         let n = self.list.len();
-        let order: [i64; 4] = [1, -1, 2, 3];
+        let order: &[i64] = if n > 1 { &[1, -1, 2, 3] } else { &[] };
         let mut keep: Vec<PathBuf> = vec![];
         if let Some(c) = &self.cur {
             keep.push(c.path.clone());
         }
-        for d in order {
+        for &d in order {
             let i = (self.idx as i64 + d).rem_euclid(n as i64) as usize;
             let e = &self.list[i];
             if e.kind == Kind::Image {

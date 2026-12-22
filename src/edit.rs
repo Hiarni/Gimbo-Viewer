@@ -23,10 +23,6 @@ pub fn container_for(ext: &str) -> Option<GUID> {
     })
 }
 
-fn ext_of(p: &Path) -> String {
-    p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
-}
-
 /// EXIF orientation of a JPEG file's bytes (1 when there is none).
 fn jpeg_orientation(data: &[u8]) -> u16 {
     let mut pos = 2;
@@ -71,7 +67,7 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
         replace_with(path, &out)?;
         return Ok(true);
     }
-    let ext = ext_of(path);
+    let ext = util::ext_lower(path);
     // TIFF often has pages, 16 bit, CMYK or EXIF: written again it would lose them
     if !matches!(ext.as_str(), "png" | "bmp" | "dib") || (ext == "png" && !png_plain(&data)) || !plain_picture(path) {
         return Err(tx(
@@ -146,7 +142,7 @@ fn png_plain(data: &[u8]) -> bool {
 /// The picture as it is on screen (EXIF orientation, turn, mirror), optionally cut to
 /// `crop` (x, y, w, h in those on-screen picture pixels), written as the type of `dest`.
 pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool) -> Result<(), String> {
-    let ext = ext_of(dest);
+    let ext = util::ext_lower(dest);
     let container = container_for(&ext).ok_or_else(|| tx("Dieses Zielformat kann Windows nicht schreiben", "Windows cannot write this format").to_string())?;
     // written beside the target first (the extension decides the format): a failure half way
     // leaves an existing file whole and no half one; `dest` may also be `src` itself
@@ -178,15 +174,7 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8
             return None;
         }
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
-        let mut source: IWICBitmapSource = frame.into();
-        if o != 1 {
-            // the rotator asks the decoder row by row across the whole picture: once in memory
-            // (a 12 MP PNG took minutes, now well under a second)
-            source = f.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad).ok()?.into();
-            let fr = f.CreateBitmapFlipRotator().ok()?;
-            fr.Initialize(&source, crate::decode::transform_for(o)).ok()?;
-            source = fr.into();
-        }
+        let source = crate::decode::upright(&f, frame.into(), o).ok()?;
         let conv = f.CreateFormatConverter().ok()?;
         conv.Initialize(&source, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
         let (mut cw, mut ch) = (0, 0);
@@ -210,15 +198,7 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).map_err(e)?;
         let frame = dec.GetFrame(0).map_err(e)?;
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
-        let mut source: IWICBitmapSource = frame.into();
-        if o != 1 {
-            // the rotator asks the decoder row by row across the whole picture: once in memory
-            // (a 12 MP PNG took minutes, now well under a second)
-            source = f.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad).map_err(e)?.into();
-            let fr = f.CreateBitmapFlipRotator().map_err(e)?;
-            fr.Initialize(&source, crate::decode::transform_for(o)).map_err(e)?;
-            source = fr.into();
-        }
+        let mut source = crate::decode::upright(&f, frame.into(), o).map_err(e)?;
         if let Some((x, y, cw, ch)) = crop {
             let (mut sw, mut sh) = (0u32, 0u32);
             source.GetSize(&mut sw, &mut sh).map_err(e)?;
@@ -266,7 +246,7 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
 pub fn suggest_name(src: &Path) -> PathBuf {
     let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Bild".into());
-    let ext = match ext_of(src).as_str() {
+    let ext = match util::ext_lower(src).as_str() {
         e @ ("png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff" | "jxr") => e.to_string(),
         _ => "png".into(),
     };

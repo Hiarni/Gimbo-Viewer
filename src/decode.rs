@@ -245,6 +245,21 @@ pub fn transform_for(o: u16) -> WICBitmapTransformOptions {
     }
 }
 
+/// `src` turned to EXIF orientation `o` (unchanged for 1); for showing, copying and saving.
+pub fn upright(f: &IWICImagingFactory, src: IWICBitmapSource, o: u16) -> windows::core::Result<IWICBitmapSource> {
+    if o == 1 {
+        return Ok(src);
+    }
+    unsafe {
+        // the rotator asks for the source row by row across the whole picture: decoded (and
+        // scaled) once into memory first (a turned 12 MP TIFF took 100 s, now under one)
+        let cached: IWICBitmapSource = f.CreateBitmapFromSource(&src, WICBitmapCacheOnLoad)?.cast()?;
+        let rot = f.CreateBitmapFlipRotator()?;
+        rot.Initialize(&cached, transform_for(o))?;
+        rot.cast()
+    }
+}
+
 fn query(frame: &IWICBitmapFrameDecode, name: &str) -> Option<PROPVARIANT> {
     unsafe {
         let r = frame.GetMetadataQueryReader().ok()?;
@@ -696,14 +711,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
         if let Some(c) = later_ctx.and_then(|ctx| srgb_transform(f, &src, &ctx)) {
             src = c;
         }
-        if orient != 1 {
-            // the rotator asks for the source row by row across the whole picture: decoded (and
-            // scaled) once into memory first (a turned 12 MP TIFF took 100 s, now under one)
-            src = f.CreateBitmapFromSource(&src, WICBitmapCacheOnLoad)?.cast()?;
-            let rot = f.CreateBitmapFlipRotator()?;
-            rot.Initialize(&src, transform_for(orient))?;
-            src = rot.cast()?;
-        }
+        src = upright(f, src, orient)?;
         let conv = f.CreateFormatConverter()?;
         conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
         let (mut w, mut h) = (0u32, 0u32);

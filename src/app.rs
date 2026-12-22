@@ -4060,9 +4060,13 @@ impl App {
                     if WaitForSingleObject(h, 1000) != windows::Win32::Foundation::WAIT_OBJECT_0 {
                         continue;
                     }
-                    // a copy brings many changes: wait until it is quiet
-                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    // a copy brings a change for every piece written: listed once it has been quiet
+                    // for half a second, and while a big file keeps growing at most every 5 s
                     let _ = FindNextChangeNotification(h);
+                    let until = util::now() + 5.0;
+                    while util::now() < until && g.load(Ordering::Relaxed) == generation && WaitForSingleObject(h, 500) == windows::Win32::Foundation::WAIT_OBJECT_0 {
+                        let _ = FindNextChangeNotification(h);
+                    }
                     if g.load(Ordering::Relaxed) != generation {
                         break;
                     }

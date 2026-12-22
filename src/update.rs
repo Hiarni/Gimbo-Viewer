@@ -383,6 +383,11 @@ pub fn apply_staged(state: &Shared) {
         _ => None,
     };
     if let Some((v, root)) = staged {
+        // another window may have put a newer one in place meanwhile: it stays
+        if let Some(have) = util::file_version(&util::exe_dir().join("GimboViewer.exe")).filter(|have| *have >= v) {
+            util::trace(&format!("Update {} nicht eingesetzt, {} ist schon da", ver_text(v), ver_text(have)));
+            return;
+        }
         match swap_files(&root, &util::exe_dir()) {
             Ok(()) => set_display_version(&ver_text(v)),
             Err(e) => util::trace(&format!("Update beim Schließen: {e}")),
@@ -474,9 +479,41 @@ fn find_exe_dir(base: &Path) -> Option<PathBuf> {
     std::fs::read_dir(base).ok()?.flatten().map(|e| e.path()).find(|p| p.join("GimboViewer.exe").is_file())
 }
 
-/// Moves the running files aside (".old", Windows allows renaming a running program) and puts
-/// the new ones in; on any error the old ones come back.
+/// The files an update puts in place. Nothing else in the folder is touched: a portable copy
+/// may lie among other files (README.md, LICENSE.txt of other programs).
+const OURS: [&str; 2] = ["GimboViewer.exe", "libmpv-2.dll"];
+
+/// What an update left behind: "<file>.new", "<file>.old", "<file>.<n>.old" of our files only.
+fn leftover(name: &str) -> bool {
+    OURS.iter().any(|n| {
+        name.len() > n.len()
+            && name.is_char_boundary(n.len())
+            && name[..n.len()].eq_ignore_ascii_case(n)
+            && match &name[n.len()..] {
+                ".new" => true,
+                rest => rest.strip_suffix(".old").is_some_and(|k| k.is_empty() || k.strip_prefix('.').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))),
+            }
+    })
+}
+
+/// Copies the new files in beside the running ones (".new"), then only renames: the running
+/// ones aside (".old", Windows allows renaming a running program), the new ones in place. Ended
+/// halfway, at worst a ".new" is left over, never a half copied program. On any error the old
+/// ones come back.
 fn swap_files(from: &Path, to: &Path) -> Result<(), String> {
+    let names: Vec<&str> = OURS.iter().copied().filter(|n| from.join(n).is_file()).collect();
+    let new = |n: &str| to.join(format!("{n}.new"));
+    let drop_new = || {
+        for n in &names {
+            let _ = std::fs::remove_file(new(n));
+        }
+    };
+    for n in &names {
+        if let Err(e) = std::fs::copy(from.join(n), new(n)) {
+            drop_new();
+            return Err(format!("{n}: {e}"));
+        }
+    }
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut placed: Vec<PathBuf> = Vec::new();
     let undo = |moved: &[(PathBuf, PathBuf)], placed: &[PathBuf]| {
@@ -486,27 +523,26 @@ fn swap_files(from: &Path, to: &Path) -> Result<(), String> {
         for (orig, old) in moved {
             let _ = std::fs::rename(old, orig);
         }
+        drop_new();
     };
-    let entries: Vec<PathBuf> = std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
-    for src in entries {
-        let name = src.file_name().unwrap_or_default().to_owned();
-        let dst = to.join(&name);
+    for n in &names {
+        let dst = to.join(n);
         if dst.exists() {
-            let mut old = to.join(format!("{}.old", name.to_string_lossy()));
-            let mut n = 1;
+            let mut old = to.join(format!("{n}.old"));
+            let mut k = 1;
             while old.exists() && std::fs::remove_file(&old).is_err() {
-                old = to.join(format!("{}.{n}.old", name.to_string_lossy()));
-                n += 1;
+                old = to.join(format!("{n}.{k}.old"));
+                k += 1;
             }
             if let Err(e) = std::fs::rename(&dst, &old) {
                 undo(&moved, &placed);
-                return Err(format!("{}: {e}", name.to_string_lossy()));
+                return Err(format!("{n}: {e}"));
             }
             moved.push((dst.clone(), old));
         }
-        if let Err(e) = std::fs::copy(&src, &dst) {
+        if let Err(e) = std::fs::rename(new(n), &dst) {
             undo(&moved, &placed);
-            return Err(format!("{}: {e}", name.to_string_lossy()));
+            return Err(format!("{n}: {e}"));
         }
         placed.push(dst);
     }
@@ -535,7 +571,7 @@ pub fn cleanup(me: HWND) {
         std::thread::sleep(std::time::Duration::from_secs(3));
         if let Ok(rd) = std::fs::read_dir(util::exe_dir()) {
             for e in rd.flatten() {
-                if e.file_name().to_string_lossy().ends_with(".old") {
+                if leftover(&e.file_name().to_string_lossy()) {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
@@ -632,31 +668,61 @@ mod tests {
     #[test]
     fn swap_puts_new_files_in() {
         let (from, to) = folders("gimbo-swap-ok");
-        std::fs::write(from.join("a.exe"), "neu").unwrap();
-        std::fs::write(from.join("b.dll"), "neu b").unwrap();
-        std::fs::write(to.join("a.exe"), "alt").unwrap();
+        std::fs::write(from.join("GimboViewer.exe"), "neu").unwrap();
+        std::fs::write(from.join("libmpv-2.dll"), "neu b").unwrap();
+        std::fs::write(to.join("GimboViewer.exe"), "alt").unwrap();
         swap_files(&from, &to).unwrap();
-        assert_eq!(read(&to.join("a.exe")), "neu");
-        assert_eq!(read(&to.join("a.exe.old")), "alt");
-        assert_eq!(read(&to.join("b.dll")), "neu b");
+        assert_eq!(read(&to.join("GimboViewer.exe")), "neu");
+        assert_eq!(read(&to.join("GimboViewer.exe.old")), "alt");
+        assert_eq!(read(&to.join("libmpv-2.dll")), "neu b");
+        assert!(!to.join("GimboViewer.exe.new").exists() && !to.join("libmpv-2.dll.new").exists());
         let _ = std::fs::remove_dir_all(to.parent().unwrap());
+    }
+
+    #[test]
+    fn swap_leaves_other_files_alone() {
+        let (from, to) = folders("gimbo-swap-others");
+        std::fs::write(from.join("GimboViewer.exe"), "neu").unwrap();
+        std::fs::write(from.join("README.md"), "Gimbo").unwrap();
+        std::fs::write(to.join("README.md"), "fremd").unwrap();
+        swap_files(&from, &to).unwrap();
+        assert_eq!(read(&to.join("README.md")), "fremd");
+        assert!(!to.join("README.md.old").exists());
+        let _ = std::fs::remove_dir_all(to.parent().unwrap());
+    }
+
+    #[test]
+    fn only_our_leftovers_are_cleaned() {
+        for n in ["GimboViewer.exe.old", "GimboViewer.exe.2.old", "libmpv-2.dll.old", "libmpv-2.dll.new", "gimboviewer.EXE.old"] {
+            assert!(leftover(n), "{n}");
+        }
+        for n in ["Bericht.docx.old", "config.old", "GimboViewer.exe", "GimboViewer.exe.x.old", "GimboViewer.exe..old", "README.md.old", "libmpv-2.dll.newer"] {
+            assert!(!leftover(n), "{n}");
+        }
     }
 
     #[test]
     fn swap_undoes_everything_on_error() {
         use std::os::windows::fs::OpenOptionsExt;
         let (from, to) = folders("gimbo-swap-undo");
-        std::fs::write(from.join("a.exe"), "neu").unwrap();
-        std::fs::write(from.join("b.dll"), "neu b").unwrap();
-        std::fs::write(to.join("a.exe"), "alt").unwrap();
-        std::fs::write(to.join("b.dll"), "alt b").unwrap();
+        std::fs::write(from.join("GimboViewer.exe"), "neu").unwrap();
+        std::fs::write(from.join("libmpv-2.dll"), "neu b").unwrap();
+        std::fs::write(to.join("GimboViewer.exe"), "alt").unwrap();
+        std::fs::write(to.join("libmpv-2.dll"), "alt b").unwrap();
         // the second new file cannot be read: nothing may stay half swapped
-        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(from.join("b.dll")).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(from.join("libmpv-2.dll")).unwrap();
         assert!(swap_files(&from, &to).is_err());
         drop(lock);
-        assert_eq!(read(&to.join("a.exe")), "alt");
-        assert_eq!(read(&to.join("b.dll")), "alt b");
-        assert!(!to.join("a.exe.old").exists() && !to.join("b.dll.old").exists());
+        assert_eq!(read(&to.join("GimboViewer.exe")), "alt");
+        assert_eq!(read(&to.join("libmpv-2.dll")), "alt b");
+        assert!(!to.join("GimboViewer.exe.old").exists() && !to.join("libmpv-2.dll.old").exists());
+        assert!(!to.join("GimboViewer.exe.new").exists());
+        // the old file cannot be moved aside: the copies made so far go again
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(to.join("libmpv-2.dll")).unwrap();
+        assert!(swap_files(&from, &to).is_err());
+        drop(lock);
+        assert_eq!(read(&to.join("GimboViewer.exe")), "alt");
+        assert!(!to.join("GimboViewer.exe.new").exists() && !to.join("libmpv-2.dll.new").exists());
         let _ = std::fs::remove_dir_all(to.parent().unwrap());
     }
 

@@ -4,7 +4,6 @@
 use crate::app::{App, Doc, PdfView};
 use crate::gfx::{Rect, rect};
 use crate::util::tx;
-use crate::win;
 
 /// A place in the text: line (in a PDF: recognised line over all pages) and char in it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -100,7 +99,9 @@ impl App {
     /// Copies the marked text; false when nothing is marked.
     pub fn copy_selection(&mut self) -> bool {
         let Some(t) = self.selected_text() else { return false };
-        win::set_clipboard_text(self.hwnd, &t);
+        if !self.clip_text(&t) {
+            return true;
+        }
         let n = t.chars().count();
         self.osd(&format!("{} {}", crate::details::group_digits(n as u64), tx("Zeichen kopiert", "characters copied")), '\u{E8C8}');
         true

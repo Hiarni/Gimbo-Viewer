@@ -1598,8 +1598,18 @@ impl App {
             self.osd(tx("Noch kein Text erkannt", "No text found yet"), '\u{E8E9}');
             return;
         }
-        win::set_clipboard_text(self.hwnd, &all);
-        self.osd(msg, '\u{E8C8}');
+        if self.clip_text(&all) {
+            self.osd(msg, '\u{E8C8}');
+        }
+    }
+
+    /// Text to the clipboard; says so when it did not get there.
+    pub fn clip_text(&mut self, s: &str) -> bool {
+        let ok = win::set_clipboard_text(self.hwnd, s);
+        if !ok {
+            self.osd(tx("Nicht kopiert, die Zwischenablage ist gerade belegt", "Not copied, the clipboard is busy"), '\u{E783}');
+        }
+        ok
     }
 
     /// Reads the text in the picture shown (in the background) and copies it.
@@ -1635,8 +1645,8 @@ impl App {
                 Ok(t) => {
                     if settings::test_run() {
                         util::trace(&format!("Bildtext: {}", t.replace("\r\n", " | ")));
-                    } else {
-                        win::set_clipboard_text(self.hwnd, &t);
+                    } else if !self.clip_text(&t) {
+                        continue;
                     }
                     let n = t.lines().count();
                     self.osd(&format!("{} {}", n, if n == 1 { tx("Zeile Text kopiert", "line of text copied") } else { tx("Zeilen Text kopiert", "lines of text copied") }), '\u{E8C8}');
@@ -4677,8 +4687,9 @@ impl App {
             }
             Action::CopyPath if self.grid.is_some() => {
                 if let Some(p) = self.grid_target() {
-                    win::set_clipboard_text(self.hwnd, &p.to_string_lossy());
-                    self.osd(tx("Pfad kopiert", "Path copied"), '\u{E8C8}');
+                    if self.clip_text(&p.to_string_lossy()) {
+                        self.osd(tx("Pfad kopiert", "Path copied"), '\u{E8C8}');
+                    }
                 }
             }
             Action::ShowInFolder => {
@@ -4691,8 +4702,9 @@ impl App {
             Action::CopyPath => {
                 if let Some(c) = &self.cur {
                     let s = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
-                    win::set_clipboard_text(self.hwnd, &s);
-                    self.osd(tx("Pfad kopiert", "Path copied"), '\u{E8C8}');
+                    if self.clip_text(&s) {
+                        self.osd(tx("Pfad kopiert", "Path copied"), '\u{E8C8}');
+                    }
                 }
             }
             Action::CopyImage => self.copy_image(),

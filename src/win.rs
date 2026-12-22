@@ -1096,6 +1096,7 @@ fn global_from(bytes: &[u8]) -> Option<HGLOBAL> {
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
         let p = GlobalLock(h);
         if p.is_null() {
+            let _ = GlobalFree(Some(h));
             return None;
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), p as *mut u8, bytes.len());
@@ -1104,14 +1105,30 @@ fn global_from(bytes: &[u8]) -> Option<HGLOBAL> {
     }
 }
 
-pub fn set_clipboard_text(hwnd: HWND, s: &str) {
-    let w: Vec<u8> = s.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
-    with_clipboard(hwnd, || unsafe {
+/// Puts `bytes` on the clipboard as `format`; false when it did not get there (another program
+/// holds the clipboard, or not enough memory). The memory is asked for first: failing, what
+/// was on the clipboard stays.
+fn put_clipboard(hwnd: HWND, format: u32, bytes: &[u8]) -> bool {
+    let Some(h) = global_from(bytes) else { return false };
+    let ok = with_clipboard(hwnd, || unsafe {
         let _ = EmptyClipboard();
-        if let Some(h) = global_from(&w) {
-            let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(h.0)));
+        SetClipboardData(format, Some(HANDLE(h.0))).is_ok()
+    })
+    .unwrap_or(false);
+    if !ok {
+        // taken over by the clipboard only when it was set
+        unsafe {
+            let _ = GlobalFree(Some(h));
         }
-    });
+    }
+    ok
+}
+
+/// Text on the clipboard; false when it did not get there.
+#[must_use]
+pub fn set_clipboard_text(hwnd: HWND, s: &str) -> bool {
+    let w: Vec<u8> = s.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
+    put_clipboard(hwnd, CF_UNICODETEXT.0 as u32, &w)
 }
 
 pub fn clipboard_text(hwnd: HWND) -> Option<String> {
@@ -1172,14 +1189,7 @@ pub fn dib_of(path: &Path, rot: u8, flip: bool) -> Option<Vec<u8>> {
 
 /// Puts a DIB from `dib_of` on the clipboard.
 pub fn put_dib(hwnd: HWND, bytes: &[u8]) -> bool {
-    with_clipboard(hwnd, || unsafe {
-        let _ = EmptyClipboard();
-        if let Some(g) = global_from(bytes) {
-            let _ = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(g.0)));
-        }
-        true
-    })
-    .unwrap_or(false)
+    put_clipboard(hwnd, CF_DIB.0 as u32, bytes)
 }
 
 // ---------------------------------------------------------------- screenshot of the window

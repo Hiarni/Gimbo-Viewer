@@ -4190,7 +4190,9 @@ impl App {
             Hit::Checksum => self.start_checksum(),
             Hit::InfoRow(i) => {
                 if let Some(v) = self.ui.info_vals.get(i).cloned() {
-                    win::set_clipboard_text(self.hwnd, &v);
+                    if !self.clip_text(&v) {
+                        return;
+                    }
                     let short: String = v.chars().take(48).collect();
                     self.osd_text(format!("{} {short}{}", tx("Kopiert:", "Copied:"), if v.chars().count() > 48 { " …" } else { "" }), '\u{E8C8}');
                 }

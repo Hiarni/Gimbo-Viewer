@@ -104,7 +104,9 @@ fn main() {
     // a picture decodes from the start on, while window and graphics are made; its size is
     // known first, so the window opens at the right size
     let open = a.open.as_deref().map(absolute);
-    let early = open.as_ref().filter(|p| !media::is_url(p)).map(|p| app::canonical(p)).filter(|p| media::kind_of(p) == media::Kind::Image).map(|p| {
+    // (only a picture is asked for here: a film or a folder on a sleeping NAS would keep the
+    // window from showing until it answers)
+    let early = open.as_ref().filter(|p| !media::is_url(p) && media::kind_of(std::path::Path::new(p)) == media::Kind::Image).map(|p| app::canonical(p)).filter(|p| media::kind_of(p) == media::Kind::Image).map(|p| {
         let fit = win::work_area_px(s.win);
         decode::start_early(p, fit, s.color_manage)
     });

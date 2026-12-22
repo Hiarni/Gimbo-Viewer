@@ -1218,8 +1218,12 @@ impl App {
                     self.ui.osd = None;
                     match c {
                         Some(c) => self.open_path(c),
-                        // asked again here, the window would wait as long once more
-                        None => self.osd_text(format!("{} {}", tx("Nicht erreichbar:", "Not reachable:"), util::file_name(&path)), '\u{E783}'),
+                        // asked again here, the window would wait as long once more; what
+                        // waited for it (the next song) goes on
+                        None => {
+                            self.osd_text(format!("{} {}", tx("Nicht erreichbar:", "Not reachable:"), util::file_name(&path)), '\u{E783}');
+                            self.do_later();
+                        }
                     }
                 }
                 Read::Copied(dib, frame, seq) => {
@@ -1530,7 +1534,8 @@ impl App {
     }
 
     fn archive_done(&mut self, arc: PathBuf, r: Result<(PathBuf, Vec<Entry>), String>) {
-        if self.cur.as_ref().map(|c| &c.path) != Some(&arc) {
+        // (a network file opened meanwhile wins)
+        if self.cur.as_ref().map(|c| &c.path) != Some(&arc) || self.reaching.is_some() {
             return;
         }
         match r {
@@ -2148,15 +2153,26 @@ impl App {
         if media::is_url(arg) {
             self.open_url(arg.to_string());
         } else if util::on_network(arg) {
-            // a sleeping NAS takes seconds to answer: woken by a worker, the window goes on
+            // a sleeping NAS takes seconds to answer: woken by a worker, the window goes on;
+            // what is opened now wins over a folder still being read
             self.reaching = Some(PathBuf::from(arg));
+            self.opening_dir = None;
+            self.later.clear();
             self.osd(tx("Wird geöffnet …", "Opening …"), '\u{E8B7}');
+            // said again while it takes (a NAS may need a quarter of a minute to wake)
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_LISTING, 1000, None);
+            }
             self.read_in_background(Path::new(arg), |p| {
-                let c = canonical(&p.to_string_lossy());
-                // not there or not allowed is said by opening it as usual; only a network that
-                // does not answer is said here (asked again, the window would wait as long)
-                let silent = std::fs::metadata(&c).err().and_then(|e| e.raw_os_error()).is_some_and(|e| matches!(e, 51 | 53 | 55 | 59 | 64 | 67 | 121 | 1201 | 1222 | 1231 | 1232 | 2250));
-                Read::Reached((!silent).then_some(c))
+                // asked once: not there or not allowed is said by opening it as usual; only a
+                // network that does not answer is said here (asked again, the window would wait
+                // as long once more)
+                let r = match std::fs::canonicalize(p) {
+                    Ok(c) => Some(strip_verbatim(&c)),
+                    Err(e) if e.raw_os_error().is_some_and(|e| matches!(e, 51 | 53 | 55 | 59 | 64 | 67 | 121 | 1201 | 1222 | 1231 | 1232 | 2250)) => None,
+                    Err(_) => Some(p.to_path_buf()),
+                };
+                Read::Reached(r)
             });
         } else {
             self.open_path(canonical(arg));
@@ -2279,8 +2295,15 @@ impl App {
 
     /// A folder that is read for long: the message stays until it is there.
     pub fn on_listing_timer(&mut self) {
-        if self.opening_dir.is_some() {
-            self.osd(tx("Ordner wird gelesen …", "Reading the folder …"), '\u{E8B7}');
+        let what = if self.reaching.is_some() {
+            Some(tx("Wird geöffnet …", "Opening …"))
+        } else if self.opening_dir.is_some() {
+            Some(tx("Ordner wird gelesen …", "Reading the folder …"))
+        } else {
+            None
+        };
+        if let Some(what) = what {
+            self.osd(what, '\u{E8B7}');
             unsafe {
                 let _ = SetTimer(Some(self.hwnd), TIMER_LISTING, 1000, None);
             }
@@ -3937,9 +3960,9 @@ impl App {
             let key = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
             settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
         }
-        // (not while a folder opened meanwhile is being read: that one comes next, unless it
-        // brings nothing)
-        if next && !self.play.loop_file && self.opening_dir.is_some() {
+        // (not while a folder or a network file opened meanwhile is on its way: that one comes
+        // next, unless it brings nothing)
+        if next && !self.play.loop_file && (self.opening_dir.is_some() || self.reaching.is_some()) {
             if let Some(c) = &self.cur {
                 self.later.push(Later::Next(c.path.clone()));
             }
@@ -4383,8 +4406,9 @@ impl App {
             }
             return;
         }
-        // a folder opened meanwhile is being read: it takes the window, the slideshow waits
-        if self.opening_dir.is_some() {
+        // a folder or network file opened meanwhile is on its way: it takes the window, the
+        // slideshow waits
+        if self.opening_dir.is_some() || self.reaching.is_some() {
             return;
         }
         let n = self.list.len();
@@ -5260,7 +5284,8 @@ impl App {
     fn paste(&mut self) {
         if let Some(files) = win::clipboard_files(self.hwnd) {
             if let Some(f) = files.into_iter().next() {
-                self.open_path(f);
+                // (a file on a sleeping NAS is reached by a worker)
+                self.open_arg(&f.to_string_lossy());
                 return;
             }
         }
@@ -5268,7 +5293,7 @@ impl App {
             let t = t.trim().trim_matches('"').to_string();
             if media::is_url(&t) {
                 self.open_url(t);
-            } else if Path::new(&t).exists() {
+            } else if util::on_network(&t) || Path::new(&t).exists() {
                 self.open_arg(&t);
             } else {
                 self.osd(tx("In der Zwischenablage ist kein Link und keine Datei", "The clipboard holds no link or file"), '\u{E783}');

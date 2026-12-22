@@ -112,9 +112,18 @@ impl Pool {
         self.q.cv.notify_one();
     }
 
-    /// Drops waiting jobs whose picture is no longer wanted.
-    pub fn retain(&self, keep: impl Fn(&Job) -> bool) {
-        self.q.jobs.lock().unwrap().retain(|j| keep(j));
+    /// Drops waiting jobs whose picture is no longer wanted; gives back the ones dropped.
+    pub fn retain(&self, keep: impl Fn(&Job) -> bool) -> Vec<Job> {
+        let mut q = self.q.jobs.lock().unwrap();
+        let mut gone = Vec::new();
+        for j in std::mem::take(&mut *q) {
+            if keep(&j) {
+                q.push_back(j);
+            } else {
+                gone.push(j);
+            }
+        }
+        gone
     }
 }
 

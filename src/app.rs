@@ -2126,7 +2126,16 @@ impl App {
                 keep.push(e.path.clone());
             }
         }
-        self.pool.retain(|j| keep.contains(&j.path));
+        // a dropped job no longer counts as loading: coming back asks again
+        for j in self.pool.retain(|j| keep.contains(&j.path)) {
+            if let Some(p) = self.pics.iter_mut().find(|p| p.path == j.path) {
+                if j.fit.is_none() {
+                    p.full_pending = false;
+                } else if p.pending == Some(j.id) {
+                    p.pending = None;
+                }
+            }
+        }
         for p in keep.iter().skip(1) {
             let have = self.pics.iter().any(|x| &x.path == p && (x.bmp.is_some() || x.pending.is_some()));
             if !have {

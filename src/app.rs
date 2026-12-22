@@ -1627,6 +1627,7 @@ impl App {
                     self.fail(tx("In diesem Archiv ist nichts, das sich anzeigen lässt", "There is nothing to show in this archive").into());
                     return;
                 };
+                self.close_grid();
                 self.archive = Some((arc, dir));
                 self.stop_watching();
                 self.list = list;
@@ -2321,6 +2322,7 @@ impl App {
     }
 
     pub fn open_url(&mut self, url: String) {
+        self.close_grid();
         // a document shown (its preview holds the file) and a live photo's film end here
         self.close_doc();
         self.live = None;
@@ -2370,6 +2372,7 @@ impl App {
         }
         if path.is_dir() && media::disc(&path).is_some() {
             let e = media::Entry::new(path.clone(), Kind::Video, 0, 0);
+            self.close_grid();
             self.archive = None;
             self.list = vec![e.clone()];
             self.idx = 0;
@@ -2387,6 +2390,9 @@ impl App {
             }
             return;
         }
+        // the overview goes with the list it shows: its choice and its groups of equal files
+        // would belong to other files (Del would take one that is not on screen)
+        self.close_grid();
         self.archive = None;
         let dir = path.parent().map(Path::to_path_buf);
         let same_dir = dir.is_some() && dir == self.list_dir;
@@ -2484,6 +2490,7 @@ impl App {
             list.retain(|e| e.kind.is_media());
         }
         if let Some(first) = list.first().cloned() {
+            self.close_grid();
             self.archive = None;
             self.list = list;
             self.watch(&dir);
@@ -5049,6 +5056,7 @@ impl App {
             self.open_path(p);
             return;
         }
+        self.close_grid();
         self.archive = None;
         let n = list.len();
         let first = list[0].clone();

@@ -53,8 +53,8 @@ pub enum Read {
     Rows(Vec<(String, String)>),
     /// the turn was written into the file (true: the JPEG way, without loss)
     Turned(Result<bool, String>),
-    /// a picture (or, `true`, a video's still) ready for the clipboard
-    Copied(Option<Vec<u8>>, bool),
+    /// a picture (or, `true`, a video's still) ready for the clipboard, with its request number
+    Copied(Option<Vec<u8>>, bool, u64),
     /// "Save as" wrote to this file (or why not)
     SavedAs(PathBuf, Result<(), String>),
     /// a font file was read once (from then on Windows has it at hand)
@@ -743,6 +743,8 @@ pub struct App {
     turning: Option<PathBuf>,
     /// "Save as" still writing (the target)
     saving_as: Option<PathBuf>,
+    /// the newest Ctrl+C: an older copy that finishes later must not replace it
+    copy_seq: u64,
     /// where the stills being written by mpv go: for the clipboard, to keep
     frame_copy: Option<PathBuf>,
     frame_save: Option<PathBuf>,
@@ -974,6 +976,7 @@ impl App {
             rows_asked: None,
             turning: None,
             saving_as: None,
+            copy_seq: 0,
             frame_copy: None,
             frame_save: None,
             ocr_rx,
@@ -1149,9 +1152,12 @@ impl App {
                 },
                 Read::Turned(r) => self.turned(path, r),
                 Read::SavedAs(dest, r) => self.saved_as(dest, r),
-                Read::Copied(dib, frame) => {
+                Read::Copied(dib, frame, seq) => {
                     if frame {
                         self.frame_copy = None;
+                    }
+                    if seq != self.copy_seq {
+                        return;
                     }
                     if dib.is_some_and(|d| win::put_dib(self.hwnd, &d)) {
                         self.osd(if frame { tx("Standbild kopiert", "Frame copied") } else { tx("Bild kopiert", "Picture copied") }, '\u{E8C8}');
@@ -3845,11 +3851,13 @@ impl App {
         } else if id == FRAME_COPY_REPLY {
             // read on a worker; the next Ctrl+C waits until it is on the clipboard
             self.frame_copy = Some(path.clone());
-            self.read_in_background(&path, |p| {
+            self.copy_seq += 1;
+            let seq = self.copy_seq;
+            self.read_in_background(&path, move |p| {
                 unsafe {
                     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
                 }
-                Read::Copied(win::dib_of(p, 0, false), true)
+                Read::Copied(win::dib_of(p, 0, false), true, seq)
             });
         } else {
             self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), path.to_string_lossy()), '\u{E74E}');
@@ -4724,13 +4732,19 @@ impl App {
     fn copy_image(&mut self) {
         let Some(c) = self.cur.clone() else { return };
         if self.mode == Mode::Picture {
-            // a big picture on a network drive takes seconds: read and turned on a worker
+            // a big picture on a network drive takes seconds: read and turned on a worker; a held
+            // key starts no more (each would hold the whole picture twice)
+            if self.key_repeat {
+                return;
+            }
+            self.copy_seq += 1;
+            let seq = self.copy_seq;
             let (rot, flip) = (self.rot, self.flip);
             self.read_in_background(&c.path, move |p| {
                 unsafe {
                     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
                 }
-                Read::Copied(win::dib_of(p, rot, flip), false)
+                Read::Copied(win::dib_of(p, rot, flip), false, seq)
             });
         } else if self.mode == Mode::Player && self.play.has_video {
             // a still of the current frame

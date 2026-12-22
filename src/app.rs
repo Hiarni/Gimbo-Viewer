@@ -2058,7 +2058,8 @@ impl App {
 
     /// Opens a file (its folder becomes the list) or the first media file of a folder.
     pub fn open_path(&mut self, path: PathBuf) {
-        self.archive = None;
+        // (the archive shown stays marked as such until something else is shown: a folder opened
+        // from it may bring nothing, and its pages must stay protected meanwhile)
         // whatever is opened now wins over a folder still being read
         self.opening_dir = None;
         self.later.clear();
@@ -2073,6 +2074,7 @@ impl App {
         }
         if path.is_dir() && media::disc(&path).is_some() {
             let e = media::Entry::new(path.clone(), Kind::Video, 0, 0);
+            self.archive = None;
             self.list = vec![e.clone()];
             self.idx = 0;
             self.list_dir = None;
@@ -2089,6 +2091,7 @@ impl App {
             }
             return;
         }
+        self.archive = None;
         let dir = path.parent().map(Path::to_path_buf);
         let same_dir = dir.is_some() && dir == self.list_dir;
         if same_dir {
@@ -2178,6 +2181,7 @@ impl App {
             list.retain(|e| e.kind.is_media());
         }
         if let Some(first) = list.first().cloned() {
+            self.archive = None;
             self.list = list;
             self.watch(&dir);
             self.list_dir = Some(dir);

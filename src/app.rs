@@ -1114,9 +1114,8 @@ impl App {
                 break;
             }
             match self.read_rx.recv_timeout(std::time::Duration::from_secs_f64(left)) {
-                Ok((path, Read::Turned(r))) => self.turned(path, r),
-                Ok((_, Read::SavedAs(dest, r))) => self.saved_as(dest, r),
-                Ok(_) => {}
+                // the rest as usual: a text or a copy that arrives meanwhile is not lost
+                Ok((path, r)) => self.take_read(path, r),
                 Err(_) => break,
             }
         }
@@ -1124,6 +1123,12 @@ impl App {
 
     pub fn on_read(&mut self) {
         while let Ok((path, r)) = self.read_rx.try_recv() {
+            self.take_read(path, r);
+        }
+    }
+
+    fn take_read(&mut self, path: PathBuf, r: Read) {
+        {
             let is_cur = self.cur.as_ref().is_some_and(|c| c.path == path);
             match r {
                 Read::Text(t) if is_cur && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) => match t {
@@ -4536,6 +4541,10 @@ impl App {
         use crate::update::Status;
         let st = self.upd.lock().unwrap().status.clone();
         match st {
+            // a turn or "Save as" still writing: the window would wait for it, frozen
+            Status::Available(_) if self.turning.is_some() || self.saving_as.is_some() => {
+                self.osd(tx("Es wird noch gespeichert, gleich noch einmal versuchen", "Still saving, try again in a moment"), '\u{E783}');
+            }
             Status::Available(r) if r.signed => {
                 let reopen = self.cur.as_ref().map(|c| c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned()));
                 self.save_all(false);
@@ -4554,8 +4563,12 @@ impl App {
 
     /// `swap`: a loaded update goes in place (not while Windows shuts down: copying may be cut off).
     pub fn save_all(&mut self, swap: bool) {
-        self.finish_writing();
+        // the place in the video first, then silence: waiting for a save must not play on unseen
         self.leave_current();
+        if let Some(m) = &self.mpv {
+            m.set_flag("pause", true);
+        }
+        self.finish_writing();
         if swap {
             crate::update::apply_staged(&self.upd);
         }

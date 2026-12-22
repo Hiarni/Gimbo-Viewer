@@ -22,6 +22,7 @@ const FMT_NODE_ARRAY: c_int = 7;
 const FMT_NODE_MAP: c_int = 8;
 
 const EV_SHUTDOWN: c_int = 1;
+const EV_COMMAND_REPLY: c_int = 5;
 const EV_START_FILE: c_int = 6;
 const EV_END_FILE: c_int = 7;
 const EV_FILE_LOADED: c_int = 8;
@@ -162,7 +163,9 @@ unsafe fn read_node(n: &RawNode, depth: u32) -> Node {
 struct RawEndFile {
     reason: c_int,
     error: c_int,
+    playlist_entry_id: i64,
 }
+
 
 #[allow(clippy::type_complexity)]
 struct Api {
@@ -278,7 +281,10 @@ pub enum Event {
     Prop(u64, Val),
     StartFile,
     FileLoaded,
-    EndFile { reason: i32, error: i32 },
+    /// `entry`: mpv's playlist entry id (grows with every file loaded)
+    EndFile { reason: i32, error: i32, entry: i64 },
+    /// the answer to `command_reply`: the result (`loadfile`: its new entry id)
+    CommandReply { id: u64, error: i32, result: Node },
     VideoReconfig,
     AudioReconfig,
     Seek,
@@ -378,6 +384,14 @@ impl Mpv {
         self.command_async(args);
     }
 
+    /// Like `command`; the answer comes as `Event::CommandReply` with `id`.
+    pub fn command_reply(&self, id: u64, args: &[&str]) {
+        let (_o, p) = Self::argv(args);
+        unsafe {
+            (self.api.command_async)(self.h, id, p.as_ptr());
+        }
+    }
+
     pub fn command_async(&self, args: &[&str]) {
         let (_o, p) = Self::argv(args);
         unsafe {
@@ -429,10 +443,15 @@ impl Mpv {
                 0 => return None,
                 EV_SHUTDOWN => Event::Shutdown,
                 EV_START_FILE => Event::StartFile,
+                EV_COMMAND_REPLY => Event::CommandReply {
+                    id: e.reply_userdata,
+                    error: e.error,
+                    result: if e.data.is_null() { Node::None } else { unsafe { read_node(&*(e.data as *const RawNode), 0) } },
+                },
                 EV_FILE_LOADED => Event::FileLoaded,
                 EV_END_FILE => {
                     let d = unsafe { &*(e.data as *const RawEndFile) };
-                    Event::EndFile { reason: d.reason, error: d.error }
+                    Event::EndFile { reason: d.reason, error: d.error, entry: d.playlist_entry_id }
                 }
                 EV_VIDEO_RECONFIG => Event::VideoReconfig,
                 EV_AUDIO_RECONFIG => Event::AudioReconfig,

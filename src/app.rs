@@ -604,7 +604,10 @@ pub struct App {
     /// the song whose cover the thumbnail thread is making
     cover_want: Option<PathBuf>,
     /// files handed to mpv that have not started yet: an error until then is an older file's
-    mpv_starting: u32,
+    /// loads sent to mpv and not yet answered
+    mpv_loads: u32,
+    /// mpv's entry id of the file last asked for: errors of older entries are not shown
+    mpv_entry: i64,
     // window
     pub ui: Ui,
     pub fullscreen: bool,
@@ -690,6 +693,8 @@ pub struct Cover {
     pub blur: Option<ID2D1Bitmap1>,
 }
 
+/// the answer to a `loadfile` (property ids are small, this one cannot meet them)
+const LOAD_REPLY: u64 = 0x4C4F_4144;
 pub const PROP_TIME: u64 = 1;
 const PROP_DURATION: u64 = 2;
 const PROP_PAUSE: u64 = 3;
@@ -780,7 +785,8 @@ impl App {
             thumb_used: Default::default(),
             cover: None,
             cover_want: None,
-            mpv_starting: 0,
+            mpv_loads: 0,
+            mpv_entry: 0,
             ui: Ui {
                 mx: -1.0,
                 my: -1.0,
@@ -2968,13 +2974,14 @@ impl App {
         m.set_str("ab-loop-a", "no");
         m.set_str("ab-loop-b", "no");
         m.set_flag("pause", false);
-        self.mpv_starting += 1;
+        // errors count from the entry this load makes on (its id comes with the answer)
+        self.mpv_loads += 1;
         // a DVD or Blu-ray (image or folder) plays through its own protocol
         if let Some((proto, dev)) = media::disc(Path::new(url)) {
             m.set_str(if proto == "dvd" { "dvd-device" } else { "bluray-device" }, &dev.to_string_lossy());
-            m.command(&["loadfile", &format!("{proto}://"), "replace"]);
+            m.command_reply(LOAD_REPLY, &["loadfile", &format!("{proto}://"), "replace"]);
         } else {
-            m.command(&["loadfile", url, "replace"]);
+            m.command_reply(LOAD_REPLY, &["loadfile", url, "replace"]);
         }
         if start > 0.0 {
             self.osd_text(format!("{} {}", tx("Fortgesetzt bei", "Resumed at"), util::fmt_time(start)), '\u{E768}');
@@ -3101,7 +3108,17 @@ impl App {
             Event::StartFile => {
                 p.loaded = false;
                 p.error = None;
-                self.mpv_starting = self.mpv_starting.saturating_sub(1);
+            }
+            Event::CommandReply { id, error, result } => {
+                if id == LOAD_REPLY {
+                    // every load gets exactly one answer, in the order sent: the last one names
+                    // the file now wanted (a playlist file's entries come after it)
+                    self.mpv_loads = self.mpv_loads.saturating_sub(1);
+                    if self.mpv_loads == 0 {
+                        self.mpv_entry = if error < 0 { 0 } else { result.get("playlist_entry_id").i64() };
+                    }
+                }
+                repaint = false;
             }
             Event::FileLoaded => {
                 p.loaded = true;
@@ -3112,9 +3129,9 @@ impl App {
                     util::trace(&format!("Wiedergabe bereit nach {:.1} ms seit Öffnen", (util::now() - c.opened) * 1000.0));
                 }
             }
-            Event::EndFile { reason, error } => {
-                if reason == mpv::END_ERROR && self.mpv_starting > 0 {
-                    // the file before failed just as the next one was asked for
+            Event::EndFile { reason, error, entry } => {
+                if reason == mpv::END_ERROR && (self.mpv_loads > 0 || entry < self.mpv_entry) {
+                    // a file before failed just as the next one was asked for
                     util::trace(&format!("mpv Fehler {error} der vorigen Datei"));
                 } else if reason == mpv::END_ERROR && self.mode == Mode::Player {
                     util::trace(&format!("mpv Fehler {error}"));
@@ -3136,7 +3153,8 @@ impl App {
             Event::Seek => {}
             Event::Shutdown => {
                 self.mpv = None;
-                self.mpv_starting = 0;
+                self.mpv_loads = 0;
+                self.mpv_entry = 0;
                 self.boost = 0.0;
                 self.mpv_state = MpvState::Off;
             }

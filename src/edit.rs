@@ -195,8 +195,8 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
 }
 
 /// The picture as it is on screen (EXIF orientation, turn, mirror) as 32 bit BGRA rows, top
-/// first: for the clipboard.
-pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8>)> {
+/// first: for the clipboard. `color`: from its own colour profile to sRGB, as the view does.
+pub fn upright_bgra(src: &Path, rot: u8, flip: bool, color: bool) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let w = WStr::new(src);
@@ -210,7 +210,8 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8
             return None;
         }
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
-        let source = crate::decode::upright(&f, frame.into(), o).ok()?;
+        let own = if color { crate::decode::to_srgb(&f, &frame, &frame.cast().ok()?, &mut String::new()) } else { None };
+        let source = crate::decode::upright(&f, own.unwrap_or(frame.into()), o).ok()?;
         let conv = f.CreateFormatConverter().ok()?;
         conv.Initialize(&source, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
         let (mut cw, mut ch) = (0, 0);
@@ -241,7 +242,9 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let colors = if colour { color_contexts(&f, &frame) } else { Vec::new() };
         let same_jpeg = container == GUID_ContainerFormatJpeg && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatJpeg);
         let blocks: Option<IWICMetadataBlockReader> = if exif && same_jpeg { frame.cast().ok() } else { None };
-        let mut source = crate::decode::upright(&f, frame.into(), o).map_err(e)?;
+        // a BMP takes no profile along: its colours are turned into sRGB instead
+        let own = if container == GUID_ContainerFormatBmp { crate::decode::to_srgb(&f, &frame, &frame.cast().map_err(e)?, &mut String::new()) } else { None };
+        let mut source = crate::decode::upright(&f, own.unwrap_or(frame.into()), o).map_err(e)?;
         if let Some((x, y, cw, ch)) = crop {
             let (mut sw, mut sh) = (0u32, 0u32);
             source.GetSize(&mut sw, &mut sh).map_err(e)?;
@@ -495,9 +498,9 @@ mod tests {
         // one without transparency is turned: 2 × 2 with red, green, blue, grey
         let solid = d.join("solid.bmp");
         std::fs::write(&solid, bmp_v5(false)).unwrap();
-        let before = super::upright_bgra(&solid, 1, false).unwrap();
+        let before = super::upright_bgra(&solid, 1, false, false).unwrap();
         assert_eq!(super::save_rotation(&solid, 1, false), Ok(false));
-        assert_eq!(super::upright_bgra(&solid, 0, false).unwrap(), before);
+        assert_eq!(super::upright_bgra(&solid, 0, false, false).unwrap(), before);
         // but not one with a colour profile inside, nor something else named .bmp
         let mut own = bmp_v5(false);
         own[14 + 56..14 + 60].copy_from_slice(&0x4D42_4544u32.to_le_bytes());
@@ -678,8 +681,8 @@ mod tests {
         };
         // the clipboard gets the picture upright and turned like the view
         let flat0 = write("quer.png", GUID_WICPixelFormat8bppGray, 8);
-        assert_eq!(super::upright_bgra(&flat0, 0, false).map(|p| (p.0, p.1)), Some((4, 2)));
-        assert_eq!(super::upright_bgra(&flat0, 1, false).map(|p| (p.0, p.1)), Some((2, 4)));
+        assert_eq!(super::upright_bgra(&flat0, 0, false, false).map(|p| (p.0, p.1)), Some((4, 2)));
+        assert_eq!(super::upright_bgra(&flat0, 1, false, false).map(|p| (p.0, p.1)), Some((2, 4)));
         let deep = write("tief.png", GUID_WICPixelFormat16bppGray, 16);
         let before = std::fs::read(&deep).unwrap();
         assert!(super::save_rotation(&deep, 1, false).is_err());

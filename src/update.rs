@@ -222,10 +222,34 @@ pub fn sha256(data: &[u8]) -> Option<[u8; 32]> {
     unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out).is_ok().then_some(out) }
 }
 
+/// Files being read for their sum just now.
+static OPEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+struct Open;
+
+impl Open {
+    fn new() -> Self {
+        OPEN.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether a file is still held open for its sum (a stick about to be removed waits for that).
+pub fn reading() -> bool {
+    OPEN.load(Ordering::SeqCst) > 0
+}
+
 /// SHA-256 of a whole file; None when it cannot be read, or as soon as `stop` says so (asked
 /// every MB: a film of 30 GB takes minutes and is held open meanwhile).
 pub fn sha256_file(path: &Path, stop: &dyn Fn() -> bool) -> Option<String> {
     use std::io::Read;
+    let _open = Open::new();
     let mut f = std::fs::File::open(path).ok()?;
     unsafe {
         let mut h = BCRYPT_HASH_HANDLE::default();

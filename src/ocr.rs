@@ -149,7 +149,7 @@ mod tests {
             got.CopyToBuffer(&buf).unwrap();
             let mut bytes = vec![0u8; (w * h * 4) as usize];
             DataReader::FromBuffer(&buf).unwrap().ReadBytes(&mut bytes).unwrap();
-            let want = crate::edit::upright_bgra(f, rot, flip).unwrap();
+            let want = crate::edit::upright_bgra(f, rot, flip, false).unwrap();
             assert_eq!((w, h, bytes), want, "{} {rot} {flip}", f.display());
         }
         let _ = std::fs::remove_dir_all(&d);

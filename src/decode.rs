@@ -397,7 +397,7 @@ pub(crate) fn icc_name(icc: &[u8]) -> Option<String> {
 }
 
 /// Colour transform to sRGB when the picture carries an ICC profile that is not sRGB.
-fn to_srgb(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, src: &IWICBitmapSource, profile: &mut String) -> Option<IWICBitmapSource> {
+pub fn to_srgb(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, src: &IWICBitmapSource, profile: &mut String) -> Option<IWICBitmapSource> {
     let ctx = srgb_source_ctx(f, frame, profile)?;
     srgb_transform(f, src, &ctx)
 }
@@ -928,6 +928,12 @@ mod tests {
         let (seen, name) = first_pixel(&jpg, true);
         assert_eq!(name, "Display P3");
         assert!(seen[2] > raw[2] + 8 && seen[1] + 5 < raw[1], "{raw:?} {seen:?}");
+        // copied, and saved as a BMP (which holds no profile), it looks the same
+        let px = |p: &std::path::Path, color| crate::edit::upright_bgra(p, 0, false, color).unwrap().2[..3].to_vec();
+        assert_eq!(px(&jpg, true), seen);
+        assert_eq!(px(&jpg, false), raw);
+        crate::edit::save_as(&jpg, &bmp, None, 0, false).unwrap();
+        assert_eq!(px(&bmp, false), seen);
         // its tables point nowhere
         let mut bad = p3.to_vec();
         bad[132 + 3 * 12 + 4..132 + 9 * 12].fill(0xEE);

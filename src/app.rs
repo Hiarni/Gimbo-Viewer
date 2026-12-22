@@ -2248,7 +2248,8 @@ impl App {
     }
 
     /// A checksum still being worked out is given up: it would read a large file to its end and
-    /// hold it open (a stick could not be removed). A finished one stays.
+    /// hold it open (a stick could not be removed). A finished one stays. (Not in
+    /// `leave_current`, which also runs every minute while a film plays, to keep its place.)
     fn drop_checksum(&mut self) {
         if let Ok(mut g) = self.checksum.lock() {
             if g.as_ref().is_some_and(|(_, sum)| sum.is_none()) {
@@ -2289,7 +2290,10 @@ impl App {
         let Some(bmp) = p.bmp.clone() else { return };
         self.compare = Some(Compare { name: c.name.clone(), path: c.path.clone(), bmp: Some(bmp), asked_again: false, w: p.full_w, h: p.full_h });
         self.reset_view(true);
-        self.osd(tx("Vergleich: Pfeiltasten wählen das andere Bild · K beendet", "Compare: arrows pick the other picture · K ends"), '\u{E89F}');
+        self.osd(&match crate::keys::shown(&self.s, "K") {
+            k if k.is_empty() => tx("Vergleich: Pfeiltasten wählen das andere Bild", "Compare: arrows pick the other picture").to_string(),
+            k => format!("{} · {k} {}", tx("Vergleich: Pfeiltasten wählen das andere Bild", "Compare: arrows pick the other picture"), tx("beendet", "ends")),
+        }, '\u{E89F}');
         // straight to the next picture, so there are two to see
         if let Some(i) = (1..self.list.len()).map(|d| (self.idx + d) % self.list.len()).find(|&i| self.list[i].kind == Kind::Image) {
             self.go_to(i);
@@ -2355,6 +2359,9 @@ impl App {
         self.opening_dir = None;
         self.later.clear();
         self.leave_current();
+        self.drop_checksum();
+        // a text or 3D model still being read is not wanted any more
+        crate::docs::TEXT_WANTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.list = Vec::new();
         self.list_dir = None;
         self.cur = Some(Cur {
@@ -2675,7 +2682,6 @@ impl App {
 
     /// Stores where a video was left and stops what plays.
     fn leave_current(&mut self) {
-        self.drop_checksum();
         if let Some(cur) = &self.cur {
             // (not one from an archive: its unpacked copy goes away with the cache)
             if self.mode == Mode::Player && !self.play.still && self.play.loaded && !from_cache(&cur.path) {
@@ -2692,6 +2698,7 @@ impl App {
 
     pub fn show_entry(&mut self, e: Entry) {
         self.leave_current();
+        self.drop_checksum();
         self.reaching = None;
         // a text still being read for the file before is not wanted any more
         crate::docs::TEXT_WANTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4454,7 +4461,7 @@ impl App {
                 unsafe {
                     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
                 }
-                Read::Copied(win::dib_of(p, 0, false), true, seq)
+                Read::Copied(win::dib_of(p, 0, false, false), true, seq)
             });
         } else {
             self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), path.to_string_lossy()), '\u{E74E}');
@@ -5017,6 +5024,11 @@ impl App {
         if let Some(gr) = &mut self.grid {
             gr.scanning = false;
         }
+        // (they look after every MB)
+        let until = util::now() + 2.0;
+        while crate::update::reading() && util::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let Some(w) = self.watch_stop.take() else { return };
         if let Some(d) = self.watched.take() {
             self.watch_paused = Some((d, w.note.clone()));
@@ -5024,7 +5036,6 @@ impl App {
         self.watch_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         w.stop.set();
         // (a big folder on a slow card being listed just now may take this long)
-        let until = util::now() + 2.0;
         while !w.done.load(std::sync::atomic::Ordering::Acquire) && util::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -5397,6 +5408,7 @@ impl App {
         // (nor start what a network path still being reached would open)
         self.reaching = None;
         self.leave_current();
+        self.drop_checksum();
         if self.turning.is_some() || self.saving_as.is_some() {
             if let Some(m) = &self.mpv {
                 m.set_flag("pause", true);
@@ -5567,12 +5579,12 @@ impl App {
             }
             self.copy_seq += 1;
             let seq = self.copy_seq;
-            let (rot, flip) = (self.rot, self.flip);
+            let (rot, flip, color) = (self.rot, self.flip, self.s.color_manage);
             self.read_in_background(&c.path, move |p| {
                 unsafe {
                     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
                 }
-                Read::Copied(win::dib_of(p, rot, flip), false, seq)
+                Read::Copied(win::dib_of(p, rot, flip, color), false, seq)
             });
         } else if self.mode == Mode::Player && self.play.has_video {
             // a still of the current frame
@@ -5658,6 +5670,9 @@ impl App {
         }
         // another tile of the overview: what plays or shows now stays as it is
         let is_cur = self.cur.as_ref().is_none_or(|c| c.path == path);
+        if is_cur {
+            self.drop_checksum();
+        }
         // release the file: the player may hold it open (its place is kept, should Windows refuse)
         let stopped = is_cur && self.mode == Mode::Player;
         if stopped {

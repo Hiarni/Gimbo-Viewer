@@ -138,6 +138,9 @@ fn main() {
     let maximized = s.maximized && own.is_none();
     let (hwnd, video) = win::create(x, y, w, h, on_top);
     win::set_ui_size(hwnd, s.ui_size);
+    if !maximized {
+        win::at_least_min(hwnd);
+    }
     util::trace("Fenster angelegt");
 
     let mut app = Box::new(app::App::new(hwnd, video, s));

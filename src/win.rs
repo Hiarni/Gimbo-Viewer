@@ -407,22 +407,32 @@ pub fn update_ui_size(a: &mut App) {
     a.keep_zoom(k);
     resized(a);
     if !a.fullscreen && a.pip.is_none() && !unsafe { IsZoomed(a.hwnd).as_bool() } {
-        let s = dpi_scale(a.hwnd);
-        let mut r = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(a.hwnd, &mut r);
-        }
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let (nw, nh) = (w.max((MIN_DIP.0 * s) as i32), h.max((MIN_DIP.1 * s) as i32));
-        if (nw, nh) != (w, h) {
-            let (x, y, nw, nh) = fit_into(monitor_info(a.hwnd).rcWork, (r.left, r.top, nw, nh));
-            unsafe {
-                let _ = SetWindowPos(a.hwnd, None, x, y, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-        }
+        at_least_min(a.hwnd);
     }
     a.redraw();
 }
+
+/// Makes a window too small for the interface as large as it has to be.
+pub fn at_least_min(hwnd: HWND) {
+    let s = dpi_scale(hwnd);
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let (nw, nh) = (w.max((MIN_DIP.0 * s) as i32), h.max((MIN_DIP.1 * s) as i32));
+    if (nw, nh) != (w, h) {
+        let (x, y, nw, nh) = fit_into(monitor_info(hwnd).rcWork, (r.left, r.top, nw, nh));
+        unsafe {
+            let _ = SetWindowPos(hwnd, None, x, y, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// The window is being moved or sized with the mouse.
+static MOVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The screen the window was on last.
+static SCREEN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// The smallest window the interface fits in.
 const MIN_DIP: (f32, f32) = (480.0, 300.0);
@@ -495,7 +505,12 @@ pub fn toggle_pip(a: &mut App) {
             let x = if a.s.pip_corner % 2 == 0 { wa.right - w - m } else { wa.left + m };
             let y = if a.s.pip_corner < 2 { wa.bottom - h - m } else { wa.top + m };
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
-            a.osd(tx("Bild in Bild · Strg+P zurück", "Picture in picture · Ctrl+P back"), '\u{E944}');
+            let name = tx("Bild in Bild", "Picture in picture");
+            let text = match crate::keys::shown(&a.s, tx("Strg+P", "Ctrl+P")) {
+                k if k.is_empty() => name.to_string(),
+                k => format!("{name} · {k} {}", tx("zurück", "back")),
+            };
+            a.osd(&text, '\u{E944}');
         }
     }
     a.after_layout_change();
@@ -651,7 +666,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     update_ui_size(a);
                 }
             }
+            WM_ENTERSIZEMOVE => MOVING.store(true, std::sync::atomic::Ordering::Relaxed),
+            WM_MOVE => {
+                // put on another screen by key (Win+Shift+arrow): "Auto" follows there too; with
+                // the mouse it waits until the window is let go
+                let m = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize;
+                if !MOVING.load(std::sync::atomic::Ordering::Relaxed) && !IsIconic(hwnd).as_bool() {
+                    let before = SCREEN.swap(m, std::sync::atomic::Ordering::Relaxed);
+                    if before != 0 && before != m {
+                        if let Some(a) = app() {
+                            update_ui_size(a);
+                        }
+                    }
+                }
+            }
             WM_EXITSIZEMOVE => {
+                MOVING.store(false, std::sync::atomic::Ordering::Relaxed);
                 if let Some(a) = app() {
                     a.user_sized = true;
                     a.first_media = false;
@@ -1277,8 +1307,8 @@ pub fn clipboard_files(hwnd: HWND) -> Option<Vec<PathBuf>> {
 /// The picture at full resolution as a device-independent bitmap, as it is on screen (EXIF orientation, `rot` quarter turns, mirror).
 /// The picture as the clipboard takes it (a DIB, upright as on screen); read and turned on a
 /// worker, a big picture takes a moment.
-pub fn dib_of(path: &Path, rot: u8, flip: bool) -> Option<Vec<u8>> {
-    let (w, h, px) = crate::edit::upright_bgra(path, rot, flip)?;
+pub fn dib_of(path: &Path, rot: u8, flip: bool, color: bool) -> Option<Vec<u8>> {
+    let (w, h, px) = crate::edit::upright_bgra(path, rot, flip, color)?;
     let header = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
         biWidth: w as i32,

@@ -4034,6 +4034,7 @@ impl App {
         }
         self.thumb_cache.clear();
         self.thumb_wanted.borrow_mut().clear();
+        self.drop_other_bitmaps();
         if self.cover.take().is_some() {
             self.load_cover();
         }
@@ -4047,10 +4048,25 @@ impl App {
     }
 
     /// GPU bitmaps are gone with the device: decode what is on screen again.
+    /// Pictures of the old graphics device the new one cannot draw (drawing one fails the whole
+    /// frame): PDF pages are asked for again, the seek-bar picture comes with the next hover.
+    fn drop_other_bitmaps(&mut self) {
+        if let Some(Doc::Pdf(v)) = &mut self.doc {
+            v.bmps.clear();
+            v.asked.clear();
+        }
+        self.seek_bmp = None;
+        if let Some(p) = &mut self.seek_prev {
+            p.asked = None;
+        }
+        self.compare = None;
+    }
+
     pub fn device_lost(&mut self) {
         self.pics.clear();
         self.thumb_cache.clear();
         self.thumb_wanted.borrow_mut().clear();
+        self.drop_other_bitmaps();
         self.cover = None;
         self.svg = None;
         if let Some(c) = self.cur.clone() {

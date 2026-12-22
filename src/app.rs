@@ -3469,6 +3469,10 @@ impl App {
                     if let Val::Node(n) = v {
                         self.read_tracks(&n);
                         self.play.track_raw = n;
+                        // a video file that turns out to hold only sound: its cover now
+                        if self.play.loaded && self.cover.is_none() && self.cover_want.is_none() {
+                            self.load_cover();
+                        }
                     }
                 }
                 PROP_CHAPTERS => {
@@ -3636,10 +3640,18 @@ impl App {
     }
 
     fn load_cover(&mut self) {
-        if self.play.has_video || self.play.still {
+        // a video (its size may come only after loading, so has_video is still false then) has
+        // its picture: no 600 px cover from Explorer, which would read the whole file on a NAS
+        let video_track = self.play.tracks.iter().any(|t| t.kind == "video" && t.selected && !t.albumart);
+        if self.play.has_video || self.play.still || video_track {
             return;
         }
         let Some(cur) = &self.cur else { return };
+        // a video file: its tracks come after loading (not yet marked chosen then); asked again
+        // once they say it holds only sound
+        if cur.kind == Kind::Video && (self.play.tracks.is_empty() || self.play.tracks.iter().any(|t| t.kind == "video" && !t.albumart)) {
+            return;
+        }
         if cur.url.is_some() {
             return;
         }

@@ -2888,7 +2888,7 @@ impl App {
             Hit::SettingRow(i) | Hit::Setting(i) if self.ui.cut.contains(&h) => {
                 let r = rows();
                 let row = r.get(if matches!(h, Hit::Setting(_)) { i / 16 } else { i })?;
-                Some((pick(row.label).to_string(), pick(row.desc).to_string(), pick(row.key).to_string()))
+                Some((pick(row.label).to_string(), self.conflict_text(row, false).unwrap_or_else(|| pick(row.desc).to_string()), pick(row.key).to_string()))
             }
             _ => None,
         }
@@ -3098,7 +3098,7 @@ impl App {
         let rows = rows();
         let mut ty = top + 12.0;
         // in a low window the tabs move closer together, so all of them stay inside
-        let step = ((fr.bottom - ty - 8.0) / TABS.len() as f32).clamp(22.0, 38.0);
+        let step = ((fr.bottom - ty - 8.0) / TABS.len() as f32).clamp(16.0, 38.0);
         let th = step - 2.0;
         for (i, (name, glyph)) in TABS.iter().enumerate() {
             let tr = rect(fr.left + 10.0, ty, nav_w - 20.0, th);
@@ -3192,27 +3192,47 @@ impl App {
     }
 
     /// The caps of an action's keys: text, width, click code (0/1 its keys, 2 a new one,
-    /// 4 take the recorded one away) and whether it is being recorded.
-    fn key_caps(&self, g: &Gfx, ci: usize) -> Vec<(String, f32, usize, bool)> {
+    /// 4 take the recorded one away) and whether it is being recorded. `room`: what the row has
+    /// for its name and them.
+    fn key_caps(&self, g: &Gfx, ci: usize, room: f32) -> Vec<(String, f32, usize, bool)> {
         let list = crate::keys::keys_of(&self.s, ci);
         let rec = self.ui.key_rec.filter(|r| r.0 == ci).map(|r| r.1);
-        let press = tx("Taste drücken … Esc bricht ab", "Press a key … Esc cancels");
+        // a key pressed that belongs to another action: its name only, the question needs the room
+        let asked = self.ui.key_conflict.filter(|c| c.0 == ci);
+        let press = match asked {
+            Some(c) => crate::keys::label(c.2),
+            None if room < 440.0 => tx("Taste …", "Key …").to_string(),
+            None => tx("Taste drücken … Esc bricht ab", "Press a key … Esc cancels").to_string(),
+        };
         let mut out: Vec<(String, usize, bool)> = Vec::new();
         for (k, c) in list.iter().enumerate() {
             let on = rec == Some(k);
-            out.push((if on { press.to_string() } else { crate::keys::label(*c) }, k, on));
+            out.push((if on { press.clone() } else { crate::keys::label(*c) }, k, on));
         }
         if list.len() < 2 {
             let on = rec == Some(list.len());
-            out.push((if on { press.to_string() } else { "+".to_string() }, 2, on));
+            out.push((if on { press } else { "+".to_string() }, 2, on));
         }
         if rec.is_some_and(|r| r < list.len()) {
             out.push(("\u{00D7}".to_string(), 4, false));
+        }
+        if asked.is_some() {
+            out.retain(|c| c.2);
         }
         out.into_iter().map(|(t, code, on)| {
             let w = (g.measure(&t, Font::Small) + 16.0).max(30.0);
             (t, w, code, on)
         }).collect()
+    }
+
+    /// The question under an action's name when the key pressed for it belongs to another one.
+    /// `short`: what to press comes first, the end may be cut off.
+    fn conflict_text(&self, row: &SRow, short: bool) -> Option<String> {
+        let SKind::Keys(ci) = row.kind else { return None };
+        let c = self.ui.key_conflict.filter(|c| c.0 == ci)?;
+        let whose = format!("{} {} „{}“", crate::keys::label(c.2), tx("gehört zu", "belongs to"), pick(crate::keys::CMDS[c.3].name));
+        let how = tx("Eingabe tauscht, Esc bricht ab", "Enter swaps, Esc cancels");
+        Some(if short { format!("{how} · {whose}") } else { format!("{whose} · {how}") })
     }
 
     /// One row of the settings at `y`; returns the y below it.
@@ -3233,6 +3253,9 @@ impl App {
         let room = rr.right - 18.0 - 16.0 - tx0;
         // too little room for all the choices: only the one set, a click takes the next
         let mut one = false;
+        // likewise the button for the present size: only its symbol
+        let take = g.measure(tx("Aktuelle Größe", "Current size"), Font::Small) + 24.0;
+        let small_take = room < 158.0 + take + 130.0;
         let ctrl_w = match &row.kind {
             SKind::Toggle(..) => 40.0,
             SKind::Choice(opts, get, _) => {
@@ -3241,24 +3264,12 @@ impl App {
                 if one { g.measure(pick(opts[get(&s).min(opts.len() - 1)]), Font::SmallSemi) + 44.0 } else { all }
             }
             SKind::Button(de, en, _) => g.measure(tx(de, en), Font::Ui) + 28.0,
-            SKind::Keys(ci) => self.key_caps(g, *ci).iter().map(|c| c.1 + 6.0).sum::<f32>() + 40.0 + 14.0,
-            SKind::Size => 64.0 * 2.0 + 20.0 + 10.0 + g.measure(tx("Aktuelle Größe", "Current size"), Font::Small) + 24.0,
+            SKind::Keys(ci) => self.key_caps(g, *ci, room).iter().map(|c| c.1 + 6.0).sum::<f32>() + 40.0 + 14.0,
+            SKind::Size => 64.0 * 2.0 + 20.0 + 10.0 + if small_take { 32.0 } else { take },
         };
         let text_w = (rr.right - 18.0 - ctrl_w - 16.0 - tx0).max(40.0);
         // a key that belongs to another action: say so under the name
-        let conflict = match row.kind {
-            SKind::Keys(ci) => self.ui.key_conflict.filter(|c| c.0 == ci).map(|c| {
-                let owner = pick(crate::keys::CMDS[c.3].name);
-                format!(
-                    "{} {} „{}“ · {}",
-                    crate::keys::label(c.2),
-                    tx("gehört zu", "belongs to"),
-                    owner,
-                    tx("Eingabe tauscht, Esc bricht ab", "Enter swaps, Esc cancels")
-                )
-            }),
-            _ => None,
-        };
+        let conflict = self.conflict_text(row, false).and_then(|t| if g.measure(&t, Font::Small) > text_w { self.conflict_text(row, true) } else { Some(t) });
         let empty = pick(row.desc).is_empty() && conflict.is_none();
         let (ly, dy) = if empty { (y + rh / 2.0 - 10.0, 0.0) } else if row.sub.is_some() || matches!(row.kind, SKind::Keys(_)) { (y + 4.0, y + 23.0) } else { (y + 8.0, y + 28.0) };
         let label = pick(row.label);
@@ -3276,7 +3287,7 @@ impl App {
         if !empty {
             g.text(desc, Font::Small, rect(tx0, dy, text_w, 18.0), if conflict.is_some() { hex(0xF0B45A) } else { T2.with_a(a) }, Align::Left);
         }
-        if visible && g.measure(desc, Font::Small) > text_w {
+        if visible && (g.measure(desc, Font::Small) > text_w || g.measure(label, Font::Ui) > text_w) {
             self.ui.cut.push(Hit::SettingRow(i));
             self.ui.cut.push(Hit::Setting(i * 16));
         }
@@ -3324,7 +3335,7 @@ impl App {
                 }
             }
             SKind::Keys(ci) => {
-                let caps = self.key_caps(g, *ci);
+                let caps = self.key_caps(g, *ci, room);
                 let off = crate::keys::is_off(&s, *ci);
                 let mut cx = rr.right - 18.0 - ctrl_w;
                 for (text, w, code, rec) in caps {
@@ -3387,7 +3398,11 @@ impl App {
                 let hov = enabled && hv == Hit::SizeTake;
                 g.fill_round(br, 7.0, hexa(0xFFFFFF, if hov { 0.12 } else { 0.07 } * a));
                 g.stroke_round(br, 7.0, STROKE, 1.0);
-                g.text(t, Font::Small, br, T1.with_a(a), Align::Center);
+                if small_take {
+                    g.icon('\u{E9A6}', Font::IconSmall, br.left + 16.0, cy, T1.with_a(a));
+                } else {
+                    g.text(t, Font::Small, br, T1.with_a(a), Align::Center);
+                }
                 if visible && enabled {
                     reg.push((br, Hit::SizeTake));
                 }
@@ -3455,14 +3470,7 @@ impl App {
             news_h += 8.0;
         }
         let bar_h = if matches!(status, Status::Loading { .. } | Status::Installing) { 34.0 } else { 0.0 };
-        let box_h = 64.0 + news_h + bar_h + 60.0;
-        let bx = rect(x, y, cw, box_h);
-        g.fill_round(bx, 8.0, hex(0x1C1F27));
-        g.stroke_round(bx, 8.0, STROKE, 1.0);
-        let visible = |r: &Rect| r.bottom > body.top && r.top < body.bottom;
-        // version line
         let title = format!("Gimbo Viewer {}", env!("CARGO_PKG_VERSION"));
-        g.text(&title, Font::Ui, rect(x + 18.0, y + 11.0, cw * 0.6, 20.0), T1, Align::Left);
         let tw = g.measure(&title, Font::Ui);
         let badge: Option<(String, Color, Color)> = match &status {
             Status::Current => Some((tx("Aktuell", "Up to date").into(), hexa(0xFFFFFF, 0.07), T2)),
@@ -3474,27 +3482,54 @@ impl App {
             Status::Staged(r, _) => Some((format!("v{} {}", ver_text(r.version), tx("bereit", "ready")), ACCENT.with_a(0.24), T1)),
             Status::Idle => None,
         };
-        if let Some((t, bgc, fg)) = badge {
-            let bw = g.measure(&t, Font::SmallSemi) + 16.0;
-            let br = rect(x + 18.0 + tw + 10.0, y + 12.0, bw, 19.0);
-            g.fill_round(br, 9.5, bgc);
-            g.text(&t, Font::SmallSemi, br, fg, Align::Center);
-        }
         let sub = match &status {
             Status::Failed(e) => e.clone(),
             Status::Staged(..) => tx("Wird beim Schließen installiert", "Installs when you close the program").into(),
             _ if checked > 0 => format!("{} {}", tx("Zuletzt geprüft:", "Last checked:"), fmt_unix(checked)),
             _ => tx("Noch nicht geprüft", "Not checked yet").into(),
         };
-        g.text(&sub, Font::Small, rect(x + 18.0, y + 33.0, cw - 200.0, 18.0), T2, Align::Left);
         let label = match &status {
             Status::Available(r) if r.signed => tx("Jetzt aktualisieren", "Update now"),
             Status::Loading { .. } => tx("Abbrechen", "Cancel"),
             _ => tx("Jetzt prüfen", "Check now"),
         };
-        let busy = matches!(status, Status::Checking | Status::Installing | Status::Staged(..));
         let bw = g.measure(label, Font::Ui) + 28.0;
-        let br = rect(x + cw - 18.0 - bw, y + 17.0, bw, 30.0);
+        // no room beside the button: it goes below the texts, and a long error takes more lines
+        let head_w = tw + badge.as_ref().map_or(0.0, |b| g.measure(&b.0, Font::SmallSemi) + 26.0);
+        let below = head_w.max(g.measure(&sub, Font::Small)) + bw + 52.0 > cw;
+        let sub_h = if below { g.measure_wrap(&sub, Font::Small, cw - 36.0).max(18.0) } else { 18.0 };
+        let head_h = if below { 33.0 + sub_h + 10.0 + 30.0 + 14.0 } else { 64.0 };
+        let mode = match self.s.update_mode {
+            0 => tx("Signierte Updates laden und beim Schließen installieren", "Load signed updates, install when closing"),
+            1 => tx("Einmal am Tag nachsehen und Bescheid geben", "Look once a day and let you know"),
+            _ => tx("Nur mit „Jetzt prüfen“", "Only with “Check now”"),
+        };
+        let opts = [tx("Automatisch", "Automatic"), tx("Nur Hinweis", "Hint only"), tx("Aus", "Off")];
+        let widths: Vec<f32> = opts.iter().map(|o| g.measure(o, Font::Small) + 18.0).collect();
+        let total: f32 = widths.iter().sum::<f32>() + 4.0;
+        // the same for the choice below
+        let mode_below = g.measure(mode, Font::Small) + total + 52.0 > cw;
+        let mode_h = if mode_below { 94.0 } else { 60.0 };
+        let box_h = head_h + news_h + bar_h + mode_h;
+        let bx = rect(x, y, cw, box_h);
+        g.fill_round(bx, 8.0, hex(0x1C1F27));
+        g.stroke_round(bx, 8.0, STROKE, 1.0);
+        let visible = |r: &Rect| r.bottom > body.top && r.top < body.bottom;
+        // version line
+        g.text(&title, Font::Ui, rect(x + 18.0, y + 11.0, cw * 0.6, 20.0), T1, Align::Left);
+        if let Some((t, bgc, fg)) = badge {
+            let bw = g.measure(&t, Font::SmallSemi) + 16.0;
+            let br = rect(x + 18.0 + tw + 10.0, y + 12.0, bw, 19.0);
+            g.fill_round(br, 9.5, bgc);
+            g.text(&t, Font::SmallSemi, br, fg, Align::Center);
+        }
+        if below {
+            g.text_wrap(&sub, Font::Small, rect(x + 18.0, y + 33.0, cw - 36.0, sub_h), T2);
+        } else {
+            g.text(&sub, Font::Small, rect(x + 18.0, y + 33.0, cw - 52.0 - bw, 18.0), T2, Align::Left);
+        }
+        let br = if below { rect(x + 18.0, y + 43.0 + sub_h, bw, 30.0) } else { rect(x + cw - 18.0 - bw, y + 17.0, bw, 30.0) };
+        let busy = matches!(status, Status::Checking | Status::Installing | Status::Staged(..));
         let hov = self.ui.hover == Hit::UpdateButton;
         let primary = matches!(&status, Status::Available(r) if r.signed);
         if primary {
@@ -3508,7 +3543,7 @@ impl App {
         if !busy && visible(&br) {
             reg.push((br, Hit::UpdateButton));
         }
-        let mut yy = y + 64.0;
+        let mut yy = y + head_h;
         // what the new version brings, indented under the version line
         if let Status::Available(r) = &status {
             g.fill(rect(x + 1.0, yy, cw - 2.0, 1.0), hexa(0xFFFFFF, 0.06));
@@ -3557,26 +3592,20 @@ impl App {
         g.fill(rect(x + 1.0, yy, cw - 2.0, 1.0), hexa(0xFFFFFF, 0.06));
         g.text(tx("Updates", "Updates"), Font::Ui, rect(x + 18.0, yy + 10.0, cw * 0.5, 20.0), T1, Align::Left);
         g.text(
-            match self.s.update_mode {
-                0 => tx("Signierte Updates laden und beim Schließen installieren", "Load signed updates, install when closing"),
-                1 => tx("Einmal am Tag nachsehen und Bescheid geben", "Look once a day and let you know"),
-                _ => tx("Nur mit „Jetzt prüfen“", "Only with “Check now”"),
-            },
+            mode,
             Font::Small,
-            rect(x + 18.0, yy + 30.0, cw * 0.5, 18.0),
+            rect(x + 18.0, yy + 30.0, cw - 36.0, 18.0),
             T2,
             Align::Left,
         );
-        let opts = [tx("Automatisch", "Automatic"), tx("Nur Hinweis", "Hint only"), tx("Aus", "Off")];
-        let widths: Vec<f32> = opts.iter().map(|o| g.measure(o, Font::Small) + 18.0).collect();
-        let total: f32 = widths.iter().sum::<f32>() + 4.0;
-        let mut sx = x + cw - 18.0 - total;
-        let seg = rect(sx, yy + 16.0, total, 28.0);
+        let mut sx = if mode_below { x + 18.0 } else { x + cw - 18.0 - total };
+        let sy = yy + if mode_below { 54.0 } else { 16.0 };
+        let seg = rect(sx, sy, total, 28.0);
         g.fill_round(seg, 7.0, hexa(0xFFFFFF, 0.05));
         g.stroke_round(seg, 7.0, STROKE, 1.0);
         sx += 2.0;
         for (k, o) in opts.iter().enumerate() {
-            let cr = rect(sx, yy + 18.0, widths[k], 24.0);
+            let cr = rect(sx, sy + 2.0, widths[k], 24.0);
             let on = k == self.s.update_mode as usize;
             if on {
                 g.fill_round(cr, 5.5, hex(0x2A3142));

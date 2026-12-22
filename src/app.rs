@@ -3509,6 +3509,11 @@ impl App {
                     '$' => _ = self.on_key(VK_END.0, false, false),
                     '^' => _ = self.on_key(VK_PRIOR.0, false, false),
                     '#' => _ = self.on_key(VK_NEXT.0, false, false),
+                    // a long message in the update group
+                    '¥' => {
+                        self.upd.lock().unwrap().status = crate::update::Status::Failed("Der Server antwortet nicht: Zeitüberschreitung beim Verbinden mit api.github.com (12002)".into());
+                        self.redraw();
+                    }
                     '&' => self.save_rotation(),
                     '~' => self.toggle_info_all(),
                     '?' => self.update_click(),

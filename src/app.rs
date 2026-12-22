@@ -326,6 +326,9 @@ pub struct Play {
     pub fitted_to: Option<(u32, u32)>,
     /// A–B loop: start and end, as set with B
     pub ab: (Option<f64>, Option<f64>),
+    /// files in mpv's list: more than one is a playlist (no place or tracks kept for it,
+    /// they would apply to every entry)
+    pub entries: i64,
 }
 
 #[derive(PartialEq)]
@@ -770,6 +773,7 @@ const PROP_FORMAT: u64 = 22;
 const PROP_VBITRATE: u64 = 23;
 const PROP_ABITRATE: u64 = 24;
 const PROP_AOUT: u64 = 25;
+const PROP_ENTRIES: u64 = 26;
 
 pub const INFO_W: f32 = 300.0;
 
@@ -2138,9 +2142,10 @@ impl App {
         if let Some(cur) = &self.cur {
             if self.mode == Mode::Player && !self.play.still && self.play.loaded {
                 let key = cur.url.clone().unwrap_or_else(|| cur.path.to_string_lossy().into_owned());
-                let pos = if self.play.eof { 0.0 } else { self.play.time };
-                if self.s.history && (self.play.duration >= 60.0 || cur.url.is_some()) {
-                    let tracks = if self.s.remember_tracks { self.chosen_tracks() } else { (0, 0) };
+                let list = self.play.entries > 1;
+                let pos = if self.play.eof || list { 0.0 } else { self.play.time };
+                if self.s.history && (self.play.duration >= 60.0 || cur.url.is_some() || list) {
+                    let tracks = if self.s.remember_tracks && !list { self.chosen_tracks() } else { (0, 0) };
                     settings::touch_recent_tracks(&mut self.recent, &key, pos, self.play.duration, tracks);
                 }
             }
@@ -3137,6 +3142,7 @@ impl App {
                     (PROP_CHAPTER, "chapter", I),
                     (PROP_LOOP, "loop-file", S),
                     (PROP_GAMMA, "video-params/gamma", S),
+                    (PROP_ENTRIES, "playlist-count", I),
                 ] {
                     m.observe(id, name, f);
                 }
@@ -3336,6 +3342,7 @@ impl App {
                 PROP_HWDEC => p.hwdec = if let Val::Str(s) = v { s } else { String::new() },
                 PROP_FPS => p.fps = v.f64().unwrap_or(0.0),
                 PROP_CHAPTER => p.chapter = if let Val::I64(v) = v { v } else { -1 },
+                PROP_ENTRIES => p.entries = if let Val::I64(v) = v { v } else { 0 },
                 PROP_LOOP => p.loop_file = matches!(&v, Val::Str(s) if s != "no"),
                 PROP_GAMMA => p.gamma = if let Val::Str(s) = v { s } else { String::new() },
                 _ => repaint = false,
@@ -3370,6 +3377,10 @@ impl App {
                 if reason == mpv::END_ERROR && (self.mpv_loads > 0 || entry < self.mpv_entry) {
                     // a file before failed just as the next one was asked for
                     util::trace(&format!("mpv Fehler {error} der vorigen Datei"));
+                } else if reason == mpv::END_ERROR && self.mpv_entry > 0 && entry > self.mpv_entry && self.mode == Mode::Player {
+                    // an entry of a playlist (they come after the list file): mpv goes on with the next
+                    util::trace(&format!("mpv Fehler {error} in Eintrag {entry}"));
+                    self.osd(tx("Eintrag nicht abspielbar, weiter mit dem nächsten", "Entry cannot be played, on to the next"), '\u{E783}');
                 } else if reason == mpv::END_ERROR && self.mode == Mode::Player {
                     util::trace(&format!("mpv Fehler {error}"));
                     let still = p.still;

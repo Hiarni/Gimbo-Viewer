@@ -32,6 +32,7 @@ const EV_SEEK: c_int = 20;
 const EV_PLAYBACK_RESTART: c_int = 21;
 const EV_PROPERTY_CHANGE: c_int = 22;
 
+pub const END_STOP: c_int = 2;
 pub const END_ERROR: c_int = 4;
 
 type H = *mut c_void;

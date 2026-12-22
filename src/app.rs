@@ -325,6 +325,8 @@ pub struct Track {
 #[derive(Default)]
 pub struct Play {
     pub loaded: bool,
+    /// put out by the media key Stop: "Play" loads the file again
+    pub stopped: bool,
     /// a playlist entry failed and no next one started yet: mpv going idle now means the list
     /// ran out without anything that plays
     pub entry_failed: bool,
@@ -2693,7 +2695,8 @@ impl App {
     fn leave_current(&mut self) {
         if let Some(cur) = &self.cur {
             // (not one from an archive: its unpacked copy goes away with the cache)
-            if self.mode == Mode::Player && !self.play.still && self.play.loaded && !from_cache(&cur.path) {
+            // (nor a stopped one: its place was kept as it stopped)
+            if self.mode == Mode::Player && !self.play.still && self.play.loaded && !self.play.stopped && !from_cache(&cur.path) {
                 let key = cur.url.clone().unwrap_or_else(|| cur.path.to_string_lossy().into_owned());
                 let list = self.play.entries > 1;
                 let pos = if self.play.eof || list { 0.0 } else { self.play.time };
@@ -3509,6 +3512,18 @@ impl App {
                     '¬' => self.on_wheel(120.0, 400.0, 200.0, true),
                     // the wheel tilted right (a document wider than the window moves)
                     // (waits until a frame has measured how far it sticks out)
+                    // the media key Stop (once the file plays), and Play after it
+                    'Ω' if !self.play.loaded || self.play.time < 1.0 => self.keys.push('Ω'),
+                    'Ω' => {
+                        if let Some(m) = &self.mpv {
+                            m.command(&["stop"]);
+                        }
+                    }
+                    '¦' if !self.play.stopped => self.keys.push('¦'),
+                    '¦' => {
+                        util::trace(&format!("gestoppt, gemerkt {:?}", self.recent.first().map(|r| r.pos)));
+                        self.toggle_pause();
+                    }
                     // picture in picture (waits for the video)
                     'µ' if self.play.dw == 0 => self.keys.push('µ'),
                     'µ' => win::toggle_pip(self),
@@ -3991,6 +4006,11 @@ impl App {
                     self.fail(tx("Diese Datei kann nicht abgespielt werden", "This file cannot be played").into());
                     return;
                 }
+                // the media key Stop put the file (or the list) out
+                PROP_IDLE if v.flag() && self.mode == Mode::Player && p.loaded && !p.still && self.mpv_loads == 0 => {
+                    p.stopped = true;
+                    p.paused = true;
+                }
                 PROP_HWDEC => p.hwdec = if let Val::Str(s) = v { s } else { String::new() },
                 PROP_FPS => p.fps = v.f64().unwrap_or(0.0),
                 PROP_CHAPTER => p.chapter = if let Val::I64(v) = v { v } else { -1 },
@@ -4045,6 +4065,12 @@ impl App {
                         tx("Diese Datei kann nicht abgespielt werden", "This file cannot be played")
                     };
                     self.fail(msg.into());
+                } else if reason == mpv::END_STOP && self.mode == Mode::Player && p.loaded && !p.still && p.entries <= 1 && self.mpv_loads == 0 && entry >= self.mpv_entry {
+                    // stopped by the media key, not by a file loaded after it: its place is kept
+                    // now, mpv forgets it
+                    self.leave_current();
+                    self.play.stopped = true;
+                    self.play.paused = true;
                 }
             }
             Event::VideoReconfig => self.update_video_visibility(),
@@ -4245,6 +4271,15 @@ impl App {
     }
 
     pub fn toggle_pause(&mut self) {
+        if self.play.stopped {
+            let url = match (&self.live, self.live_playing, &self.cur) {
+                (Some(v), true, _) => v.clone(),
+                (_, _, Some(c)) => c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned()),
+                _ => return,
+            };
+            self.play_av(url, false);
+            return;
+        }
         let Some(m) = &self.mpv else { return };
         if self.play.eof {
             m.command(&["seek", "0", "absolute"]);

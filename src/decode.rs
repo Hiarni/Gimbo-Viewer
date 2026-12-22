@@ -449,11 +449,12 @@ fn fast_jpeg(path: &Path, s: f64) -> Option<(Vec<u8>, u32, u32)> {
 
 /// Turns BGRA pixels upright for an EXIF orientation (2–8), in tiles so the memory reads stay close.
 fn rotate(px: &[u8], w: u32, h: u32, o: u16) -> (Vec<u8>, u32, u32) {
+    // straight into one buffer of the final size: no copies of the picture as words (a 200 MP
+    // photo would otherwise need four times its size at once)
     let (w, h) = (w as usize, h as usize);
-    let src: Vec<u32> = px.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
     let swap = (5..=8).contains(&o);
     let (ow, oh) = if swap { (h, w) } else { (w, h) };
-    let mut out = vec![0u32; ow * oh];
+    let mut out = vec![0u8; ow * oh * 4];
     // the source position of output pixel (x, y)
     let at = |x: usize, y: usize| -> usize {
         let (sx, sy) = match o {
@@ -466,20 +467,21 @@ fn rotate(px: &[u8], w: u32, h: u32, o: u16) -> (Vec<u8>, u32, u32) {
             8 => (w - 1 - y, x),
             _ => (x, y),
         };
-        sy * w + sx
+        (sy * w + sx) * 4
     };
     const T: usize = 64;
     for by in (0..oh).step_by(T) {
         for bx in (0..ow).step_by(T) {
             for y in by..(by + T).min(oh) {
-                let row = &mut out[y * ow..y * ow + ow];
+                let row = &mut out[y * ow * 4..(y + 1) * ow * 4];
                 for x in bx..(bx + T).min(ow) {
-                    row[x] = src[at(x, y)];
+                    let i = at(x, y);
+                    row[x * 4..x * 4 + 4].copy_from_slice(&px[i..i + 4]);
                 }
             }
         }
     }
-    (out.into_iter().flat_map(u32::to_ne_bytes).collect(), ow as u32, oh as u32)
+    (out, ow as u32, oh as u32)
 }
 
 fn may_have_alpha(fmt: &GUID) -> bool {

@@ -2384,7 +2384,7 @@ impl App {
         }
         if c.url.is_none() {
             self.want_details();
-            let props = self.details.lock().ok().and_then(|g| g.as_ref().filter(|(p, _)| *p == c.path).map(|(_, v)| v.iter().map(|p| (p.group, p.name.clone(), p.value.clone())).collect::<Vec<_>>()));
+            let props = self.details.lock().ok().and_then(|g| g.as_ref().filter(|(p, _)| *p == c.path).and_then(|(_, v)| v.as_ref()).map(|v| v.iter().map(|p| (p.group, p.name.clone(), p.value.clone())).collect::<Vec<_>>()));
             match props {
                 None => {
                     y += 8.0;

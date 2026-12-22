@@ -80,7 +80,8 @@ pub struct Prop {
 }
 
 /// Results of the worker, read by the painter: (file, properties).
-pub type Shared = Arc<Mutex<Option<(PathBuf, Vec<Prop>)>>>;
+/// The file asked for, and its properties once read.
+pub type Shared = Arc<Mutex<Option<(PathBuf, Option<Vec<Prop>>)>>>;
 /// Checksum of a file: `None` while it is being computed.
 pub type SharedSum = Arc<Mutex<Option<(PathBuf, Option<String>)>>>;
 
@@ -199,9 +200,9 @@ pub fn fetch(path: PathBuf, out: Shared, hwnd: HWND, msg: u32) {
             }
             let props = read(&path);
             if let Ok(mut g) = out.lock() {
-                // a newer request may already be waiting: keep only the current one
-                if g.as_ref().is_none_or(|(p, _)| *p == path) {
-                    *g = Some((path, props));
+                // only for the file still asked for: a slower earlier one must not take its place
+                if g.as_ref().is_some_and(|(p, _)| *p == path) {
+                    *g = Some((path, Some(props)));
                 }
             }
             unsafe {

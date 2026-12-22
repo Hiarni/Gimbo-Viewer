@@ -1726,7 +1726,7 @@ impl App {
         let path = c.path.clone();
         self.details_asked = Some(path.clone());
         if let Ok(mut g) = self.details.lock() {
-            *g = None;
+            *g = Some((path.clone(), None));
         }
         crate::details::fetch(path, self.details.clone(), self.hwnd, WM_DETAILS);
     }

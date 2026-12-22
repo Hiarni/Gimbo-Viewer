@@ -7,7 +7,9 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 
 use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{DIBSECTION, DeleteObject, GetObjectW, HBITMAP, HGDIOBJ};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HGDIOBJ,
+};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -163,26 +165,37 @@ pub fn load(path: &std::path::Path, size: u32, icon_ok: bool) -> Option<Thumb> {
 }
 
 unsafe fn from_hbitmap(h: HBITMAP, path: &std::path::Path, size: u32) -> Option<Thumb> {
-    // as DIBSECTION: only its header tells top-down (negative height) from bottom-up, the
-    // plain BITMAP always reports a positive height
-    let mut ds = DIBSECTION::default();
-    if unsafe { GetObjectW(HGDIOBJ(h.0), std::mem::size_of::<DIBSECTION>() as i32, Some(&mut ds as *mut _ as *mut _)) } == 0 {
+    let mut bm = BITMAP::default();
+    if unsafe { GetObjectW(HGDIOBJ(h.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) } == 0 {
         return None;
     }
-    let bm = ds.dsBm;
-    let bottom_up = ds.dsBmih.biHeight > 0;
-    if bm.bmBitsPixel != 32 || bm.bmBits.is_null() {
+    if bm.bmBitsPixel != 32 || bm.bmWidth <= 0 || bm.bmHeight == 0 {
         return None;
     }
     let (w, hgt) = (bm.bmWidth as u32, bm.bmHeight.unsigned_abs());
-    let stride = bm.bmWidthBytes as usize;
-    let src = unsafe { std::slice::from_raw_parts(bm.bmBits as *const u8, stride * hgt as usize) };
-    let mut px = vec![0u8; (w * hgt * 4) as usize];
-    for y in 0..hgt as usize {
-        // DIB sections from the shell are bottom-up when the height is positive
-        let sy = if bottom_up { hgt as usize - 1 - y } else { y };
-        let row = &src[sy * stride..sy * stride + w as usize * 4];
-        px[y * w as usize * 4..(y + 1) * w as usize * 4].copy_from_slice(row);
+    let mut px = vec![0u8; w as usize * hgt as usize * 4];
+    // through GDI, not from bmBits: the shell gives a new thumbnail top-down and the same one
+    // from its cache bottom-up, with a positive height in the header both times
+    let mut bi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(hgt as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let lines = unsafe {
+        let dc = CreateCompatibleDC(None);
+        let n = GetDIBits(dc, h, 0, hgt, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
+        let _ = DeleteDC(dc);
+        n
+    };
+    if lines != hgt as i32 {
+        return None;
     }
     // photo thumbnails often carry alpha 0 everywhere: that means "no alpha"
     let all_zero = px.chunks_exact(4).all(|p| p[3] == 0);
@@ -198,6 +211,32 @@ unsafe fn from_hbitmap(h: HBITMAP, path: &std::path::Path, size: u32) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thumbnails_are_the_right_way_up_whatever_the_row_order() {
+        use windows::Win32::Graphics::Gdi::CreateDIBSection;
+        for height in [3i32, -3] {
+            let mut bi = BITMAPINFO::default();
+            bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            (bi.bmiHeader.biWidth, bi.bmiHeader.biHeight) = (2, height);
+            (bi.bmiHeader.biPlanes, bi.bmiHeader.biBitCount) = (1, 32);
+            let mut bits = std::ptr::null_mut();
+            unsafe {
+                let h = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+                let mem = std::slice::from_raw_parts_mut(bits as *mut u8, 24);
+                for (k, p) in mem.chunks_exact_mut(4).enumerate() {
+                    // the picture's top row is 10, then 20, 30; half see-through
+                    let row = if height > 0 { 2 - k / 2 } else { k / 2 };
+                    p.copy_from_slice(&[10 * (row as u8 + 1), 1, 2, 128]);
+                }
+                let t = from_hbitmap(h, std::path::Path::new("x"), 96).unwrap();
+                let _ = DeleteObject(HGDIOBJ(h.0));
+                assert_eq!((t.w, t.h, t.opaque), (2, 3, false));
+                let rows: Vec<&[u8]> = t.pixels.chunks_exact(8).map(|r| &r[..4]).collect();
+                assert_eq!(rows, [[10, 1, 2, 128], [20, 1, 2, 128], [30, 1, 2, 128]], "height {height}");
+            }
+        }
+    }
+
     #[test]
     fn a_full_queue_tells_what_it_gave_up() {
         let mut j = Vec::new();

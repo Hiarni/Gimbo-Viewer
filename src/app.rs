@@ -5841,6 +5841,9 @@ impl App {
             }
             VK_UP if player => self.change_volume(5.0),
             VK_DOWN if player => self.change_volume(-5.0),
+            // Umschalt/Strg+← → are the video's own steps: outside a video they do not stand in
+            // for "next file" (switched off or moved, it would still run this way)
+            VK_LEFT | VK_RIGHT if ctrl || shift => {}
             VK_LEFT | VK_PRIOR | VK_BACK => self.go(-1),
             VK_RIGHT | VK_NEXT => self.go(1),
             VK_UP if picture && !self.fit => self.pan_by(0.0, 80.0),

@@ -44,28 +44,24 @@ fn unreadable() -> String {
     util::tx("Das Archiv lässt sich nicht lesen", "The archive cannot be read").to_string()
 }
 
-/// An unpacked tar: "ustar" in its first header (packed streams start otherwise).
-fn plain_tar(archive: &Path) -> bool {
-    use std::io::Read;
-    let mut head = [0u8; 262];
-    std::fs::File::open(archive).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head[257..262] == b"ustar"
+/// What an archive unpacks to, from its own list. Every archive is listed, whatever its first
+/// bytes look like: a few KB can unpack to many GB (a zip can carry "ustar" where a tar has it,
+/// a tar can hold sparse entries); a plain tar lists quickly, header to header.
+fn unpacked_size(archive: &Path) -> Result<u64, String> {
+    // a broken archive unpacks what comes before the damage: count that; one that lists
+    // nothing at all is not unpacked blind (it could be any size)
+    let Some((list, whole)) = util::tar_list(archive) else { return Err(unreadable()) };
+    if !whole && list.trim().is_empty() {
+        return Err(unreadable());
+    }
+    Ok(listed_size(&list))
 }
 
 /// Why this archive is not unpacked, when it is too large for the cache or the drive.
 fn too_large(archive: &Path) -> Option<String> {
-    // an unpacked tar lists only by reading all of it, which would double the wait: its own
-    // size is what it unpacks to. A packed one (gzip, bzip2, xz, whatever its name says) is
-    // listed: a few KB of zeros can unpack to many GB.
-    let size = if plain_tar(archive) {
-        std::fs::metadata(archive).ok()?.len()
-    } else {
-        // a broken archive unpacks what comes before the damage: count that; one that lists
-        // nothing at all is not unpacked blind (it could be any size)
-        let Some((list, whole)) = util::tar_list(archive) else { return Some(unreadable()) };
-        if !whole && list.trim().is_empty() {
-            return Some(unreadable());
-        }
-        listed_size(&list)
+    let size = match unpacked_size(archive) {
+        Ok(n) => n,
+        Err(e) => return Some(e),
     };
     let free = util::free_bytes(&util::cache_dir()).unwrap_or(u64::MAX);
     if size <= MAX_UNPACKED && size.saturating_add(KEEP_FREE) <= free {
@@ -242,18 +238,30 @@ mod tests {
 
     #[test]
     fn packed_tar_is_listed_not_guessed() {
-        // only an unpacked tar may stand in with its own size: a packed one (whatever its name)
-        // is listed, a few KB can unpack to many GB
+        // no archive stands in with its own size: a packed one (whatever its name) or a zip that
+        // carries "ustar" where a tar has it is listed; a few KB can unpack to many GB
         let d = std::env::temp_dir().join("gimbo-packed-tar");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("a.txt"), b"hallo").unwrap();
+        let text: String = (0..400).map(|i| format!("{i} ")).collect();
+        std::fs::write(d.join("a.txt"), text).unwrap();
+        std::fs::write(d.join("big.bin"), vec![0u8; 3_000_000]).unwrap();
         let ok = |args: &[&str]| util::tar().current_dir(&d).args(args).status().is_ok_and(|s| s.success());
         assert!(ok(&["-cf", "plain.tar", "a.txt"]));
-        assert!(ok(&["-czf", "packed.tar", "a.txt"]));
-        assert!(plain_tar(&d.join("plain.tar")));
-        assert!(!plain_tar(&d.join("packed.tar")));
-        // a packed one that lists fine and is small is unpacked
+        assert!(ok(&["-czf", "packed.tar", "a.txt", "big.bin"]));
+        assert!(ok(&["--format", "zip", "-cf", "t.cbz", "a.txt", "big.bin"]));
+        // the tar's mark, where a plain tar has it (the list still comes from the central directory)
+        let mut z = std::fs::read(d.join("t.cbz")).unwrap();
+        z[257..262].copy_from_slice(b"ustar");
+        std::fs::write(d.join("t.cbz"), &z).unwrap();
+        for name in ["packed.tar", "t.cbz"] {
+            let p = d.join(name);
+            let own = std::fs::metadata(&p).unwrap().len();
+            let n = unpacked_size(&p).unwrap();
+            assert!(own < 100_000 && n >= 3_000_000, "{name}: {own} -> {n}");
+        }
+        assert_eq!(unpacked_size(&d.join("plain.tar")).unwrap(), 1490);
+        // a packed one that lists fine and is small enough is unpacked
         assert!(too_large(&d.join("packed.tar")).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }

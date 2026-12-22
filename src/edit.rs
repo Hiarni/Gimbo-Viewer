@@ -69,7 +69,7 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
     }
     let ext = util::ext_lower(path);
     // TIFF often has pages, 16 bit, CMYK or EXIF: written again it would lose them
-    if !matches!(ext.as_str(), "png" | "bmp" | "dib") || (ext == "png" && !png_plain(&data)) || !plain_picture(path) {
+    if !matches!(ext.as_str(), "png" | "bmp" | "dib") || (ext == "png" && !png_plain(&data)) || !plain_picture(path, ext == "png") {
         return Err(tx(
             "Dieses Format lässt sich nicht ohne Verlust drehen: „Speichern unter“ nutzen (Strg+Umschalt+S)",
             "This format cannot be turned without loss: use “Save as” (Ctrl+Shift+S)",
@@ -82,7 +82,8 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
 
 /// Whether writing the picture again (one frame, 8 bit BGRA, no metadata) keeps all of it:
 /// one page, at most 8 bit per channel, no CMYK, no colour profile.
-fn plain_picture(path: &Path) -> bool {
+/// `alpha`: whether the written format keeps transparency (PNG does, BMP is written in 24 bit).
+fn plain_picture(path: &Path, alpha: bool) -> bool {
     unsafe {
         let Ok(f) = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) else { return false };
         let w = WStr::new(path);
@@ -107,6 +108,10 @@ fn plain_picture(path: &Path) -> bool {
             GUID_WICPixelFormatBlackWhite,
         ];
         if !ok.contains(&pf) {
+            return false;
+        }
+        let transparent = [GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppRGBA];
+        if !alpha && transparent.contains(&pf) {
             return false;
         }
         // a colour profile would be dropped: the colours would change
@@ -381,6 +386,50 @@ mod tests {
         let mut long = plain.clone();
         long[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(!super::png_plain(&long));
+    }
+
+    /// A 2 × 2 BMP with a V5 header: with an alpha mask (transparent) or without.
+    fn bmp_v5(alpha: bool) -> Vec<u8> {
+        let mut v = Vec::new();
+        let px = 16u32;
+        v.extend_from_slice(b"BM");
+        v.extend_from_slice(&(14 + 124 + px).to_le_bytes());
+        v.extend_from_slice(&[0; 4]);
+        v.extend_from_slice(&(14u32 + 124).to_le_bytes());
+        for x in [124u32, 2, 2] {
+            v.extend_from_slice(&x.to_le_bytes());
+        }
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&32u16.to_le_bytes());
+        for x in [3u32, px, 2835, 2835, 0, 0, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, if alpha { 0xFF00_0000 } else { 0 }, 0x7352_4742] {
+            v.extend_from_slice(&x.to_le_bytes());
+        }
+        v.extend_from_slice(&[0; 48]);
+        for x in [4u32, 0, 0, 0] {
+            v.extend_from_slice(&x.to_le_bytes());
+        }
+        v.extend_from_slice(&[0, 0, 255, 128, 0, 255, 0, 255, 255, 0, 0, 0, 9, 9, 9, 255]);
+        v
+    }
+
+    #[test]
+    fn transparent_bmp_is_not_turned_in_place() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let d = std::env::temp_dir().join("gimbo-bmp-alpha");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let clear = d.join("clear.bmp");
+        std::fs::write(&clear, bmp_v5(true)).unwrap();
+        // its transparency would be gone: refused, the file is as it was
+        assert!(!super::plain_picture(&clear, false));
+        assert!(super::save_rotation(&clear, 1, false).is_err());
+        assert_eq!(std::fs::read(&clear).unwrap(), bmp_v5(true));
+        // into a PNG it may go
+        let png = d.join("clear.png");
+        assert!(super::save_as(&clear, &png, None, 0, false).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A small JPEG turned by EXIF (orientation 6) with an ISO value.

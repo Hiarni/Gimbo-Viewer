@@ -1636,6 +1636,12 @@ impl App {
                     return;
                 };
                 self.close_grid();
+                // an archive inside an archive is a copy in the cache itself: the one the user
+                // has on the disk stays the place to save next to and to open again
+                let arc = match self.archive.take() {
+                    Some((outer, d)) if arc.starts_with(&d) => outer,
+                    _ => arc,
+                };
                 self.archive = Some((arc, dir));
                 unsafe {
                     let _ = SetTimer(Some(self.hwnd), TIMER_ARCHIVE, 61_000, None);
@@ -4427,7 +4433,7 @@ impl App {
         let Some(m) = &self.mpv else { return };
         let dir = match self.s.frame_dir {
             1 => util::desktop_dir(),
-            2 => c.path.parent().map(Path::to_path_buf).unwrap_or_else(util::desktop_dir),
+            2 => self.home_of(c).parent().map(Path::to_path_buf).unwrap_or_else(util::desktop_dir),
             _ => util::pictures_dir().join("Gimbo Viewer"),
         };
         if std::fs::create_dir_all(&dir).is_err() {
@@ -4791,14 +4797,19 @@ impl App {
             return;
         }
         let Some(c) = &self.cur else { return };
-        // from an archive: next to the archive, not in the cache (that goes after a few days)
-        let src = match &self.archive {
-            Some((arc, d)) if c.path.starts_with(d) => arc.with_file_name(&c.name),
-            _ => c.path.clone(),
-        };
+        let src = self.home_of(c);
         // a free name is looked for by a worker: a NAS that fell asleep would hold up the window
         self.save_asking = true;
         self.read_in_background(&c.path, move |_| Read::SaveName(crate::edit::suggest_name(&src)));
+    }
+
+    /// Where a file made from this one belongs: beside it; from an archive beside the archive, not
+    /// in the cache (that goes after a few days).
+    fn home_of(&self, c: &Cur) -> PathBuf {
+        match &self.archive {
+            Some((arc, d)) if c.path.starts_with(d) => arc.with_file_name(&c.name),
+            _ => c.path.clone(),
+        }
     }
 
     /// Whether the picture shown can be saved as a file now (else says why not).

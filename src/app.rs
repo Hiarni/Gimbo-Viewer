@@ -4331,10 +4331,21 @@ impl App {
                     }
                     // a copy brings a change for every piece written: listed once it has been quiet
                     // for half a second, and while a big file keeps growing at most every 5 s
-                    let _ = FindNextChangeNotification(h);
+                    // fails once the folder is gone (stick pulled, share dropped): the handle stays
+                    // signalled, and waiting on it would go round at full speed
+                    if FindNextChangeNotification(h).is_err() {
+                        break;
+                    }
                     let until = util::now() + 5.0;
+                    let mut gone = false;
                     while util::now() < until && g.load(Ordering::Relaxed) == generation && WaitForSingleObject(h, 500) == windows::Win32::Foundation::WAIT_OBJECT_0 {
-                        let _ = FindNextChangeNotification(h);
+                        if FindNextChangeNotification(h).is_err() {
+                            gone = true;
+                            break;
+                        }
+                    }
+                    if gone {
+                        break;
                     }
                     if g.load(Ordering::Relaxed) != generation {
                         break;

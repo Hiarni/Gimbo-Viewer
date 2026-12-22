@@ -861,7 +861,12 @@ impl Gfx {
             let old = self.ctx.GetTarget().ok();
             let mut old_tf = Matrix3x2::identity();
             self.ctx.GetTransform(&mut old_tf);
+            // the target's own 96 dpi does not count, the context keeps the window's: drawn with
+            // that, only the top left of the picture would fit
+            let (mut dx, mut dy) = (96.0, 96.0);
+            self.ctx.GetDpi(&mut dx, &mut dy);
             self.ctx.SetTarget(&bmp);
+            self.ctx.SetDpi(96.0, 96.0);
             self.ctx.BeginDraw();
             self.ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             self.ctx.SetTransform(&Matrix3x2::scale(k, k));
@@ -871,6 +876,7 @@ impl Gfx {
             let ok = self.ctx.EndDraw(None, None).is_ok();
             self.ctx.SetTransform(&old_tf);
             self.ctx.SetTarget(old.as_ref());
+            self.ctx.SetDpi(dx, dy);
             ok.then_some((bmp, w, h))
         }
     }

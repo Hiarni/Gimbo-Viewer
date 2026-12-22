@@ -689,6 +689,11 @@ Filename: "ms-settings:defaultapps?registeredAppUser={#AppName}"; Description: "
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; what an update in the app leaves behind
+; what an update in the app leaves behind: its own files only (the folder may hold others' *.old)
 Type: files; Name: "{app}\.gimbo-write-test"
-Type: files; Name: "{app}\*.old"
+Type: files; Name: "{app}\{#AppExe}.old"
+Type: files; Name: "{app}\{#AppExe}.*.old"
+Type: files; Name: "{app}\{#AppExe}.new"
+Type: files; Name: "{app}\libmpv-2.dll.old"
+Type: files; Name: "{app}\libmpv-2.dll.*.old"
+Type: files; Name: "{app}\libmpv-2.dll.new"

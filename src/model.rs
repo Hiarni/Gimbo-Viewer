@@ -481,6 +481,11 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
         };
         let base = v.get("byteOffset").num() as usize + a.get("byteOffset").num() as usize;
         let count = a.get("count").num() as usize;
+        // overlapping elements (a stride shorter than one element) or more than the limit: every
+        // byte a vertex would take ~50 times the file's size before the limit is checked
+        if stride < cs * comps || count > 3 * MAX_TRIS {
+            return None;
+        }
         // the count comes from the file: never reserve more than the buffer can hold
         let mut out = Vec::with_capacity(count.saturating_mul(comps).min(buf.len()));
         for e in 0..count {
@@ -1017,6 +1022,9 @@ mod tests {
         let g = format!(r#"{{"buffers":[{{"uri":"data:application/octet-stream;base64,{tri}"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"nodes":[{{"mesh":0,"children":[0,0]}}],"scenes":[{{"nodes":[0]}}]}}"#);
         let (p, i) = gltf(g.as_bytes(), Path::new("x.gltf")).unwrap();
         assert_eq!((p.len(), i.len()), (3, 3));
+        // the same triangle read with a stride of one byte: each byte a vertex, refused
+        let g = g.replace(r#""byteLength":36}"#, r#""byteLength":36,"byteStride":1}"#);
+        assert!(gltf(g.as_bytes(), Path::new("x.gltf")).is_err());
     }
     #[test]
     fn model_files_stay_beside_the_model() {

@@ -4408,9 +4408,16 @@ impl App {
     // ============================================================ menus
 
     pub fn open_context_menu(&mut self, x: f32, y: f32) {
-        let pic = matches!(self.mode, Mode::Picture | Mode::Svg);
-        let player = self.mode == Mode::Player;
-        let has_file = self.cur.as_ref().is_some_and(|c| c.url.is_none());
+        // in the overview the menu is about the tile under the mouse, not the file behind it
+        let grid = self.grid.is_some();
+        if let Hit::Grid(i) = self.hit_at(x, y) {
+            if let Some(gr) = &mut self.grid {
+                gr.sel = i;
+            }
+        }
+        let pic = !grid && matches!(self.mode, Mode::Picture | Mode::Svg);
+        let player = !grid && self.mode == Mode::Player;
+        let has_file = if grid { self.grid_target().is_some() } else { self.cur.as_ref().is_some_and(|c| c.url.is_none()) };
         let mut items: Vec<MenuItem> = Vec::new();
         let mut seps = Vec::new();
         let add = |items: &mut Vec<MenuItem>, icon: char, de: &'static str, en: &'static str, key: &'static str, action: Action, enabled: bool, checked: Option<bool>| {
@@ -4429,7 +4436,7 @@ impl App {
                 if self.mode == Mode::Picture {
                     add(&mut items, '\u{E8E9}', "Text im Bild kopieren", "Copy the text in the picture", "", Action::PictureText, has_file, None);
                 }
-            } else if self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_))) {
+            } else if !grid && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_))) {
                 if self.sel_range().is_some() {
                     add(&mut items, '\u{E8C8}', "Markierung kopieren", "Copy the marked text", "Strg+C", Action::CopyText, true, None);
                 } else {

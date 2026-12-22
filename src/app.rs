@@ -1797,7 +1797,19 @@ impl App {
     }
 
     /// The file in the program Windows opens it with.
+    /// The chosen tile while the overview is open: the menu's file actions are about it.
+    pub fn grid_target(&self) -> Option<PathBuf> {
+        let gr = self.grid.as_ref()?;
+        self.list.get(gr.sel).filter(|e| e.url_free()).map(|e| e.path.clone())
+    }
+
     pub fn open_external(&mut self) {
+        if self.grid.is_some() {
+            if let Some(p) = self.grid_target() {
+                util::shell_open(&p.to_string_lossy());
+            }
+            return;
+        }
         if let Some(c) = &self.cur {
             if c.url.is_none() {
                 util::shell_open(&c.path.to_string_lossy());
@@ -4495,6 +4507,17 @@ impl App {
                 }
             }
             Action::Paste => self.paste(),
+            Action::ShowInFolder if self.grid.is_some() => {
+                if let Some(p) = self.grid_target() {
+                    win::show_in_folder(&p);
+                }
+            }
+            Action::CopyPath if self.grid.is_some() => {
+                if let Some(p) = self.grid_target() {
+                    win::set_clipboard_text(self.hwnd, &p.to_string_lossy());
+                    self.osd(tx("Pfad kopiert", "Path copied"), '\u{E8C8}');
+                }
+            }
             Action::ShowInFolder => {
                 if let Some(c) = &self.cur {
                     if c.url.is_none() {
@@ -4629,6 +4652,17 @@ impl App {
     }
 
     fn ask_delete(&mut self) {
+        if self.grid.is_some() {
+            if let Some(p) = self.grid_target().filter(|_| !self.key_repeat) {
+                if self.s.confirm_delete {
+                    self.ui.confirm = Some(p);
+                } else {
+                    self.delete_now(&p);
+                }
+                self.redraw();
+            }
+            return;
+        }
         let Some(c) = &self.cur else { return };
         // a held Del deletes one file, not one after the other
         if c.url.is_some() || self.mode == Mode::Start || self.key_repeat {

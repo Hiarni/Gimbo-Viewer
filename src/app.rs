@@ -512,6 +512,9 @@ pub struct Ui {
     pub edit_buf: String,
     /// a key being recorded in the settings: action and which of its keys
     pub key_rec: Option<(usize, usize)>,
+    /// the character Windows sends after a key that was recorded or opened the settings is not
+    /// typed into the search
+    pub eat_char: bool,
     /// the recorded key belongs to another action: (action, slot, key, owner) until Enter or Esc
     pub key_conflict: Option<(usize, usize, crate::keys::Combo, usize)>,
     /// marked text: where the press began and where the mouse is now
@@ -826,6 +829,7 @@ impl App {
                 edit: 0,
                 edit_buf: String::new(),
                 key_rec: None,
+                eat_char: false,
                 key_conflict: None,
                 down: false,
                 tsel: None,
@@ -4470,9 +4474,12 @@ impl App {
     pub fn on_key_pressed(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
         let k = crate::keys::Combo { vk, ctrl, shift };
         if let Some((ci, slot)) = self.ui.key_rec {
+            self.ui.eat_char = true;
             self.record_key(ci, slot, k);
             return true;
         }
+        // typing in the settings goes on; a key that opens them is not the first letter of a search
+        self.ui.eat_char = !self.ui.settings;
         if self.ui.settings || self.ui.confirm.is_some() {
             return self.on_key(vk, ctrl, shift);
         }

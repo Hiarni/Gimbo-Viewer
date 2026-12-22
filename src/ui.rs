@@ -4178,7 +4178,7 @@ impl App {
     /// A typed character (WM_CHAR): into the search or a size field; in the settings, typing
     /// without a field starts a search.
     pub fn on_char(&mut self, c: char) {
-        if !self.ui.settings || c.is_control() {
+        if std::mem::take(&mut self.ui.eat_char) || !self.ui.settings || c.is_control() {
             return;
         }
         match self.ui.edit {

@@ -2072,7 +2072,9 @@ impl App {
                 let old: std::collections::HashSet<&PathBuf> = self.list.iter().map(|o| &o.path).collect();
                 let new: Vec<usize> = (0..list.len()).filter(|&i| !old.contains(&list[i].path)).collect();
                 if let &[i] = &new[..] {
-                    if list[i].kind == ck {
+                    // a rename keeps size and time; a new file arriving as the old one goes does not
+                    let same = self.cur.as_ref().is_some_and(|c| c.size == list[i].size && c.mtime == list[i].mtime);
+                    if list[i].kind == ck && same {
                         let to = list[i].path.clone();
                         for p in self.pics.iter_mut().filter(|p| p.path == cur_path) {
                             p.path = to.clone();

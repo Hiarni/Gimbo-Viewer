@@ -4460,14 +4460,18 @@ impl App {
     pub fn open_context_menu(&mut self, x: f32, y: f32) {
         // in the overview the menu is about the tile under the mouse, not the file behind it
         let grid = self.grid.is_some();
-        if let Hit::Grid(i) = self.hit_at(x, y) {
+        let on_tile = if let Hit::Grid(i) = self.hit_at(x, y) {
             if let Some(gr) = &mut self.grid {
                 gr.sel = i;
             }
-        }
+            true
+        } else {
+            false
+        };
         let pic = !grid && matches!(self.mode, Mode::Picture | Mode::Svg);
         let player = !grid && self.mode == Mode::Player;
-        let has_file = if grid { self.grid_target().is_some() } else { self.cur.as_ref().is_some_and(|c| c.url.is_none()) };
+        // between the tiles: no file (the marked one may be scrolled out of sight)
+        let has_file = if grid { on_tile && self.grid_target().is_some() } else { self.cur.as_ref().is_some_and(|c| c.url.is_none()) };
         let mut items: Vec<MenuItem> = Vec::new();
         let mut seps = Vec::new();
         let add = |items: &mut Vec<MenuItem>, icon: char, de: &'static str, en: &'static str, key: &'static str, action: Action, enabled: bool, checked: Option<bool>| {
@@ -4480,7 +4484,7 @@ impl App {
             seps.push(items.len());
             add(&mut items, '\u{ED25}', "Im Ordner zeigen", "Show in folder", "Strg+E", Action::ShowInFolder, has_file, None);
             add(&mut items, '\u{E8A7}', "Mit Standard-App öffnen", "Open with the default app", "", Action::OpenExternal, has_file, None);
-            add(&mut items, '\u{E8C8}', "Pfad kopieren", "Copy path", "Strg+Umschalt+C", Action::CopyPath, true, None);
+            add(&mut items, '\u{E8C8}', "Pfad kopieren", "Copy path", "Strg+Umschalt+C", Action::CopyPath, !grid || has_file, None);
             if pic {
                 add(&mut items, '\u{E91B}', "Bild kopieren", "Copy picture", "Strg+C", Action::CopyImage, true, None);
                 if self.mode == Mode::Picture {

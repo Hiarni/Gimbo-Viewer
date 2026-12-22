@@ -557,10 +557,13 @@ pub fn raw_preview(path: &Path) -> Option<Vec<u8>> {
 /// Start and length of the largest complete JPEG in `b` (markers walked, not guessed).
 fn largest_jpeg(b: &[u8]) -> Option<(usize, usize)> {
     let mut best: Option<(usize, usize)> = None;
+    // the walks together look at a few times the file at most: a crafted file full of JPEG
+    // starts that each run to its end would otherwise take hours (quadratic)
+    let mut budget = b.len() * 4 + (1 << 20);
     let mut i = 0;
-    while i + 4 < b.len() {
+    while i + 4 < b.len() && budget > 0 {
         if b[i] == 0xFF && b[i + 1] == 0xD8 && b[i + 2] == 0xFF {
-            if let Some(end) = jpeg_end(b, i) {
+            if let Some(end) = jpeg_end(b, i, &mut budget) {
                 if best.is_none_or(|(_, l)| end - i > l) {
                     best = Some((i, end - i));
                 }
@@ -573,15 +576,23 @@ fn largest_jpeg(b: &[u8]) -> Option<(usize, usize)> {
     best.filter(|(_, l)| *l > 16 * 1024)
 }
 
-fn jpeg_end(b: &[u8], start: usize) -> Option<usize> {
+/// End of the JPEG starting at `start`, when it is one Windows can show: lossless and
+/// arithmetic-coded ones (a CR2's raw sensor data is a lossless JPEG, larger than its preview)
+/// do not count.
+fn jpeg_end(b: &[u8], start: usize, budget: &mut usize) -> Option<usize> {
     let mut p = start + 2;
+    let mut plain = false;
     loop {
-        if p + 4 > b.len() || b[p] != 0xFF {
+        if p + 4 > b.len() || b[p] != 0xFF || *budget == 0 {
             return None;
         }
+        *budget -= 1;
         let m = b[p + 1];
         if m == 0xD9 {
-            return Some(p + 2);
+            return plain.then_some(p + 2);
+        }
+        if matches!(m, 0xC0..=0xC2) {
+            plain = true;
         }
         if (0xD0..=0xD7).contains(&m) || m == 0x01 {
             p += 2;
@@ -596,6 +607,7 @@ fn jpeg_end(b: &[u8], start: usize) -> Option<usize> {
                     break;
                 }
                 p += 1;
+                *budget = budget.saturating_sub(1);
             }
         }
     }
@@ -841,6 +853,34 @@ fn histogram(px: &[u8], opaque: bool) -> Box<[[u32; 64]; 4]> {
 
 #[cfg(test)]
 mod tests {
+    fn fake_jpeg(sof: u8, data: usize) -> Vec<u8> {
+        let mut v = vec![0xFF, 0xD8, 0xFF, sof, 0x00, 0x11];
+        v.extend([0u8; 15]);
+        v.extend([0xFF, 0xDA, 0x00, 0x08, 0, 0, 0, 0, 0, 0]);
+        v.extend(std::iter::repeat_n(0x11u8, data));
+        v.extend([0xFF, 0xD9]);
+        v
+    }
+
+    #[test]
+    fn raw_preview_not_the_lossless_data() {
+        // a CR2: its sensor data is a larger, lossless JPEG Windows cannot show
+        let mut b = vec![0u8; 100];
+        let at = b.len();
+        b.extend(fake_jpeg(0xC0, 20_000));
+        b.extend(fake_jpeg(0xC3, 60_000));
+        assert_eq!(largest_jpeg(&b).map(|(s, _)| s), Some(at));
+    }
+
+    #[test]
+    fn crafted_jpeg_starts_end_soon() {
+        // every start hops 12 bytes to the end of the file: quadratic without a limit
+        let b: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0A].iter().copied().cycle().take(3 << 20).collect();
+        let t = std::time::Instant::now();
+        assert!(largest_jpeg(&b).is_none());
+        assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
+    }
+
     use super::*;
 
     #[test]

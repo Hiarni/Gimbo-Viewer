@@ -2088,15 +2088,10 @@ impl App {
     }
 
     pub fn open_external(&mut self) {
-        if self.grid.is_some() {
-            if let Some(p) = self.grid_target() {
-                util::shell_open(&p.to_string_lossy());
-            }
-            return;
-        }
-        if let Some(c) = &self.cur {
-            if c.url.is_none() {
-                util::shell_open(&c.path.to_string_lossy());
+        let target = if self.grid.is_some() { self.grid_target() } else { self.cur.as_ref().filter(|c| c.url.is_none()).map(|c| c.path.clone()) };
+        if let Some(p) = target {
+            if util::open_file_safely(&p) == Err(true) {
+                self.osd(tx("Diese Datei würde ein Programm starten: nicht geöffnet", "This file would run a program: not opened"), '\u{E7BA}');
             }
         }
     }

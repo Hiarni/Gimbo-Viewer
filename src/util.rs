@@ -176,6 +176,21 @@ pub fn shell_open(target: &str) {
     }
 }
 
+/// Opens a file with its app, but never runs it: a script or program the viewer showed as text
+/// (.bat, .js, .vbs, .reg …, from an archive without the download warning) opens for editing.
+/// Not opened: `Err(true)` when it would have run (no app to edit it with).
+pub fn open_file_safely(p: &Path) -> Result<(), bool> {
+    use windows::Win32::UI::Shell::{AssocIsDangerous, ShellExecuteW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let ext = wide(format!(".{}", ext_lower(p)));
+    let t = wide(p);
+    unsafe {
+        let runs = AssocIsDangerous(PCWSTR(ext.as_ptr())).as_bool();
+        let verb = if runs { windows::core::w!("edit") } else { windows::core::w!("open") };
+        if ShellExecuteW(None, verb, PCWSTR(t.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL).0 as isize > 32 { Ok(()) } else { Err(runs) }
+    }
+}
+
 pub fn desktop_dir() -> PathBuf {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
@@ -426,6 +441,14 @@ mod tests {
 
     fn c(a: &str, b: &str) -> std::cmp::Ordering {
         cmp_logical(&wide(a), &wide(b))
+    }
+
+    #[test]
+    fn scripts_count_as_dangerous() {
+        use windows::Win32::UI::Shell::AssocIsDangerous;
+        let d = |e: &str| unsafe { AssocIsDangerous(windows::core::PCWSTR(wide(e).as_ptr())).as_bool() };
+        assert!(d(".bat") && d(".cmd") && d(".js") && d(".vbs") && d(".reg") && d(".url"));
+        assert!(!d(".txt") && !d(".jpg") && !d(".pdf"));
     }
 
     #[test]

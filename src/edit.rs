@@ -148,6 +148,7 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
     // leaves an existing file whole and no half one; `dest` may also be `src` itself
     let tmp = dest.with_extension(format!("gimbo-tmp.{ext}"));
     // EXIF that Windows cannot write back (a maker note it does not know) does not stop the save
+    // (the colour profile stays)
     let r = encode(src, &tmp, container, crop, rot, flip, true)
         .or_else(|_| encode(src, &tmp, container, crop, rot, flip, false))
         .and_then(|()| util::sync_file(&tmp).map_err(|e| e.to_string()))
@@ -192,7 +193,7 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8
 }
 
 /// The WIC part of `save_as`; its objects (which hold `src` open) are gone when it returns.
-fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool, meta: bool) -> Result<(), String> {
+fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool, exif: bool) -> Result<(), String> {
     let e = |e: windows::core::Error| e.message();
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e)?;
@@ -204,9 +205,9 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         // JPEG to JPEG, the EXIF data (date, place, camera) go with the picture
         // (a grey or CMYK profile does not fit the colour pixels written)
         let colour = frame.GetPixelFormat().is_ok_and(|pf| !GREY_OR_CMYK.contains(&pf));
-        let colors = if meta && colour { color_contexts(&f, &frame) } else { Vec::new() };
+        let colors = if colour { color_contexts(&f, &frame) } else { Vec::new() };
         let same_jpeg = container == GUID_ContainerFormatJpeg && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatJpeg);
-        let blocks: Option<IWICMetadataBlockReader> = if meta && same_jpeg { frame.cast().ok() } else { None };
+        let blocks: Option<IWICMetadataBlockReader> = if exif && same_jpeg { frame.cast().ok() } else { None };
         let mut source = crate::decode::upright(&f, frame.into(), o).map_err(e)?;
         if let Some((x, y, cw, ch)) = crop {
             let (mut sw, mut sh) = (0u32, 0u32);
@@ -281,7 +282,30 @@ unsafe fn color_contexts(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) 
         if ctxs.iter().any(Option::is_none) || frame.GetColorContexts(&mut ctxs, &mut n).is_err() {
             return Vec::new();
         }
+        // only colour profiles: a grey one (grey with transparency comes as colour pixels) does
+        // not fit what is written
+        ctxs.retain(|c| c.as_ref().is_some_and(|c| rgb_profile(c) != Some(false)));
         ctxs
+    }
+}
+
+/// Whether a colour context describes RGB (None: not readable).
+unsafe fn rgb_profile(c: &IWICColorContext) -> Option<bool> {
+    unsafe {
+        if c.GetType().ok()? == WICColorContextExifColorSpace {
+            // sRGB or Adobe RGB
+            return Some(true);
+        }
+        // asked with no room it says how much is needed, though it reports a failure (the
+        // empty buffer given is not a null pointer)
+        let mut len = 0u32;
+        let _ = c.GetProfileBytes(&mut [], &mut len);
+        if len == 0 {
+            return None;
+        }
+        let mut icc = vec![0u8; len as usize];
+        c.GetProfileBytes(&mut icc, &mut len).ok()?;
+        Some(icc.get(16..20)? == b"RGB ")
     }
 }
 
@@ -425,6 +449,20 @@ mod tests {
             let mut v = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
             q.GetMetadataByName(windows::core::w!("/app1/ifd/exif/{ushort=34855}"), &mut v).unwrap();
             assert_eq!((*v.Anonymous.Anonymous).Anonymous.uiVal, 400);
+        }
+        // a profile is read as colour or not
+        unsafe {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+            let c = f.CreateColorContext().unwrap();
+            let icc = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\spool\drivers\color\sRGB Color Space Profile.icm");
+            c.InitializeFromFilename(WStr::new(&icc).p()).unwrap();
+            assert_eq!(super::rgb_profile(&c), Some(true));
+            let mut grey = vec![0u8; 128];
+            grey[16..20].copy_from_slice(b"GRAY");
+            let g = f.CreateColorContext().unwrap();
+            if g.InitializeFromMemory(&grey).is_ok() {
+                assert_eq!(super::rgb_profile(&g), Some(false));
+            }
         }
         // the colour profile once (twice, readers drop it)
         let count = |p: &std::path::Path| std::fs::read(p).unwrap().windows(11).filter(|w| w == b"ICC_PROFILE").count();

@@ -1599,6 +1599,7 @@ impl App {
         let mut any = false;
         let mut told = false;
         let mut failed = None;
+        let mut retry = false;
         while let Ok(mut p) = self.pdf_rx.try_recv() {
             let Some(Doc::Pdf(v)) = &mut self.doc else { continue };
             if v.pdf.id != p.doc {
@@ -1648,6 +1649,7 @@ impl App {
                 any = true;
             } else {
                 v.failed.push(((p.index, p.width), util::now() + 2.0));
+                retry = true;
             }
             // far pages make room (about 24 pages at a time)
             if v.bmps.len() > v.keep {
@@ -1664,6 +1666,9 @@ impl App {
                 self.pdf_failed(&c.path, e);
             }
             return;
+        }
+        if retry {
+            self.arm_timer();
         }
         if told {
             self.osd(tx("Text erkannt: ziehen markiert, Strg+C kopiert", "Text found: drag to mark, Ctrl+C copies"), '\u{E8E9}');
@@ -1853,6 +1858,10 @@ impl App {
 
     /// Scrolls text by lines and a font sheet by pixels.
     pub fn doc_scroll_by(&mut self, d: f32) {
+        // a long text or PDF read from an archive keeps it in use
+        if self.archive.is_some() {
+            self.keep_archive();
+        }
         let max = match &self.doc {
             // paged into the last line (taller than the window when wrapped): nearly through it
             // (and a step from there stays there instead of jumping back to the line's start)
@@ -2140,17 +2149,23 @@ impl App {
             self.osd(tx("Wird geöffnet …", "Opening …"), '\u{E8B7}');
             self.read_in_background(Path::new(arg), |p| {
                 let c = canonical(&p.to_string_lossy());
-                Read::Reached(std::fs::metadata(&c).is_ok().then_some(c))
+                // not there or not allowed is said by opening it as usual; only a network that
+                // does not answer is said here (asked again, the window would wait as long)
+                let silent = std::fs::metadata(&c).err().and_then(|e| e.raw_os_error()).is_some_and(|e| matches!(e, 51 | 53 | 55 | 59 | 64 | 67 | 121 | 1201 | 1222 | 1231 | 1232 | 2250));
+                Read::Reached((!silent).then_some(c))
             });
         } else {
             self.open_path(canonical(arg));
         }
     }
 
-    /// At the start: opened at once, also from the network (the picture is being decoded from
-    /// there already, and the window shows it instead of the start page first).
-    pub fn open_arg_now(&mut self, arg: &str) {
-        if media::is_url(arg) {
+    /// At the start: a picture being decoded already (`early`) is opened at once, also from the
+    /// network, so the window shows it instead of the start page first; anything else on the
+    /// network is reached by a worker, the window comes up meanwhile.
+    pub fn open_arg_now(&mut self, arg: &str, early: bool) {
+        if util::on_network(arg) && !early {
+            self.open_arg(arg);
+        } else if media::is_url(arg) {
             self.open_url(arg.to_string());
         } else {
             self.open_path(canonical(arg));
@@ -2522,12 +2537,8 @@ impl App {
         }
         // files inside an unpacked archive are not worth remembering (the archive is)
         let in_archive = self.archive.as_ref().is_some_and(|(_, d)| e.path.starts_with(d));
-        // being read: another window making room in the cache leaves it alone
-        if in_archive && util::now() - self.archive_touched > 60.0 {
-            self.archive_touched = util::now();
-            if let Some((_, d)) = &self.archive {
-                crate::archive::touch(d);
-            }
+        if in_archive {
+            self.keep_archive();
         }
         if self.s.history && !in_archive && (e.kind.is_image() || !e.kind.is_av()) {
             settings::touch_recent(&mut self.recent, &e.path.to_string_lossy(), 0.0, 0.0);
@@ -3184,7 +3195,17 @@ impl App {
             self.mpv_preload = false;
             self.ensure_mpv();
         }
-        let waiting = osd_live || !self.shown || self.shot.is_some() || !self.keys.is_empty() || self.mpv_preload || (want && self.mode != Mode::Start && !self.ui_pinned());
+        // PDF pages that found no room in graphics memory are tried again after a moment
+        let pdf_retry = match &self.doc {
+            Some(Doc::Pdf(v)) if !v.failed.is_empty() => {
+                if v.failed.iter().any(|(_, t)| *t <= now) {
+                    self.redraw();
+                }
+                true
+            }
+            _ => false,
+        };
+        let waiting = pdf_retry || osd_live || !self.shown || self.shot.is_some() || !self.keys.is_empty() || self.mpv_preload || (want && self.mode != Mode::Start && !self.ui_pinned());
         if !waiting && !changing {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_TICK);
@@ -3782,6 +3803,10 @@ impl App {
                 self.mpv_state = MpvState::Off;
             }
         }
+        // a film from an archive keeps it in use while it plays
+        if self.archive.is_some() && self.play.loaded {
+            self.keep_archive();
+        }
         // the place in a film is kept every minute while it plays
         if self.play.loaded && !self.play.paused && util::now() - self.recent_saved >= 60.0 {
             self.leave_current();
@@ -3789,6 +3814,17 @@ impl App {
         }
         if repaint {
             self.redraw();
+        }
+    }
+
+    /// The archive being read is marked as used (once a minute at most): another window making
+    /// room in the cache leaves it alone.
+    fn keep_archive(&mut self) {
+        if util::now() - self.archive_touched > 60.0 {
+            self.archive_touched = util::now();
+            if let Some((_, d)) = &self.archive {
+                crate::archive::touch(d);
+            }
         }
     }
 

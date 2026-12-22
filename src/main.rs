@@ -178,7 +178,7 @@ fn main() {
                 app.first_media = false;
             }
         }
-        app.open_arg_now(arg);
+        app.open_arg_now(arg, early.is_some());
     }
     unsafe {
         if app.shot.is_some() {

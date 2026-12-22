@@ -520,13 +520,22 @@ pub fn load_recent() -> Vec<Recent> {
         let list = std::env::var("GIMBO_VIEWER_TEST_RECENT").unwrap_or_default();
         return list.split(';').filter(|p| !p.is_empty()).map(|p| Recent { path: p.to_string(), pos: 0.0, duration: 0.0, aid: 0, sid: 0, when: 0 }).collect();
     }
-    RECENT_SEEN.store(unix_now(), std::sync::atomic::Ordering::Relaxed);
-    read_recent()
+    let (list, _) = read_recent();
+    *RECENT_SEEN.lock().unwrap() = seen_of(&list);
+    list
 }
 
-fn read_recent() -> Vec<Recent> {
-    let Ok(text) = std::fs::read_to_string(recent_path()) else { return Vec::new() };
-    text.lines()
+/// The list on the disk and when a window last cleared it (unix seconds, 0: never).
+fn read_recent() -> (Vec<Recent>, u64) {
+    let Ok(text) = std::fs::read_to_string(recent_path()) else { return (Vec::new(), 0) };
+    parse_recent(&text)
+}
+
+fn parse_recent(text: &str) -> (Vec<Recent>, u64) {
+    let cleared = text.lines().find_map(|l| l.strip_prefix("#cleared\t")).and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    let list = text
+        .lines()
+        .filter(|l| !l.starts_with('#'))
         .filter_map(|l| {
             // when, pos, duration[, aid, sid], path (the path is last: it may hold anything but a tab)
             let f: Vec<&str> = l.split('\t').collect();
@@ -538,14 +547,18 @@ fn read_recent() -> Vec<Recent> {
             Some(Recent { path: path.to_string(), pos: f[1].parse().ok()?, duration: f[2].parse().ok()?, aid, sid, when: f[0].parse().ok()? })
         })
         .take(RECENT_MAX)
-        .collect()
+        .collect();
+    (list, cleared)
 }
 
-/// When this window last read or wrote the list (unix seconds).
-static RECENT_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The entries (path, when) this window last read from or wrote to the disk: whatever else is
+/// there, another window put there since.
+static RECENT_SEEN: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
 
-/// This window's list, with what another window added or played since: an entry on the disk
-/// that is newer than what this window saw stays, else this window's list decides.
+fn seen_of(list: &[Recent]) -> Vec<(String, u64)> {
+    list.iter().map(|r| (r.path.clone(), r.when)).collect()
+}
+
 /// Paths this window took off the list: another window's newer entry for them stays off too.
 static FORGOTTEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -556,9 +569,13 @@ pub fn forget_recent(list: &mut Vec<Recent>, i: usize) {
     }
 }
 
-fn merge_recent(mine: &[Recent], disk: &[Recent], seen: u64, forgotten: &[String]) -> Vec<Recent> {
-    let mut out: Vec<Recent> = mine.to_vec();
-    for d in disk.iter().filter(|d| d.when > seen && !forgotten.iter().any(|f| f.eq_ignore_ascii_case(&d.path))) {
+/// This window's list, with what another window added or played since it last looked: the
+/// entries on the disk this window has not seen. Entries opened before another window cleared
+/// the list (`cleared`) go.
+fn merge_recent(mine: &[Recent], disk: &[Recent], cleared: u64, seen: &[(String, u64)], forgotten: &[String]) -> Vec<Recent> {
+    let mut out: Vec<Recent> = mine.iter().filter(|r| r.when > cleared).cloned().collect();
+    let new = |d: &&Recent| !seen.iter().any(|(p, w)| *w == d.when && p.eq_ignore_ascii_case(&d.path));
+    for d in disk.iter().filter(new).filter(|d| !forgotten.iter().any(|f| f.eq_ignore_ascii_case(&d.path))) {
         match out.iter_mut().find(|r| r.path.eq_ignore_ascii_case(&d.path)) {
             Some(r) if r.when >= d.when => {}
             Some(r) => *r = d.clone(),
@@ -575,16 +592,23 @@ pub fn save_recent(list: &[Recent], all: bool) {
     if test_run() {
         return;
     }
-    let seen = RECENT_SEEN.swap(unix_now(), std::sync::atomic::Ordering::Relaxed);
+    let mut seen = RECENT_SEEN.lock().unwrap();
     let merged;
-    let list = if all {
-        list
+    let (list, cleared) = if all {
+        // the other windows drop what they had from before
+        (list, unix_now())
     } else {
-        merged = merge_recent(list, &read_recent(), seen, &FORGOTTEN.lock().unwrap());
-        &merged[..]
+        let (disk, cleared) = read_recent();
+        merged = merge_recent(list, &disk, cleared, &seen, &FORGOTTEN.lock().unwrap());
+        (&merged[..], cleared)
     };
+    let list = &list[..list.len().min(RECENT_MAX)];
+    *seen = seen_of(list);
     let mut t = String::new();
-    for r in list.iter().take(RECENT_MAX) {
+    if cleared > 0 {
+        t.push_str(&format!("#cleared\t{cleared}\n"));
+    }
+    for r in list {
         t.push_str(&format!("{}\t{:.1}\t{:.1}\t{}\t{}\t{}\n", r.when, r.pos, r.duration, r.aid, r.sid, r.path));
     }
     write_atomic(&recent_path(), t.as_bytes());
@@ -635,15 +659,36 @@ mod tests {
     #[test]
     fn recent_lists_of_two_windows_meet() {
         let r = |p: &str, when: u64, pos: f64| super::Recent { path: p.into(), pos, duration: 100.0, aid: 0, sid: 0, when };
-        // this window saw the list at 100; another window played b to 40 s at 150 and added c
+        // this window read b (90) and old (50); another window played b to 40 s at 150 and added c
         let mine = vec![r("a", 120, 10.0), r("b", 90, 5.0)];
+        let seen = super::seen_of(&[r("b", 90, 5.0), r("old", 50, 0.0)]);
         let disk = vec![r("c", 160, 0.0), r("b", 150, 40.0), r("old", 50, 0.0)];
-        let out = super::merge_recent(&mine, &disk, 100, &[]);
+        let out = super::merge_recent(&mine, &disk, 0, &seen, &[]);
         let got: Vec<(&str, f64)> = out.iter().map(|x| (x.path.as_str(), x.pos)).collect();
         assert_eq!(got, vec![("c", 0.0), ("b", 40.0), ("a", 10.0)]);
         // b taken off the list here stays off, though the other window played it later
-        let out = super::merge_recent(&mine[..1], &disk, 100, &["B".into()]);
+        let out = super::merge_recent(&mine[..1], &disk, 0, &seen, &["B".into()]);
         assert_eq!(out.iter().map(|x| x.path.as_str()).collect::<Vec<_>>(), vec!["c", "a"]);
+    }
+
+    #[test]
+    fn an_older_entry_of_another_window_is_kept() {
+        let r = |p: &str, when: u64| super::Recent { path: p.into(), pos: 30.0, duration: 100.0, aid: 0, sid: 0, when };
+        // another window opened x at 100 and wrote it at 300; this window last saved at 200
+        // (without x): x is new to it, though older than its last look
+        let seen = super::seen_of(&[r("a", 150)]);
+        let out = super::merge_recent(&[r("a", 150)], &[r("x", 100), r("a", 150)], 0, &seen, &[]);
+        assert!(out.iter().any(|e| e.path == "x" && e.pos == 30.0));
+    }
+
+    #[test]
+    fn cleared_list_stays_clear() {
+        let r = |p: &str, when: u64| super::Recent { path: p.into(), pos: 0.0, duration: 0.0, aid: 0, sid: 0, when };
+        // another window cleared at 500: what this one opened before goes, what after stays
+        let out = super::merge_recent(&[r("vorher", 400), r("danach", 600)], &[], 500, &[], &[]);
+        assert_eq!(out.iter().map(|x| x.path.as_str()).collect::<Vec<_>>(), vec!["danach"]);
+        let (list, cleared) = super::parse_recent("#cleared\t500\n600\t1.0\t2.0\t0\t0\tC:\\a.mp4\n");
+        assert_eq!((list.len(), cleared), (1, 500));
     }
 
     #[test]

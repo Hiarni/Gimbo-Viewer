@@ -103,6 +103,10 @@ pub fn check(state: &Shared, hwnd: HWND, msg: u32, quiet: bool, delay_secs: u64)
             util::trace(&format!("Update-Prüfung: {:?}", r.as_ref().map(|o| o.as_ref().map(|r| ver_text(r.version)))));
             let mut s = st.lock().unwrap();
             s.checked = unix_now();
+            // an update started meanwhile (a click during the wait at the start) goes on
+            if matches!(s.status, Status::Loading { .. } | Status::Installing | Status::Staged(..)) {
+                return;
+            }
             s.status = match r {
                 Ok(Some(rel)) if rel.version > current() => Status::Available(rel),
                 Ok(_) => Status::Current,

@@ -4076,7 +4076,7 @@ impl App {
         match st {
             Status::Available(r) if r.signed => {
                 let reopen = self.cur.as_ref().map(|c| c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned()));
-                self.save_all();
+                self.save_all(false);
                 crate::update::install(&self.upd, r, self.hwnd, WM_UPDATE, reopen);
             }
             Status::Loading { .. } => {
@@ -4090,9 +4090,12 @@ impl App {
 
     // ============================================================ saving
 
-    pub fn save_all(&mut self) {
+    /// `swap`: a loaded update goes in place (not while Windows shuts down: copying may be cut off).
+    pub fn save_all(&mut self, swap: bool) {
         self.leave_current();
-        crate::update::apply_staged(&self.upd);
+        if swap {
+            crate::update::apply_staged(&self.upd);
+        }
         settings::save_recent(&self.recent, false);
         if let Some((x, y, w, h, max)) = win::placement(self.hwnd, self.fullscreen, self.saved_place.as_ref()) {
             self.s.win = Some((x, y, w, h));

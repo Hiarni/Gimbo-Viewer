@@ -798,7 +798,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // logging off or shutting down sends no WM_CLOSE: save here, the process ends after
             WM_ENDSESSION if wp.0 != 0 => {
                 if let Some(a) = app() {
-                    a.save_all();
+                    // the update waits for the next time the program closes
+                    a.save_all(false);
                 }
                 return LRESULT(0);
             }
@@ -806,7 +807,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // gone from the screen at once, the cleanup happens unseen
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 if let Some(a) = app() {
-                    a.save_all();
+                    a.save_all(true);
                     if let Some(m) = a.mpv.take() {
                         m.command(&["stop"]);
                     }

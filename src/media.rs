@@ -175,7 +175,9 @@ pub fn list_folder_whole(dir: &Path, sort: Sort) -> Result<Vec<Entry>, Vec<Entry
             let kind = kind_of(&name);
             if kind != Kind::Other {
                 let size = (data.nFileSizeHigh as u64) << 32 | data.nFileSizeLow as u64;
-                out.push(Entry::new(dir.join(name), kind, size, ft(data.ftLastWriteTime)));
+                let path = dir.join(name);
+                let kind = looked_at(&path, kind, size);
+                out.push(Entry::new(path, kind, size, ft(data.ftLastWriteTime)));
             }
         }
         if unsafe { FindNextFileW(h, &mut data) }.is_err() {
@@ -214,7 +216,26 @@ pub fn entry_for(path: &Path) -> Entry {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos() as u64 / 100 + 116_444_736_000_000_000)
         .unwrap_or(0);
-    Entry::new(path.to_path_buf(), kind_of(path), size, mtime)
+    Entry::new(path.to_path_buf(), looked_at(path, kind_of(path), size), size, mtime)
+}
+
+/// Two extensions mean two things: `.ts` is a TV recording or TypeScript, `go.mod` a Go module
+/// list and not a tracker song. A small `.ts` without the recording's sync byte every 188
+/// bytes is text (a recording of a few MB is still looked at quickly; larger ones are video).
+fn looked_at(path: &Path, kind: Kind, size: u64) -> Kind {
+    if kind == Kind::Audio && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("go.mod")) {
+        return Kind::Text;
+    }
+    if kind != Kind::Video || size >= 4 << 20 || util::ext_lower(path) != "ts" {
+        return kind;
+    }
+    let mut head = [0u8; 377];
+    let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+    if n == 0 {
+        return kind;
+    }
+    let sync = head[0] == 0x47 && (n <= 188 || head[188] == 0x47) && (n <= 376 || head[376] == 0x47);
+    if sync { kind } else { Kind::Text }
 }
 
 /// A DVD or Blu-ray: a disc image, its folder, or the VIDEO_TS / BDMV folder itself.
@@ -384,6 +405,24 @@ mod tests {
         assert_eq!(kind_of(Path::new("a.xyz")), Kind::Other);
         assert_eq!(kind_of(Path::new("a.iso")), Kind::Disc);
         assert_eq!(kind_of(Path::new("a.STL")), Kind::Model);
+    }
+
+    #[test]
+    fn typescript_is_text_and_recordings_stay_video() {
+        let d = std::env::temp_dir().join("gimbo-ts-kind");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.ts"), "export const a = 1;\n").unwrap();
+        let mut rec = vec![0u8; 188 * 4];
+        for i in 0..4 {
+            rec[i * 188] = 0x47;
+        }
+        std::fs::write(d.join("film.ts"), &rec).unwrap();
+        std::fs::write(d.join("go.mod"), "module x\n").unwrap();
+        assert_eq!(super::entry_for(&d.join("index.ts")).kind, Kind::Text);
+        assert_eq!(super::entry_for(&d.join("film.ts")).kind, Kind::Video);
+        assert_eq!(super::entry_for(&d.join("go.mod")).kind, Kind::Text);
+        let _ = std::fs::remove_dir_all(&d);
         assert!(is_url("https://example.com/v.mp4"));
     }
     #[test]

@@ -570,6 +570,9 @@ pub struct Recent {
 }
 
 const RECENT_MAX: usize = 30;
+/// Films to go on with stay on the list beyond that: thirty pictures looked at would otherwise
+/// push every one of them off.
+const RESUME_MAX: usize = 60;
 
 fn recent_path() -> PathBuf {
     util::config_dir().join("recent.txt")
@@ -607,7 +610,7 @@ fn parse_recent(text: &str) -> (Vec<Recent>, u64) {
             };
             Some(Recent { path: path.to_string(), pos: f[1].parse().ok()?, duration: f[2].parse().ok()?, aid, sid, when: f[0].parse().ok()? })
         })
-        .take(RECENT_MAX)
+        .take(RESUME_MAX)
         .collect();
     (list, cleared)
 }
@@ -652,7 +655,7 @@ fn merge_recent(mine: &[Recent], disk: &[Recent], cleared: u64, seen: &[(String,
         }
     }
     out.sort_by_key(|r| std::cmp::Reverse(r.when));
-    out.truncate(RECENT_MAX);
+    trim_recent(&mut out);
     out
 }
 
@@ -695,7 +698,7 @@ fn save_recent_locked(mine: &mut Vec<Recent>, all: bool, _other_windows_wait: Op
         let cleared = cleared.max(CLEARED_HERE.load(Relaxed));
         (merge_recent(mine, &disk, cleared, &seen, &FORGOTTEN.lock().unwrap()), cleared)
     };
-    list.truncate(RECENT_MAX);
+    trim_recent(&mut list);
     let mut t = String::new();
     if cleared > 0 {
         t.push_str(&format!("#cleared\t{cleared}\n"));
@@ -717,6 +720,16 @@ pub fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// The newest entries, and of the older ones those with a place to go on from.
+fn trim_recent(list: &mut Vec<Recent>) {
+    let mut i = 0;
+    list.retain(|r| {
+        i += 1;
+        i <= RECENT_MAX || place_of(r).is_some()
+    });
+    list.truncate(RESUME_MAX);
+}
+
 /// Moves `path` to the front, with its position.
 pub fn touch_recent(list: &mut Vec<Recent>, path: &str, pos: f64, duration: f64) {
     touch_recent_tracks(list, path, pos, duration, (0, 0));
@@ -726,7 +739,7 @@ pub fn touch_recent(list: &mut Vec<Recent>, path: &str, pos: f64, duration: f64)
 pub fn touch_recent_tracks(list: &mut Vec<Recent>, path: &str, pos: f64, duration: f64, tracks: (i64, i64)) {
     list.retain(|r| !r.path.eq_ignore_ascii_case(path));
     list.insert(0, Recent { path: path.to_string(), pos, duration, aid: tracks.0, sid: tracks.1, when: unix_now() });
-    list.truncate(RECENT_MAX);
+    trim_recent(list);
 }
 
 /// The audio and subtitle track chosen last time (0 = let mpv decide).
@@ -735,7 +748,10 @@ pub fn tracks_for(list: &[Recent], path: &str) -> (i64, i64) {
 }
 
 pub fn resume_pos(list: &[Recent], path: &str) -> Option<f64> {
-    let r = list.iter().find(|r| r.path.eq_ignore_ascii_case(path))?;
+    place_of(list.iter().find(|r| r.path.eq_ignore_ascii_case(path))?)
+}
+
+fn place_of(r: &Recent) -> Option<f64> {
     // not at the very start, not in the last 3 % / 10 s (then it was finished)
     let end_gap = (r.duration * 0.03).max(10.0);
     (r.pos > 5.0 && (r.duration <= 0.0 || r.pos < r.duration - end_gap)).then_some(r.pos)
@@ -744,6 +760,24 @@ pub fn resume_pos(list: &[Recent], path: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::Settings;
+
+    #[test]
+    fn pictures_do_not_push_a_film_off_the_list() {
+        let mut l = Vec::new();
+        super::touch_recent(&mut l, "film.mkv", 2400.0, 7200.0);
+        super::touch_recent(&mut l, "zu-ende.mkv", 7190.0, 7200.0);
+        for i in 0..80 {
+            super::touch_recent(&mut l, &format!("{i}.jpg"), 0.0, 0.0);
+        }
+        assert_eq!(super::resume_pos(&l, "film.mkv"), Some(2400.0));
+        // pictures and films watched to the end go as before
+        assert_eq!(l.len(), super::RECENT_MAX + 1);
+        for i in 0..80 {
+            super::touch_recent(&mut l, &format!("{i}.mkv"), 100.0, 7200.0);
+        }
+        assert_eq!(l.len(), super::RESUME_MAX);
+        assert_eq!(l[0].path, "79.mkv");
+    }
 
     #[test]
     fn failed_write_says_so() {

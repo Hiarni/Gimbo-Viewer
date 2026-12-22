@@ -47,6 +47,7 @@ pub const TIMER_CLICK: usize = 2;
 pub const TIMER_SLEEP: usize = 3;
 pub const TIMER_SLIDE: usize = 4;
 pub const TIMER_TIP: usize = 5;
+pub const TIMER_LISTING: usize = 6;
 
 /// mpv audio filter for "Lautstärke angleichen": evens out quiet and loud passages as it plays
 pub const NORMALIZE: &str = "lavfi=[dynaudnorm=f=250:g=15:p=0.9]";
@@ -557,6 +558,8 @@ pub struct App {
     pub list: Vec<Entry>,
     pub idx: usize,
     pub list_dir: Option<PathBuf>,
+    /// a folder that was opened and is still being read
+    opening_dir: Option<PathBuf>,
     list_tx: Sender<(PathBuf, Vec<Entry>)>,
     list_rx: Receiver<(PathBuf, Vec<Entry>)>,
     pool: Pool,
@@ -741,6 +744,7 @@ impl App {
             list: Vec::new(),
             idx: 0,
             list_dir: None,
+            opening_dir: None,
             list_tx,
             list_rx,
             pool,
@@ -1762,6 +1766,8 @@ impl App {
     /// Opens a file (its folder becomes the list) or the first media file of a folder.
     pub fn open_path(&mut self, path: PathBuf) {
         self.archive = None;
+        // whatever is opened now wins over a folder still being read
+        self.opening_dir = None;
         // a shortcut opens what it points to
         if util::ext_lower(&path) == "lnk" {
             if let Some(t) = crate::docs::resolve_link(&path) {
@@ -1779,18 +1785,12 @@ impl App {
             return;
         }
         if path.is_dir() {
-            let mut list = media::list_folder(&path, self.s.sort);
-            if !self.s.browse_docs && list.iter().any(|e| e.kind.is_media()) {
-                list.retain(|e| e.kind.is_media());
-            }
-            if let Some(first) = list.first().cloned() {
-                self.list = list;
-                self.watch(&path);
-                self.list_dir = Some(path);
-                self.idx = 0;
-                self.show_entry(first);
-            } else {
-                self.osd(tx("Keine Bilder, Videos oder Musik in diesem Ordner", "No pictures, videos or music in this folder"), '\u{E783}');
+            // read by a worker (a large folder or a network drive takes long): the window goes on,
+            // and says so after a moment
+            self.opening_dir = Some(path.clone());
+            self.list_in_background(path);
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_LISTING, 300, None);
             }
             return;
         }
@@ -1811,23 +1811,70 @@ impl App {
         self.show_entry(entry);
         // the folder comes from a worker: a picture is on screen before a large folder is read
         if let Some(dir) = dir {
-            let tx = self.list_tx.clone();
-            let sort = self.s.sort;
-            let hwnd = self.hwnd.0 as isize;
-            std::thread::spawn(move || {
-                let t = util::now();
-                let list = media::list_folder(&dir, sort);
-                util::trace(&format!("Ordner gelesen: {} Dateien in {:.1} ms", list.len(), (util::now() - t) * 1000.0));
-                let _ = tx.send((dir, list));
-                unsafe {
-                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
-                }
-            });
+            self.list_in_background(dir);
         }
+    }
+
+    fn list_in_background(&mut self, dir: PathBuf) {
+        let tx = self.list_tx.clone();
+        let sort = self.s.sort;
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let t = util::now();
+            let list = media::list_folder(&dir, sort);
+            util::trace(&format!("Ordner gelesen: {} Dateien in {:.1} ms", list.len(), (util::now() - t) * 1000.0));
+            let _ = tx.send((dir, list));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    /// A folder that is read for long: the message stays until it is there.
+    pub fn on_listing_timer(&mut self) {
+        if self.opening_dir.is_some() {
+            self.osd(tx("Ordner wird gelesen …", "Reading the folder …"), '\u{E8B7}');
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_LISTING, 1000, None);
+            }
+        } else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_LISTING);
+            }
+        }
+    }
+
+    /// The folder opened as such is read: its first file is shown.
+    fn opened_folder(&mut self, dir: PathBuf, mut list: Vec<media::Entry>) {
+        self.opening_dir = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_LISTING);
+        }
+        if self.ui.osd.as_ref().is_some_and(|o| o.1 == '\u{E8B7}') {
+            self.ui.osd = None;
+        }
+        crate::media::sort_entries(&mut list, self.s.sort);
+        if !self.s.browse_docs && list.iter().any(|e| e.kind.is_media()) {
+            list.retain(|e| e.kind.is_media());
+        }
+        if let Some(first) = list.first().cloned() {
+            self.list = list;
+            self.watch(&dir);
+            self.list_dir = Some(dir);
+            self.idx = 0;
+            self.show_entry(first);
+        } else {
+            self.osd(tx("Keine Bilder, Videos oder Musik in diesem Ordner", "No pictures, videos or music in this folder"), '\u{E783}');
+        }
+        self.redraw();
     }
 
     pub fn on_listed(&mut self) {
         while let Ok((dir, list)) = self.list_rx.try_recv() {
+            if self.opening_dir.as_ref() == Some(&dir) {
+                self.opened_folder(dir, list);
+                continue;
+            }
             let Some(cur) = &self.cur else { continue };
             if cur.path.parent() != Some(dir.as_path()) {
                 continue;

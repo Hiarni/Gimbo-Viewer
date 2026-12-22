@@ -723,6 +723,8 @@ pub struct App {
     pub rows_asked: Option<(PathBuf, f64)>,
     /// a turn being written into this file (one at a time)
     turning: Option<PathBuf>,
+    /// where the still being written by mpv goes
+    frame_to: Option<PathBuf>,
     arc_rx: Receiver<crate::archive::Done>,
 }
 
@@ -736,6 +738,9 @@ pub struct Cover {
 
 /// the answer to a `loadfile` (property ids are small, this one cannot meet them)
 const LOAD_REPLY: u64 = 0x4C4F_4144;
+/// a still of the video written for the clipboard, or to keep
+const FRAME_COPY_REPLY: u64 = 0x4652_4331;
+const FRAME_SAVE_REPLY: u64 = 0x4652_5331;
 pub const PROP_TIME: u64 = 1;
 const PROP_DURATION: u64 = 2;
 const PROP_PAUSE: u64 = 3;
@@ -943,6 +948,7 @@ impl App {
             svg_data: None,
             rows_asked: None,
             turning: None,
+            frame_to: None,
             ocr_rx,
             arc_rx,
         }
@@ -3297,7 +3303,9 @@ impl App {
                 p.error = None;
             }
             Event::CommandReply { id, error, result } => {
-                if id == LOAD_REPLY {
+                if id == FRAME_COPY_REPLY || id == FRAME_SAVE_REPLY {
+                    self.frame_written(id, error >= 0);
+                } else if id == LOAD_REPLY {
                     // every load gets exactly one answer, in the order sent: the last one names
                     // the file now wanted (a playlist file's entries come after it)
                     self.mpv_loads = self.mpv_loads.saturating_sub(1);
@@ -3694,8 +3702,23 @@ impl App {
             path = dir.join(format!("{stem} {at} ({n}).png"));
             n += 1;
         }
-        m.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]);
-        self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), path.to_string_lossy()), '\u{E74E}');
+        // written by mpv on its own thread; said once it is there (or not)
+        m.command_reply(FRAME_SAVE_REPLY, &["screenshot-to-file", &path.to_string_lossy(), "video"]);
+        self.frame_to = Some(path);
+    }
+
+    /// mpv's answer to writing a still: saved (or copied), or why not.
+    fn frame_written(&mut self, id: u64, ok: bool) {
+        let Some(path) = self.frame_to.take() else { return };
+        if !ok || !path.is_file() {
+            self.osd(tx("Standbild konnte nicht geschrieben werden", "The still could not be written"), '\u{E783}');
+        } else if id == FRAME_COPY_REPLY {
+            if win::copy_image_file(self.hwnd, &path, 0, false) {
+                self.osd(tx("Standbild kopiert", "Frame copied"), '\u{E8C8}');
+            }
+        } else {
+            self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), path.to_string_lossy()), '\u{E74E}');
+        }
     }
 
     /// Z: pause after 15, 30, 60 or 90 minutes, then off again.
@@ -4512,13 +4535,12 @@ impl App {
             }
         } else if self.mode == Mode::Player && self.play.has_video {
             // a still of the current frame
+            // written by mpv on its own thread (a 4K PNG takes a moment), copied once there
             if let Some(m) = &self.mpv {
-                let tmp = std::env::temp_dir().join("GimboViewer-frame.png");
+                let tmp = std::env::temp_dir().join(format!("GimboViewer-frame-{}.png", std::process::id()));
                 let _ = std::fs::remove_file(&tmp);
-                m.command_wait(&["screenshot-to-file", &tmp.to_string_lossy(), "video"]);
-                if tmp.is_file() && win::copy_image_file(self.hwnd, &tmp, 0, false) {
-                    self.osd(tx("Standbild kopiert", "Frame copied"), '\u{E8C8}');
-                }
+                m.command_reply(FRAME_COPY_REPLY, &["screenshot-to-file", &tmp.to_string_lossy(), "video"]);
+                self.frame_to = Some(tmp);
             }
         } else {
             self.do_action(Action::CopyPath);

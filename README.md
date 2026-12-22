@@ -102,7 +102,7 @@ In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet b
 
 ## Warum es so schnell ist
 
-- **Natives Programm:** Rust, Win32, Direct2D und Direct3D, keine Laufzeitumgebung; die EXE ist unter 2 MB groß.
+- **Natives Programm:** Rust, Win32, Direct2D und Direct3D, keine Laufzeitumgebung; die EXE ist unter 3 MB groß.
 - **Fenster in unter 0,1 Sekunden:** Das Bild wird schon dekodiert, während das Fenster entsteht. Das Zeichnen beginnt auf dem Prozessor, die Grafikkarte übernimmt nahtlos, sobald ihr Treiber geladen ist.
 - **JPEG doppelt so schnell:** zune-jpeg statt des Windows-Decoders, ein 9-Megapixel-Foto in rund 24 statt 52 ms; Fotos mit Farbprofil und Sonderfälle bleiben bei Windows.
 - **Nur so viele Pixel wie nötig:** Große JPEGs werden gleich beim Dekodieren auf Fenstergröße verkleinert; beim Hineinzoomen kommt die volle Auflösung nach.

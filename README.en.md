@@ -102,7 +102,7 @@ In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches li
 
 ## Why it is so fast
 
-- **Native program:** Rust, Win32, Direct2D and Direct3D, no runtime; the EXE is under 2 MB.
+- **Native program:** Rust, Win32, Direct2D and Direct3D, no runtime; the EXE is under 3 MB.
 - **Window in under 0.1 seconds:** the picture is decoded while the window is being made. Drawing starts on the processor, the graphics card takes over seamlessly as soon as its driver is loaded.
 - **JPEG twice as fast:** zune-jpeg instead of the Windows decoder, a 9-megapixel photo in about 24 instead of 52 ms; photos with a colour profile and special cases stay with Windows.
 - **Only as many pixels as needed:** large JPEGs are scaled to the window while decoding; zooming in brings the full resolution.

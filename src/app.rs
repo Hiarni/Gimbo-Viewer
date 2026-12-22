@@ -1453,18 +1453,7 @@ impl App {
                 return true;
             }
             VK_DELETE => {
-                if self.key_repeat {
-                    return true;
-                }
-                if let Some(e) = self.list.get(gr.sel) {
-                    if self.s.confirm_delete {
-                        self.ui.confirm = Some(e.path.clone());
-                    } else {
-                        let p = e.path.clone();
-                        self.delete_now(&p);
-                    }
-                }
-                self.redraw();
+                self.ask_delete();
                 return true;
             }
             VK_OEM_PLUS | VK_ADD => {

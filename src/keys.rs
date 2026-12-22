@@ -182,6 +182,14 @@ pub fn translate(s: &Settings, k: Combo) -> Turn {
             if d.contains(&k) { Turn::Key(k) } else { Turn::Key(d[0]) }
         }
         None if CMDS.iter().any(|c| c.defaults.contains(&k)) => silent,
+        // Umschalt or Strg with a key of no action of its own goes as that key does (most
+        // actions take it as a variant: Umschalt+Entf deletes, Strg+R turns): switched off or
+        // given away, it is so with them too
+        None if k.ctrl || k.shift => match translate(s, Combo { ctrl: false, shift: false, ..k }) {
+            Turn::Key(p) if p.vk == k.vk => Turn::Key(k),
+            Turn::View(_) => Turn::View(k),
+            _ => Turn::Nothing,
+        },
         None => Turn::Key(k),
     }
 }
@@ -325,6 +333,27 @@ mod tests {
             s.keys_off.insert("flip".into());
         });
         assert!(matches!(translate(&s, k(ch(b'H'))), Turn::Nothing));
+    }
+
+    #[test]
+    fn a_switched_off_action_stays_off_with_umschalt_and_strg() {
+        let s = with(|s| {
+            s.keys_off.insert("delete".into());
+        });
+        let shift = Combo { vk: DEL, ctrl: false, shift: true };
+        let ctrl = Combo { vk: DEL, ctrl: true, shift: false };
+        assert!(matches!(translate(&s, shift), Turn::Nothing | Turn::View(_)));
+        assert!(matches!(translate(&s, ctrl), Turn::Nothing | Turn::View(_)));
+        // R given to another action: Strg+R no longer turns
+        let s = with(|s| {
+            s.keys.insert("rotate".into(), vec![k(ch(b'Q'))]);
+        });
+        assert!(matches!(translate(&s, Combo { vk: ch(b'R'), ctrl: true, shift: false }), Turn::Nothing));
+        // untouched: the variant goes on
+        let s = with(|s| {
+            s.keys_off.insert("flip".into());
+        });
+        assert!(matches!(translate(&s, shift), Turn::Key(c) if c == shift));
     }
 
     #[test]

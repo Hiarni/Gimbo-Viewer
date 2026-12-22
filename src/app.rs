@@ -1854,6 +1854,20 @@ impl App {
         }
     }
 
+    /// The file of the chosen overview tile (its list index changes with the list).
+    pub fn grid_chosen(&self) -> Option<PathBuf> {
+        self.grid.as_ref().and_then(|g| self.list.get(g.sel)).map(|e| e.path.clone())
+    }
+
+    /// After the list changed: the same file stays chosen (gone: the tile now at its place).
+    pub fn grid_choose(&mut self, path: Option<PathBuf>) {
+        let n = self.list.len();
+        let i = path.and_then(|p| self.list.iter().position(|e| e.path == p));
+        if let Some(g) = self.grid.as_mut() {
+            g.sel = i.unwrap_or(g.sel).min(n.saturating_sub(1));
+        }
+    }
+
     /// Reading is over: the waiting note goes.
     fn end_listing(&mut self) {
         self.opening_dir = None;
@@ -1908,7 +1922,9 @@ impl App {
             }
             if let Some(i) = list.iter().position(|e| e.path == cur.path) {
                 self.idx = i;
+                let chosen = self.grid_chosen();
                 self.list = list;
+                self.grid_choose(chosen);
                 self.watch(&dir);
                 self.list_dir = Some(dir);
                 // neighbours only once the current picture is there: it gets every core first

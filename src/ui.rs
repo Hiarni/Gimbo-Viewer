@@ -4247,12 +4247,14 @@ impl App {
         }
         if s.sort != before.sort && !self.list.is_empty() {
             let cur = self.cur.as_ref().map(|c| c.path.clone());
+            let chosen = self.grid_chosen();
             crate::media::sort_entries(&mut self.list, s.sort);
             if let Some(c) = cur {
                 if let Some(i) = self.list.iter().position(|e| e.path == c) {
                     self.idx = i;
                 }
             }
+            self.grid_choose(chosen);
             self.prefetch();
         }
         if s.color_manage != before.color_manage {

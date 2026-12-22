@@ -3430,7 +3430,8 @@ impl App {
         if let Some(v) = std::env::var("GIMBO_VIEWER_TEST_VOLUME").ok().filter(|_| crate::settings::test_run()).and_then(|v| v.parse::<f64>().ok()) {
             return v.clamp(0.0, self.s.vol_max as f64);
         }
-        if self.s.volume > 0.0 { self.s.volume.min(self.s.vol_max as f64) } else { 100.0 }
+        // (0 too: turned down to nothing, it starts so)
+        self.s.volume.min(self.s.vol_max as f64)
     }
 
     pub fn mpv_options(&self) -> Vec<(&'static str, String)> {
@@ -3987,7 +3988,10 @@ impl App {
         let audio = !self.play.has_video;
         let next = if audio { self.s.next_audio } else { self.s.next_video };
         // (not one from an archive: its unpacked copy goes away with the cache)
-        if let Some(c) = self.cur.as_ref().filter(|c| self.s.history && !from_cache(&c.path)) {
+        // (the same rule as when leaving it: short clips played through stay out, they would push
+        // the films with their places off the list)
+        let worth = self.play.duration >= 60.0 || self.play.entries > 1;
+        if let Some(c) = self.cur.as_ref().filter(|c| self.s.history && !from_cache(&c.path) && (worth || c.url.is_some())) {
             let key = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
             settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
         }

@@ -152,7 +152,7 @@ pub fn folder_cover(song: &std::path::Path) -> Option<PathBuf> {
 /// Thumbnail (or, with `icon_ok`, the file icon) at about `size` pixels.
 pub fn load(path: &std::path::Path, size: u32, icon_ok: bool) -> Option<Thumb> {
     unsafe {
-        let w = WStr::new(path);
+        let w = WStr::plain(path);
         let f: IShellItemImageFactory = SHCreateItemFromParsingName(w.p(), None).ok()?;
         let flags = if icon_ok { SIIGBF_BIGGERSIZEOK } else { SIIGBF(SIIGBF_BIGGERSIZEOK.0 | SIIGBF_THUMBNAILONLY.0) };
         let hbmp = f.GetImage(SIZE { cx: size as i32, cy: size as i32 }, flags).ok()?;

@@ -1069,7 +1069,7 @@ pub fn save_dialog(hwnd: HWND, suggest: &Path) -> Option<PathBuf> {
             d.SetFileName(n.p()).ok()?;
         }
         if let Some(dir) = suggest.parent() {
-            let dw = WStr::new(dir);
+            let dw = WStr::plain(dir);
             if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(dw.p(), None) {
                 let _ = d.SetFolder(&item);
             }
@@ -1085,9 +1085,8 @@ pub fn save_dialog(hwnd: HWND, suggest: &Path) -> Option<PathBuf> {
 
 pub fn show_in_folder(path: &Path) {
     unsafe {
-        // (the shell takes no \\?\ path: plain, whatever its length)
-        let w = crate::util::wide(path);
-        let pidl = ILCreateFromPathW(PCWSTR(w.as_ptr()));
+        let w = WStr::plain(path);
+        let pidl = ILCreateFromPathW(w.p());
         if !pidl.is_null() {
             let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
             ILFree(Some(pidl));

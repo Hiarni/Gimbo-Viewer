@@ -23,9 +23,14 @@ pub struct WStr(pub Vec<u16>);
 impl WStr {
     /// A full path of 248 characters or more gets the `\\?\` form: without the long path
     /// setting of Windows (off unless someone turned it on) the file calls would fail for it.
-    /// (Not for the shell's own calls: they take no such path, see `show_in_folder`.)
+    /// (Not for the shell's own calls: they refuse such a path, see `plain`.)
     pub fn new(s: impl AsRef<OsStr>) -> Self {
         WStr(long_path(wide(s)))
+    }
+    /// For the shell (thumbnails, file dialogs, Explorer): it takes the path as it is, never
+    /// the `\\?\` form.
+    pub fn plain(s: impl AsRef<OsStr>) -> Self {
+        WStr(wide(s))
     }
     pub fn p(&self) -> PCWSTR {
         PCWSTR(self.0.as_ptr())

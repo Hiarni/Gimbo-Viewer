@@ -381,11 +381,12 @@ pub(crate) fn icc_name(icc: &[u8]) -> Option<String> {
                 return Some(String::from_utf8_lossy(s).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string());
             }
             b"mluc" => {
-                let (so, sl) = (
+                // (the length comes first, then where the text starts)
+                let (sl, so) = (
                     u32::from_be_bytes(tag.get(20..24)?.try_into().ok()?) as usize,
                     u32::from_be_bytes(tag.get(24..28)?.try_into().ok()?) as usize,
                 );
-                let s = tag.get(so..so + sl)?;
+                let s = tag.get(so..so.checked_add(sl)?)?;
                 let u: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
                 return Some(String::from_utf16_lossy(&u).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string());
             }
@@ -431,10 +432,14 @@ fn srgb_source_ctx(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, profil
         if kind == WICColorContextExifColorSpace {
             let cs = src_ctx.GetExifColorSpace().ok()?;
             *profile = if cs == 1 { "sRGB".into() } else if cs == 2 { "Adobe RGB".into() } else { String::new() };
+            return (cs == 2).then_some(src_ctx);
+        }
+        // asked with no room it says how much is needed, though it reports a failure
+        let mut len = 0u32;
+        let _ = src_ctx.GetProfileBytes(&mut [], &mut len);
+        if len == 0 {
             return None;
         }
-        let mut len = 0u32;
-        src_ctx.GetProfileBytes(&mut [], &mut len).ok()?;
         let mut icc = vec![0u8; len as usize];
         src_ctx.GetProfileBytes(&mut icc, &mut len).ok()?;
         let name = icc_name(&icc).unwrap_or_default();
@@ -868,6 +873,67 @@ mod tests {
         v.extend(std::iter::repeat_n(0x11u8, data));
         v.extend([0xFF, 0xD9]);
         v
+    }
+
+    /// The first pixel (B, G, R) of a picture as the viewer decodes it, and its profile's name.
+    fn first_pixel(path: &std::path::Path, color: bool) -> ([u8; 3], String) {
+        unsafe {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+            let job = Job { id: 1, path: path.to_path_buf(), fit: None, max_side: 16_384, meta: true, color, urgent: true };
+            let (mut px, mut name) = ([0; 3], String::new());
+            decode(&f, &job, &mut |o| match o {
+                Outcome::Done(d) => px.copy_from_slice(&d.pixels[..3]),
+                Outcome::Meta(_, m) => name = m.profile,
+                Outcome::Failed(_, e) => panic!("{e}"),
+                _ => {}
+            });
+            (px, name)
+        }
+    }
+
+    /// A photo with a wider colour space (every iPhone photo: Display P3) is turned into sRGB; a
+    /// damaged profile changes nothing.
+    #[test]
+    fn own_colour_profile_is_used() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let p3 = include_bytes!("../assets/test-p3.icc");
+        assert_eq!(icc_name(p3).as_deref(), Some("Display P3"));
+        let d = std::env::temp_dir().join(format!("gimbo-icc-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // 8 × 8 pixels of R 200, G 60, B 40
+        let mut b = b"BM".to_vec();
+        for x in [54u32 + 192, 0, 54, 40, 8, 8] {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+        b.extend_from_slice(&[1, 0, 24, 0]);
+        b.extend_from_slice(&[0; 24]);
+        b.extend([40u8, 60, 200].repeat(64));
+        let (bmp, jpg) = (d.join("rot.bmp"), d.join("rot.jpg"));
+        std::fs::write(&bmp, b).unwrap();
+        crate::edit::save_as(&bmp, &jpg, None, 0, false).unwrap();
+        let plain = std::fs::read(&jpg).unwrap();
+        let with = |icc: &[u8]| {
+            let mut v = plain[..2].to_vec();
+            v.extend([0xFF, 0xE2]);
+            v.extend((icc.len() as u16 + 16).to_be_bytes());
+            v.extend(b"ICC_PROFILE\0\x01\x01");
+            v.extend(icc);
+            v.extend(&plain[2..]);
+            std::fs::write(&jpg, v).unwrap();
+        };
+        with(p3);
+        let (raw, _) = first_pixel(&jpg, false);
+        let (seen, name) = first_pixel(&jpg, true);
+        assert_eq!(name, "Display P3");
+        assert!(seen[2] > raw[2] + 8 && seen[1] + 5 < raw[1], "{raw:?} {seen:?}");
+        // its tables point nowhere
+        let mut bad = p3.to_vec();
+        bad[132 + 3 * 12 + 4..132 + 9 * 12].fill(0xEE);
+        with(&bad);
+        assert_eq!(first_pixel(&jpg, true).0, raw);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

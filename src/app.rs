@@ -1938,15 +1938,40 @@ impl App {
             if cur.path.parent() != Some(dir.as_path()) {
                 continue;
             }
+            let (cur_path, ck) = (cur.path.clone(), cur.kind);
             let mut list = list;
             // the watcher lists in the order of its start: the order chosen since counts
             crate::media::sort_entries(&mut list, self.s.sort);
             if !self.s.browse_docs {
                 // texts, PDFs and fonts only among their own kind
-                let ck = cur.kind;
-                list.retain(|e| e.kind.is_media() || e.path == cur.path || (!ck.is_media() && e.kind == ck));
+                list.retain(|e| e.kind.is_media() || e.path == cur_path || (!ck.is_media() && e.kind == ck));
             }
-            if let Some(i) = list.iter().position(|e| e.path == cur.path) {
+            let mut found = list.iter().position(|e| e.path == cur_path);
+            let mut gone = false;
+            if found.is_none() && !list.is_empty() {
+                // renamed outside: the one new file of the same kind takes its place
+                let old: std::collections::HashSet<&PathBuf> = self.list.iter().map(|o| &o.path).collect();
+                let new: Vec<usize> = (0..list.len()).filter(|&i| !old.contains(&list[i].path)).collect();
+                if let &[i] = &new[..] {
+                    if list[i].kind == ck {
+                        let to = list[i].path.clone();
+                        for p in self.pics.iter_mut().filter(|p| p.path == cur_path) {
+                            p.path = to.clone();
+                        }
+                        if let Some(c) = &mut self.cur {
+                            c.name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            c.path = to;
+                        }
+                        found = Some(i);
+                    }
+                }
+                if found.is_none() {
+                    // deleted outside: the file after it is shown
+                    found = Some(self.idx.min(list.len() - 1));
+                    gone = true;
+                }
+            }
+            if let Some(i) = found {
                 self.idx = i;
                 let chosen = self.grid_chosen();
                 self.list = list;
@@ -1962,6 +1987,10 @@ impl App {
                 if self.list.iter().any(|e| e.kind.is_av()) {
                     self.mpv_preload = true;
                     self.arm_timer();
+                }
+                if gone {
+                    let e = self.list[i].clone();
+                    self.show_entry(e);
                 }
                 self.redraw();
             }

@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn saving_keeps_the_mark_of_a_download() {
-        let d = std::env::temp_dir().join("gimbo-replace-test");
+        let d = std::env::temp_dir().join("gimbo-zone-test");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("foto.jpg");

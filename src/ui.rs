@@ -2396,25 +2396,37 @@ impl App {
 
     // ============================================================ start page
 
-    /// Which recent files still exist: asked of a worker once per list, the answer comes with
-    /// a repaint. Until then the last answer counts for the paths it knows.
+    /// Which recent files still exist. A worker checks them one by one (a sleeping network drive
+    /// takes seconds) and again every few seconds while the start page shows, one check at a
+    /// time; a path not answered yet counts as there, so one slow path hides nothing else.
     fn recent_alive(&mut self) -> Vec<bool> {
+        use std::sync::atomic::Ordering;
         let paths: Vec<String> = self.recent.iter().map(|r| r.path.clone()).collect();
-        let (known, alive) = self.recent_alive.lock().unwrap().clone();
-        if known != paths && self.recent_asked != paths {
-            self.recent_asked = paths.clone();
+        let known = self.recent_alive.lock().unwrap().clone();
+        let now = util::now();
+        let unknown = paths.iter().any(|p| !crate::media::is_url(p) && !known.contains_key(p));
+        if (unknown || now - self.recent_checked > 5.0) && !self.recent_busy.swap(true, Ordering::AcqRel) {
+            self.recent_checked = now;
             let out = self.recent_alive.clone();
-            let ask = paths.clone();
+            let busy = self.recent_busy.clone();
+            let ask: Vec<String> = paths.iter().filter(|p| !crate::media::is_url(p)).cloned().collect();
             let hwnd = self.hwnd.0 as isize;
             std::thread::spawn(move || {
-                let alive: Vec<bool> = ask.iter().map(|p| crate::media::is_url(p) || std::path::Path::new(p).exists()).collect();
-                *out.lock().unwrap() = (ask, alive);
-                unsafe {
+                let repaint = || unsafe {
                     let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(windows::Win32::Foundation::HWND(hwnd as *mut _)), None, false);
+                };
+                for p in ask {
+                    let alive = std::path::Path::new(&p).exists();
+                    // repaint only when the card changes (a path not answered yet showed as there)
+                    let before = out.lock().unwrap().insert(p, alive).unwrap_or(true);
+                    if before != alive {
+                        repaint();
+                    }
                 }
+                busy.store(false, Ordering::Release);
             });
         }
-        paths.iter().map(|p| crate::media::is_url(p) || known.iter().position(|k| k == p).is_some_and(|i| alive[i])).collect()
+        paths.iter().map(|p| crate::media::is_url(p) || known.get(p).copied().unwrap_or(true)).collect()
     }
 
     fn draw_start(&mut self, g: &mut Gfx, reg: &mut Reg) {

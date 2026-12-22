@@ -662,8 +662,10 @@ pub struct App {
     pub file_rows: Option<(PathBuf, f64, Vec<(String, String)>)>,
     /// which recent files still exist, checked in the background (a sleeping network drive
     /// takes seconds): the paths asked for, and the answer
-    pub recent_alive: std::sync::Arc<std::sync::Mutex<(Vec<String>, Vec<bool>)>>,
-    pub recent_asked: Vec<String>,
+    pub recent_alive: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, bool>>>,
+    /// a check is running (one at a time), and when the last one started
+    pub recent_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub recent_checked: f64,
     pub checksum: crate::details::SharedSum,
     /// text, font or Windows preview on screen
     pub doc: Option<Doc>,
@@ -881,7 +883,8 @@ impl App {
             details_asked: None,
             file_rows: None,
             recent_alive: Default::default(),
-            recent_asked: Vec::new(),
+            recent_busy: Default::default(),
+            recent_checked: 0.0,
             checksum: Default::default(),
             doc: None,
             doc_scroll: 0.0,

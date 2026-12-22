@@ -3886,6 +3886,11 @@ impl App {
         }
         if self.ui.click_pending {
             self.ui.click_pending = false;
+            // the overview, a menu or the settings opened since (G within the double-click time):
+            // the click was on the video, not on them
+            if self.grid.is_some() || self.ui.menu.is_some() || self.ui.settings || self.mode != Mode::Player {
+                return;
+            }
             util::trace("Klick aufs Video: Pause");
             self.toggle_pause();
         }

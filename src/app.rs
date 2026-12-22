@@ -2037,6 +2037,7 @@ impl App {
     }
 
     pub fn open_url(&mut self, url: String) {
+        crate::archive::stop();
         self.archive = None;
         self.opening_dir = None;
         self.later.clear();
@@ -2353,6 +2354,8 @@ impl App {
 
     pub fn show_entry(&mut self, e: Entry) {
         self.leave_current();
+        // an archive still being unpacked is not wanted any more (an archive shown now starts anew)
+        crate::archive::stop();
         let name = util::file_name(&e.path);
         self.cur = Some(Cur { path: e.path.clone(), url: None, kind: e.kind, name, size: e.size, mtime: e.mtime, opened: util::now() });
         // something else is shown: a folder still being read no longer takes over, and what waited

@@ -57,12 +57,19 @@ fn unpacked_size(archive: &Path) -> Result<u64, String> {
     Ok(listed_size(&list))
 }
 
-/// Why this archive is not unpacked, when it is too large for the cache or the drive.
-fn too_large(archive: &Path) -> Option<String> {
+/// All archives in the cache together: the oldest give way past this.
+const MAX_CACHE: u64 = 8 << 30;
+
+/// Why this archive is not unpacked, when it is too large for the cache or the drive. Older
+/// archives in the cache make room first (`keep` is this one's own folder).
+fn too_large(archive: &Path, keep: &Path) -> Option<String> {
     let size = match unpacked_size(archive) {
         Ok(n) => n,
         Err(e) => return Some(e),
     };
+    if size <= MAX_UNPACKED {
+        make_room(&util::cache_dir().join("archive"), size, keep, MAX_CACHE);
+    }
     let free = util::free_bytes(&util::cache_dir()).unwrap_or(u64::MAX);
     if size <= MAX_UNPACKED && size.saturating_add(KEEP_FREE) <= free {
         return None;
@@ -77,9 +84,84 @@ fn too_large(archive: &Path) -> Option<String> {
     ))
 }
 
+/// Removes the archives used longest ago until `need` more fits under `cap`. One used in the
+/// last ten minutes stays (another window may be showing it).
+fn make_room(root: &Path, need: u64, keep: &Path, cap: u64) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let recent = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    let mut done: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p != keep)
+        .filter_map(|p| {
+            let used = std::fs::metadata(p.join(".gimbo-done")).and_then(|m| m.modified()).ok()?;
+            Some((used, dir_size(&p), p))
+        })
+        .collect();
+    let mut total: u64 = done.iter().map(|d| d.1).sum();
+    done.sort_by_key(|d| d.0);
+    for (used, n, p) in done {
+        if total.saturating_add(need) <= cap {
+            break;
+        }
+        if used > recent {
+            continue;
+        }
+        if std::fs::remove_dir_all(&p).is_ok() {
+            total -= n;
+        }
+    }
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    let mut n = 0u64;
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            match e.metadata() {
+                Ok(m) if m.is_dir() => todo.push(e.path()),
+                Ok(m) => n = n.saturating_add(m.len()),
+                Err(_) => {}
+            }
+        }
+    }
+    n
+}
+
+/// The newest unpacking asked for in this window: an older one still running stops (paging
+/// through a folder of comics would otherwise unpack every one passed in full).
+static LATEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Something else is shown: an unpacking still running is not wanted any more.
+pub fn stop() {
+    LATEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// tar into `dest` while this unpacking is the newest; None once a newer one stopped it.
+fn untar_while_wanted(archive: &Path, dest: &Path, run: u32) -> Option<bool> {
+    let Ok(mut child) = util::tar().arg("-xf").arg(archive).arg("-C").arg(dest).spawn() else { return Some(false) };
+    util::end_with_us(&child);
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => return Some(s.success()),
+            Ok(None) => {}
+            Err(_) => return Some(false),
+        }
+        if LATEST.load(std::sync::atomic::Ordering::Relaxed) != run {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Unpacks in the background; the window hears of it through `msg`.
 pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
     let h = hwnd.0 as isize;
+    // the newest from now on: one still running stops (also the same archive, → and back)
+    let run = LATEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     std::thread::Builder::new()
         .name("archive".into())
         .spawn(move || {
@@ -87,19 +169,23 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
             let mark = dir.join(".gimbo-done");
             let r = if mark.exists() {
                 Ok(dir)
-            } else if let Some(why) = too_large(&archive) {
+            } else if let Some(why) = too_large(&archive, &dir) {
                 Err(why)
             } else {
                 // into a folder of this unpacking's own, which takes the shared name only when
                 // complete: another window, or this one opening the archive again meanwhile
                 // (→ and back), never sees or removes a half
-                static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let work = dir.with_extension(format!("part{}-{run}", std::process::id()));
                 let _ = std::fs::remove_dir_all(&work);
                 let _ = std::fs::create_dir_all(&work);
                 let t = util::now();
-                if util::untar(&archive, &work) || walk(&work, &archive).first().is_some() {
+                // stopped for a newer one: nobody waits for this result any more
+                let Some(untarred) = untar_while_wanted(&archive, &work, run) else {
+                    let _ = std::fs::remove_dir_all(&work);
+                    util::trace("Archiv: Entpacken abgebrochen, ein anderes wird gezeigt");
+                    return;
+                };
+                if untarred || walk(&work, &archive).first().is_some() {
                     // (a damaged archive may still give its first pictures)
                     let _ = std::fs::write(work.join(".gimbo-done"), b"");
                     if !mark.exists() {
@@ -235,7 +321,7 @@ mod tests {
         // nothing readable at all: not unpacked
         let junk = d.join("muell.zip");
         std::fs::write(&junk, [0x13u8; 2048]).unwrap();
-        assert!(too_large(&junk).is_some());
+        assert!(too_large(&junk, &d).is_some());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -265,12 +351,13 @@ mod tests {
         }
         assert_eq!(unpacked_size(&d.join("plain.tar")).unwrap(), 1490);
         // a packed one that lists fine and is small enough is unpacked
-        assert!(too_large(&d.join("packed.tar")).is_none());
+        assert!(too_large(&d.join("packed.tar"), &d).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
     fn opened_twice_at_once_unpacks_whole() {
         // → and back while it unpacks: two unpackings of the same archive in one window
+        let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join("gimbo-twice");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -285,14 +372,70 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         unpack(arc.clone(), tx.clone(), HWND(std::ptr::null_mut()), 0);
         unpack(arc.clone(), tx, HWND(std::ptr::null_mut()), 0);
-        for _ in 0..2 {
-            let (_, r) = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+        // the first may be stopped for the second (then it says nothing); whatever comes is whole
+        let mut got = 0;
+        while let Ok((_, r)) = rx.recv_timeout(std::time::Duration::from_secs(if got == 0 { 60 } else { 5 })) {
             let dir = r.unwrap();
             let n = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "txt")).count();
             assert_eq!(n, 40);
+            got += 1;
         }
+        assert!(got >= 1);
         let _ = std::fs::remove_dir_all(cache_for(&arc));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The tests that unpack share which unpacking is the newest: one at a time.
+    static UNPACKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn moving_on_stops_the_unpacking() {
+        let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join("gimbo-stop-unpack");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("in")).unwrap();
+        // many small files: tar takes seconds for them
+        for i in 0..4000 {
+            std::fs::write(d.join("in").join(format!("{i:05}.jpg")), b"x").unwrap();
+        }
+        assert!(util::tar().current_dir(d.join("in")).args(["--format", "zip", "-cf", "../viele.cbz", "."]).status().is_ok_and(|s| s.success()));
+        let arc = d.join("viele.cbz");
+        let dir = cache_for(&arc);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (tx, rx) = std::sync::mpsc::channel();
+        unpack(arc.clone(), tx, HWND(std::ptr::null_mut()), 0);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        // something else is shown: nothing comes back, nothing is left behind
+        stop();
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(15)).is_err());
+        let parent = dir.parent().unwrap();
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let left = std::fs::read_dir(parent).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&name)).count();
+        assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn oldest_archives_make_room() {
+        let root = std::env::temp_dir().join("gimbo-make-room");
+        let _ = std::fs::remove_dir_all(&root);
+        let day = std::time::Duration::from_secs(24 * 3600);
+        let now = std::time::SystemTime::now();
+        for (name, age, size) in [("alt", 3, 600usize), ("mittel", 2, 600), ("neu", 0, 600), ("dieses", 5, 600)] {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("seite.jpg"), vec![0u8; size]).unwrap();
+            let f = std::fs::File::create(d.join(".gimbo-done")).unwrap();
+            f.set_modified(now - day * age).unwrap();
+        }
+        // half done (no mark): another window is unpacking it
+        std::fs::create_dir_all(root.join("halb.part1-1")).unwrap();
+        // 1800 bytes in the others, 900 more wanted under 1900: the oldest go first, the one
+        // being opened and the one used just now stay
+        make_room(&root, 900, &root.join("dieses"), 1900);
+        let left: Vec<bool> = ["alt", "mittel", "neu", "dieses", "halb.part1-1"].iter().map(|n| root.join(n).exists()).collect();
+        assert_eq!(left, [false, false, true, true, true]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

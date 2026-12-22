@@ -216,6 +216,27 @@ pub(crate) fn tar() -> std::process::Command {
     c
 }
 
+/// Ends `child` together with this program (closed, crashed or ended by the task manager): a
+/// tar left behind would go on writing gigabytes nobody looks at.
+pub fn end_with_us(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::System::JobObjects::*;
+    static JOB: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    let job = *JOB.get_or_init(|| unsafe {
+        let Ok(j) = CreateJobObjectW(None, PCWSTR::null()) else { return 0 };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let _ = SetInformationJobObject(j, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of_val(&info) as u32);
+        // the handle stays open for the program's whole life: closing it with the program ends the job
+        j.0 as isize
+    });
+    if job != 0 {
+        unsafe {
+            let _ = AssignProcessToJobObject(windows::Win32::Foundation::HANDLE(job as *mut _), windows::Win32::Foundation::HANDLE(child.as_raw_handle()));
+        }
+    }
+}
+
 pub fn untar(archive: &Path, dest: &Path) -> bool {
     tar().arg("-xf").arg(archive).arg("-C").arg(dest).status().is_ok_and(|s| s.success())
 }

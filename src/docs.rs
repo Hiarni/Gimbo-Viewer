@@ -349,8 +349,15 @@ impl Preview {
         let ext = util::ext_lower(path);
         let clsid = preview_handler(&ext).ok_or_else(|| tx("Windows hat für diesen Dateityp keine Vorschau", "Windows has no preview for this file type").to_string())?;
         unsafe {
-            let handler: IPreviewHandler =
-                CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER | CLSCTX_INPROC_SERVER).map_err(|e| format!("{} ({e})", tx("Die Vorschau startet nicht", "The preview does not start")))?;
+            // in Windows' own preview process (prevhost) as Explorer does: a handler crashing on
+            // a broken file takes only that process down; only one that cannot run there comes in
+            let handler: IPreviewHandler = match CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER) {
+                Ok(h) => h,
+                Err(e) => {
+                    util::trace(&format!("Vorschau nicht im eigenen Prozess ({e}), im Programm"));
+                    CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER).map_err(|e| format!("{} ({e})", tx("Die Vorschau startet nicht", "The preview does not start")))?
+                }
+            };
             let w = util::wide(path);
             let ok = if let Ok(i) = handler.cast::<IInitializeWithFile>() {
                 i.Initialize(PCWSTR(w.as_ptr()), STGM_READ.0).is_ok()

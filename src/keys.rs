@@ -186,7 +186,8 @@ pub fn translate(s: &Settings, k: Combo) -> Turn {
         // actions take it as a variant: Umschalt+Entf deletes, Strg+R turns): switched off or
         // given away, it is so with them too
         None if k.ctrl || k.shift => match translate(s, Combo { ctrl: false, shift: false, ..k }) {
-            Turn::Key(p) if p.vk == k.vk => Turn::Key(k),
+            // (the plain key itself: given to another action it turns into that one's key)
+            Turn::Key(p) if p == Combo { ctrl: false, shift: false, ..k } => Turn::Key(k),
             Turn::View(_) => Turn::View(k),
             _ => Turn::Nothing,
         },
@@ -349,6 +350,12 @@ mod tests {
             s.keys.insert("rotate".into(), vec![k(ch(b'Q'))]);
         });
         assert!(matches!(translate(&s, Combo { vk: ch(b'R'), ctrl: true, shift: false }), Turn::Nothing));
+        // C given to "copy", crop on Strg+C: Umschalt+C crops no more
+        let s = with(|s| {
+            s.keys.insert("copy".into(), vec![k(ch(b'C'))]);
+            s.keys.insert("crop".into(), vec![c(ch(b'C'))]);
+        });
+        assert!(matches!(translate(&s, Combo { vk: ch(b'C'), ctrl: false, shift: true }), Turn::Nothing));
         // untouched: the variant goes on
         let s = with(|s| {
             s.keys_off.insert("flip".into());

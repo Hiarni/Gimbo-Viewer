@@ -356,12 +356,15 @@ impl Settings {
         }
         let mine = self.to_text();
         let mut seen = SEEN.lock().unwrap();
+        let _other_windows_wait = lock_files();
         let out = match (seen.as_deref(), std::fs::read_to_string(path())) {
             (Some(base), Ok(disk)) => merge_text(base, &mine, &disk),
             _ => mine.clone(),
         };
-        write_atomic(&path(), out.as_bytes());
-        *seen = Some(mine);
+        // (not written, a full drive: still this window's change, the next save tries again)
+        if write_atomic(&path(), out.as_bytes(), true) {
+            *seen = Some(mine);
+        }
     }
 
     fn to_text(&self) -> String {
@@ -482,16 +485,49 @@ fn merge_text(base: &str, mine: &str, disk: &str) -> String {
 }
 
 /// Writes next to the target and renames, so a crash never leaves half a file; the temporary
-/// name is the process's own, so two windows never write into each other's.
-pub fn write_atomic(p: &Path, data: &[u8]) {
+/// name is the process's own, so two windows never write into each other's. `synced` waits
+/// until it is on the disk (when the program ends; in between that can take a slow disk
+/// seconds). Whether it was written.
+pub fn write_atomic(p: &Path, data: &[u8], synced: bool) -> bool {
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
-    if crate::util::write_synced(&tmp, data).is_ok() {
-        let _ = std::fs::rename(&tmp, p);
-    } else {
-        let _ = std::fs::remove_file(&tmp);
+    let written = if synced { crate::util::write_synced(&tmp, data) } else { std::fs::write(&tmp, data) };
+    if written.is_ok() && std::fs::rename(&tmp, p).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    false
+}
+
+/// Held while a window reads, merges and writes the shared files: two windows closing at once
+/// (all windows closed, signing out) would each merge with what was there before the other
+/// wrote, and one window's changes would be lost. Not had within two seconds (a window hanging
+/// while it saves), it is written all the same.
+struct FilesLock(windows::Win32::Foundation::HANDLE);
+
+fn lock_files() -> Option<FilesLock> {
+    use windows::Win32::System::Threading::*;
+    let name = crate::util::wide("Local\\GimboViewer-files");
+    unsafe {
+        let h = CreateMutexW(None, false, windows::core::PCWSTR(name.as_ptr())).ok()?;
+        let r = WaitForSingleObject(h, 2000);
+        if r == windows::Win32::Foundation::WAIT_OBJECT_0 || r == windows::Win32::Foundation::WAIT_ABANDONED {
+            Some(FilesLock(h))
+        } else {
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+            None
+        }
+    }
+}
+
+impl Drop for FilesLock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Threading::ReleaseMutex(self.0);
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
     }
 }
 
@@ -593,10 +629,21 @@ fn merge_recent(mine: &[Recent], disk: &[Recent], cleared: u64, seen: &[(String,
 /// other windows wrote and becomes that: what they added is now seen here, and a second save
 /// must not drop it as "already seen, not in this list".
 pub fn save_recent(mine: &mut Vec<Recent>, all: bool) {
+    save_recent_with(mine, all, true);
+}
+
+/// The same while the program goes on (every minute during a film): not waited for until it is
+/// on the disk, which on a slow disk would hold up the picture.
+pub fn save_recent_quick(mine: &mut Vec<Recent>) {
+    save_recent_with(mine, false, false);
+}
+
+fn save_recent_with(mine: &mut Vec<Recent>, all: bool, synced: bool) {
     if test_run() {
         return;
     }
     let mut seen = RECENT_SEEN.lock().unwrap();
+    let _other_windows_wait = lock_files();
     let (mut list, cleared) = if all {
         // the other windows drop what they had from before
         (mine.clone(), unix_now())
@@ -613,7 +660,7 @@ pub fn save_recent(mine: &mut Vec<Recent>, all: bool) {
     for r in &list {
         t.push_str(&format!("{}\t{:.1}\t{:.1}\t{}\t{}\t{}\n", r.when, r.pos, r.duration, r.aid, r.sid, r.path));
     }
-    write_atomic(&recent_path(), t.as_bytes());
+    write_atomic(&recent_path(), t.as_bytes(), synced);
     *mine = list;
 }
 
@@ -648,6 +695,26 @@ pub fn resume_pos(list: &[Recent], path: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::Settings;
+
+    #[test]
+    fn failed_write_says_so() {
+        let d = std::env::temp_dir().join("gimbo-write-atomic");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("settings.ini");
+        assert!(super::write_atomic(&p, b"a=1", true));
+        assert!(super::write_atomic(&p, b"a=2", false));
+        assert_eq!(std::fs::read(&p).unwrap(), b"a=2");
+        // a folder where the file should be: not written, and no temporary file stays behind
+        let blocked = d.join("blocked.ini");
+        std::fs::create_dir_all(blocked.join("x")).unwrap();
+        assert!(!super::write_atomic(&blocked, b"a=3", true));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        // the lock is had (and given back) by one window after the other
+        drop(super::lock_files().unwrap());
+        assert!(super::lock_files().is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn two_windows_keep_each_others_changes() {

@@ -3886,7 +3886,7 @@ impl App {
         let now = util::now();
         if now - self.recent_saved >= every {
             self.recent_saved = now;
-            settings::save_recent(&mut self.recent, false);
+            settings::save_recent_quick(&mut self.recent);
         }
     }
 

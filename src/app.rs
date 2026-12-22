@@ -53,6 +53,12 @@ pub enum Read {
     Rows(Vec<(String, String)>),
     /// the turn was written into the file (true: the JPEG way, without loss)
     Turned(Result<bool, String>),
+    /// a picture (or, `true`, a video's still) ready for the clipboard
+    Copied(Option<Vec<u8>>, bool),
+    /// "Save as" wrote to this file (or why not)
+    SavedAs(PathBuf, Result<(), String>),
+    /// a font file was read once (from then on Windows has it at hand)
+    FontRead(bool),
 }
 
 pub const TIMER_TICK: usize = 1;
@@ -735,6 +741,8 @@ pub struct App {
     pub rows_asked: Option<(PathBuf, f64)>,
     /// a turn being written into this file (one at a time)
     turning: Option<PathBuf>,
+    /// "Save as" still writing (the target)
+    saving_as: Option<PathBuf>,
     /// where the stills being written by mpv go: for the clipboard, to keep
     frame_copy: Option<PathBuf>,
     frame_save: Option<PathBuf>,
@@ -964,6 +972,7 @@ impl App {
             svg_data: None,
             rows_asked: None,
             turning: None,
+            saving_as: None,
             frame_copy: None,
             frame_save: None,
             ocr_rx,
@@ -1098,13 +1107,14 @@ impl App {
     /// network drive can take a minute, the window is already gone from the screen.
     fn finish_writing(&mut self) {
         let until = util::now() + 120.0;
-        while self.turning.is_some() {
+        while self.turning.is_some() || self.saving_as.is_some() {
             let left = until - util::now();
             if left <= 0.0 {
                 break;
             }
             match self.read_rx.recv_timeout(std::time::Duration::from_secs_f64(left)) {
                 Ok((path, Read::Turned(r))) => self.turned(path, r),
+                Ok((_, Read::SavedAs(dest, r))) => self.saved_as(dest, r),
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -1132,6 +1142,27 @@ impl App {
                     None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
                 },
                 Read::Turned(r) => self.turned(path, r),
+                Read::SavedAs(dest, r) => self.saved_as(dest, r),
+                Read::Copied(dib, frame) => {
+                    if frame {
+                        self.frame_copy = None;
+                    }
+                    if dib.is_some_and(|d| win::put_dib(self.hwnd, &d)) {
+                        self.osd(if frame { tx("Standbild kopiert", "Frame copied") } else { tx("Bild kopiert", "Picture copied") }, '\u{E8C8}');
+                    } else {
+                        self.osd(tx("Nicht kopiert", "Not copied"), '\u{E783}');
+                    }
+                }
+                Read::FontRead(ok) if is_cur && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) => {
+                    let f = if ok { self.gfx.as_ref().and_then(|g| crate::docs::load_font(&g.dw, &path)) } else { None };
+                    match f {
+                        Some(f) => {
+                            self.doc = Some(Doc::Font(f));
+                            self.redraw();
+                        }
+                        None => self.fail(tx("Diese Schriftdatei kann Windows nicht lesen", "Windows cannot read this font file").into()),
+                    }
+                }
                 Read::Rows(rows) if is_cur => {
                     self.file_rows = Some((path, util::now(), rows));
                     self.redraw();
@@ -1145,14 +1176,10 @@ impl App {
         self.stop_player();
         self.svg = None;
         self.mode = Mode::Doc;
-        let f = self.gfx.as_ref().and_then(|g| crate::docs::load_font(&g.dw, path));
-        match f {
-            Some(f) => {
-                self.doc = Some(Doc::Font(f));
-                self.redraw();
-            }
-            None => self.fail(tx("Diese Schriftdatei kann Windows nicht lesen", "Windows cannot read this font file").into()),
-        }
+        // read once on a worker (a font on a sleeping drive): Windows then reads it from memory
+        self.doc = Some(Doc::Busy(tx("Schrift wird gelesen …", "Reading the font …").into()));
+        self.read_in_background(path, |p| Read::FontRead(std::fs::read(p).is_ok()));
+        self.redraw();
     }
 
     fn open_model(&mut self, path: &Path) {
@@ -3802,9 +3829,14 @@ impl App {
         if !ok || !path.is_file() {
             self.osd(tx("Standbild konnte nicht geschrieben werden", "The still could not be written"), '\u{E783}');
         } else if id == FRAME_COPY_REPLY {
-            if win::copy_image_file(self.hwnd, &path, 0, false) {
-                self.osd(tx("Standbild kopiert", "Frame copied"), '\u{E8C8}');
-            }
+            // read on a worker; the next Ctrl+C waits until it is on the clipboard
+            self.frame_copy = Some(path.clone());
+            self.read_in_background(&path, |p| {
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+                }
+                Read::Copied(win::dib_of(p, 0, false), true)
+            });
         } else {
             self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), path.to_string_lossy()), '\u{E74E}');
         }
@@ -4102,13 +4134,32 @@ impl App {
         if c.url.is_some() {
             return;
         }
+        if self.saving_as.is_some() {
+            self.osd(tx("Es wird noch gespeichert, gleich noch einmal versuchen", "Still saving, try again in a moment"), '\u{E783}');
+            return;
+        }
         let crop = self.crop_px();
         let Some(dest) = win::save_dialog(self.hwnd, &crate::edit::suggest_name(&c.path)) else { return };
-        match crate::edit::save_as(&c.path, &dest, crop, self.rot, self.flip) {
+        // written on a worker: a big PNG or TIFF on a network drive takes seconds
+        self.saving_as = Some(dest.clone());
+        let (rot, flip) = (self.rot, self.flip);
+        self.read_in_background(&c.path, move |p| {
+            unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            }
+            let r = crate::edit::save_as(p, &dest, crop, rot, flip);
+            Read::SavedAs(dest, r)
+        });
+    }
+
+    fn saved_as(&mut self, dest: PathBuf, r: Result<(), String>) {
+        self.saving_as = None;
+        match r {
             Ok(()) => {
                 self.crop_mode = false;
                 self.crop = None;
                 self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), util::file_name(&dest)), '\u{E74E}');
+                self.redraw();
             }
             Err(e) => self.osd_text(format!("{} {e}", tx("Nicht gespeichert:", "Not saved:")), '\u{E783}'),
         }
@@ -4651,9 +4702,14 @@ impl App {
     fn copy_image(&mut self) {
         let Some(c) = self.cur.clone() else { return };
         if self.mode == Mode::Picture {
-            if win::copy_image_file(self.hwnd, &c.path, self.rot, self.flip) {
-                self.osd(tx("Bild kopiert", "Picture copied"), '\u{E8C8}');
-            }
+            // a big picture on a network drive takes seconds: read and turned on a worker
+            let (rot, flip) = (self.rot, self.flip);
+            self.read_in_background(&c.path, move |p| {
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+                }
+                Read::Copied(win::dib_of(p, rot, flip), false)
+            });
         } else if self.mode == Mode::Player && self.play.has_video {
             // a still of the current frame
             // written by mpv on its own thread (a 4K PNG takes a moment), copied once there

@@ -1144,8 +1144,10 @@ pub fn clipboard_files(hwnd: HWND) -> Option<Vec<PathBuf>> {
 }
 
 /// The picture at full resolution as a device-independent bitmap, as it is on screen (EXIF orientation, `rot` quarter turns, mirror).
-pub fn copy_image_file(hwnd: HWND, path: &Path, rot: u8, flip: bool) -> bool {
-    let Some((w, h, px)) = crate::edit::upright_bgra(path, rot, flip) else { return false };
+/// The picture as the clipboard takes it (a DIB, upright as on screen); read and turned on a
+/// worker, a big picture takes a moment.
+pub fn dib_of(path: &Path, rot: u8, flip: bool) -> Option<Vec<u8>> {
+    let (w, h, px) = crate::edit::upright_bgra(path, rot, flip)?;
     let header = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
         biWidth: w as i32,
@@ -1165,9 +1167,14 @@ pub fn copy_image_file(hwnd: HWND, path: &Path, rot: u8, flip: bool) -> bool {
     for y in (0..h as usize).rev() {
         bytes.extend_from_slice(&px[y * stride..(y + 1) * stride]);
     }
+    Some(bytes)
+}
+
+/// Puts a DIB from `dib_of` on the clipboard.
+pub fn put_dib(hwnd: HWND, bytes: &[u8]) -> bool {
     with_clipboard(hwnd, || unsafe {
         let _ = EmptyClipboard();
-        if let Some(g) = global_from(&bytes) {
+        if let Some(g) = global_from(bytes) {
             let _ = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(g.0)));
         }
         true

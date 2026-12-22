@@ -1277,8 +1277,18 @@ impl App {
         self.redraw();
     }
 
-    pub fn grid_open(&mut self, i: usize) {
+    /// The overview closes; a search for equal files ends with it.
+    pub fn close_grid(&mut self) {
         self.grid = None;
+        self.stop_dupes();
+    }
+
+    pub fn stop_dupes(&mut self) {
+        self.dup_run.1.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn grid_open(&mut self, i: usize) {
+        self.close_grid();
         if i < self.list.len() {
             if i != self.idx || self.cur.as_ref().map(|c| &c.path) != Some(&self.list[i].path) {
                 self.go_to(i);
@@ -1358,7 +1368,7 @@ impl App {
                 return true;
             }
             VK_ESCAPE | VK_G => {
-                self.grid = None;
+                self.close_grid();
                 self.redraw();
                 return true;
             }

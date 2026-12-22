@@ -4085,6 +4085,7 @@ impl App {
             Hit::GridSmaller => self.grid_size(-1),
             Hit::GridLarger => self.grid_size(1),
             Hit::GridGroup => {
+                self.stop_dupes();
                 if let Some(gr) = &mut self.grid {
                     gr.dupes = None;
                     gr.scanning = false;

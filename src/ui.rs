@@ -3786,6 +3786,10 @@ impl App {
 
     pub fn on_lbutton_dbl(&mut self, x: f32, y: f32) {
         let h = self.hit_at(x, y);
+        // the first click opened a file or closed a layer: the second is only its double
+        if h == Hit::None && util::now() - self.ui.view_click < unsafe { GetDoubleClickTime() }.clamp(200, 900) as f64 / 1000.0 {
+            return;
+        }
         // in text: the word
         if h == Hit::None && self.mode == Mode::Doc && self.sel_starts_at(x, y) {
             if let Some(p) = self.text_pos_at(x, y) {
@@ -3907,6 +3911,9 @@ impl App {
     // ============================================================ clicks
 
     fn click(&mut self, h: Hit) {
+        if matches!(h, Hit::Grid(_) | Hit::GridOpen | Hit::Recent(_) | Hit::Strip(_) | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SettingsClose) {
+            self.ui.view_click = util::now();
+        }
         match h {
             Hit::Close => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, Default::default(), Default::default());

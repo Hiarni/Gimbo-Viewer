@@ -40,14 +40,14 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 | **Fotos** | Live- und Bewegungsfotos von iPhone, Pixel und Galaxy abspielen (L), Aufnahmeort auf der Karte, zwei Bilder gekoppelt vergleichen (K), Diashow (F5), Text im Bild kopieren (Rechtsklick) |
 | **Video** | Fast jedes Format mit Hardware-Dekodierung und HDR; Vorschaubild über der Suchleiste, Kapitelmarken, Untertitel und Tonspuren, Tempo, Lautstärke bis 200 % wie bei VLC, Einzelbilder, A–B-Schleife, Videobild speichern, Bild in Bild, Schlaf-Timer; DVD und Blu-ray als Ordner oder Abbild |
 | **Musik** | Cover mit unscharfem Hintergrund, Titel, Künstler, Album, Format; Lautstärke angleichen, Wiedergabeliste aus mehreren Dateien, der nächste Titel im Ordner |
-| **Dokumente** | PDF mit der PDF-Engine von Windows, Text und Quelltext, Schriften als Vorschau, Office und XPS über die Windows-Vorschau; Text markieren und kopieren, in PDFs (auch eingescannten) über die Texterkennung von Windows |
+| **Dokumente** | PDF mit der PDF-Engine von Windows, Text und Quelltext, Schriften als Vorschau, Office und XPS über die Windows-Vorschau; Text markieren und kopieren, in PDFs (auch eingescannten) über die Texterkennung von Windows; gezoomte PDFs und lange Zeilen seitlich verschieben |
 | **Archive** | ZIP, 7z, RAR, TAR, CBZ, CBR und EPUB wie einen Ordner durchblättern, ohne selbst zu entpacken |
 | **3D-Modelle** | STL, OBJ, PLY, glTF und GLB mit Direct3D: drehen, verschieben, zoomen, mit sauberen Kanten |
 | **Übersicht** | Alle Dateien des Ordners als Kacheln, nach Monat geordnet (G); gleiche Dateien finden und aufräumen (D) |
 | **Info-Leiste** | Größe, Datei, Farbprofil, Kamera, Histogramm; auf Wunsch alle Details: jede Spur, Tags, Kapitel, Windows-Eigenschaften, Prüfsumme, Werte per Klick kopieren; fest oder nur, solange die Maus am rechten Rand ist |
 | **Filmstreifen** | Nachbardateien unten im Fenster, mit T ein- und ausblenden |
 | **Weitermachen** | Videos und Lieder setzen dort fort, wo du aufgehört hast, mit den Spuren von damals; die Startansicht zeigt die zuletzt geöffneten Dateien. Der Verlauf lässt sich abschalten, ganz löschen oder Eintrag für Eintrag entfernen |
-| **Fenster** | Startet wie zuletzt, passend zum ersten Medium oder in einer eigenen Größe; Snap-Layouts, Vollbild, immer im Vordergrund, Fortschritt und Knöpfe in der Taskleiste |
+| **Fenster** | Startet wie zuletzt, passend zum ersten Medium oder in einer eigenen Größe; Snap-Layouts, Vollbild, immer im Vordergrund, Fortschritt und Knöpfe in der Taskleiste; mehrere Fenster teilen sich Einstellungen und Verlauf, auch klein bleibt alles erreichbar |
 | **Bedienung** | Jede Aktion frei auf eine oder zwei Tasten legen oder abschalten, Mausrad, Klick, Doppelklick, mittlere und Seitentasten wählen (Reiter *Tasten & Maus*); jeder Knopf nennt beim Darüberfahren, was er tut, und seine Taste; Einstellungen in Reitern mit Suche (Strg+F); das Rechtsklick-Menü lässt sich auch im kleinen Fenster durchblättern |
 | **Updates** | Prüft auf neue Versionen mit Gimbo-Signatur; automatisch beim Schließen, nur als Hinweis oder aus; die Änderungen stehen in den Einstellungen |
 | **Links** | Direkte Video- und Audio-Links; Seiten wie YouTube mit [yt-dlp](https://github.com/yt-dlp/yt-dlp) im PATH |
@@ -96,7 +96,7 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 
 Das ist die Grundbelegung: Im Reiter **Tasten & Maus** der Einstellungen bekommt jede Aktion eigene Tasten oder wird abgeschaltet; Hinweise und Menü zeigen dann die eigene Belegung.
 
-In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet bei Text den Zeilenumbruch. Text markiert man mit Ziehen, Doppelklick (Wort), Dreifachklick (Zeile), Umschalt+Klick und Strg+A; Strg+C kopiert die Markierung, ohne Markierung den ganzen Text. 3D-Modelle drehen mit Ziehen oder den Pfeiltasten, Umschalt+Ziehen verschiebt, die Leertaste lässt sie langsam drehen.
+In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet bei Text den Zeilenumbruch, **Umschalt+Mausrad** verschiebt gezoomte PDFs und Text ohne Umbruch seitlich, **Strg+Umschalt+Mausrad** zoomt PDFs. Text markiert man mit Ziehen, Doppelklick (Wort), Dreifachklick (Zeile), Umschalt+Klick und Strg+A; Strg+C kopiert die Markierung, ohne Markierung den ganzen Text. 3D-Modelle drehen mit Ziehen oder den Pfeiltasten, Umschalt+Ziehen verschiebt, die Leertaste lässt sie langsam drehen.
 
 ## Warum es so schnell ist
 
@@ -105,6 +105,7 @@ In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet b
 - **JPEG doppelt so schnell:** zune-jpeg statt des Windows-Decoders, ein 9-Megapixel-Foto in rund 24 statt 52 ms; Fotos mit Farbprofil und Sonderfälle bleiben bei Windows.
 - **Nur so viele Pixel wie nötig:** Große JPEGs werden gleich beim Dekodieren auf Fenstergröße verkleinert; beim Hineinzoomen kommt die volle Auflösung nach.
 - **Die Nachbarn liegen bereit:** Das nächste und vorige Bild werden im Hintergrund vorgeladen, Blättern geht ohne Wartezeit.
+- **Das Fenster wartet nie:** Ordner, PDFs, Verknüpfungen, ISO-Abbilder und Dateien auf dem NAS öffnen im Hintergrund; ein Netzlaufwerk, das erst aufwachen muss, hält die Oberfläche nicht an.
 - **Video ohne Stocken:** Die Oberfläche wartet nie auf den Player; libmpv lädt im Hintergrund, mpv merkt sich seine Shader, der zweite Start eines Videos ist schneller.
 
 ## Was geht und was nicht
@@ -112,7 +113,7 @@ In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet b
 - **Formate:** Bilder öffnet Gimbo Viewer über die Codecs von Windows. Fehlt einer (zum Beispiel HEIC ohne die *HEIF-Bilderweiterung*), übernimmt FFmpeg in libmpv. Animierte GIF und WebP laufen über mpv. EPS/AI, MIDI und DICOM öffnet Gimbo Viewer nicht.
 - **Office-Dateien** zeigt Gimbo Viewer über die Vorschau, die Windows dafür hat; ohne Office oder einen passenden Vorschau-Handler bleibt die Fläche leer.
 - **Updates:** Gimbo Viewer installiert nur Pakete, die mit dem Gimbo-Schlüssel signiert sind. Im portablen Ordner tauscht es sich selbst aus, wenn der Ordner beschreibbar ist.
-- **Einstellungen** liegen in `%APPDATA%\Gimbo Viewer`, Vorschaubilder, entpackte Archive (bis 4 GB, nach drei Tagen ohne Öffnen gelöscht) und der Shader-Speicher von mpv in `%LOCALAPPDATA%\Gimbo Viewer\cache`. Zum Entfernen deinstallieren (oder den Programmordner löschen) und diese beiden Ordner löschen.
+- **Einstellungen** liegen in `%APPDATA%\Gimbo Viewer`, Vorschaubilder, entpackte Archive (bis 8 GB, nach drei Tagen ohne Öffnen gelöscht) und der Shader-Speicher von mpv in `%LOCALAPPDATA%\Gimbo Viewer\cache`. Zum Entfernen deinstallieren (oder den Programmordner löschen) und diese beiden Ordner löschen.
 - **Texterkennung** in PDFs und Bildern nutzt die Erkennung von Windows in den Sprachen deines Benutzerprofils; sie läuft auf dem PC, ohne Download. Fehlt für eine Sprache das Windows-Sprachpaket, wird nichts erkannt.
 - **Netz:** Gimbo Viewer verbindet sich nur mit GitHub für die Update-Prüfung (abschaltbar) und mit Links, die du selbst öffnest. Kein Konto, keine Telemetrie.
 

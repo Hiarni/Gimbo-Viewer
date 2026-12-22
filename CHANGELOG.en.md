@@ -12,6 +12,218 @@
 
 </div>
 
+## 1.5.0
+
+- Folders, PDFs, shortcuts, disc images and files on a NAS open in the background: the window stays usable, even while a network drive wakes up
+- Turning and saving without loss: colour profile, EXIF, download mark, attributes and permissions are kept, and a file is only replaced once the new one is safely on disk
+- Zoomed PDFs and long text lines can be moved sideways (Shift+mouse wheel, touchpad, tilting the wheel); very long lines show in readable pieces
+- Several windows get along: settings and history are merged instead of overwritten
+- Safer: libraries only from System32, “Open with the default app” starts no scripts, crafted archives, 3D models and texts can neither end the program nor fill the drive
+- Starts on Windows without the Visual C++ package too, and updates replace only their own files
+- Fits any window: bars, menus, settings and the start page stay fully reachable even when small
+- Plus 191 fixes from several review rounds
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-191.svg" alt="191 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | "Save turn" rewrites only pictures that lose nothing; multi-page TIFFs, 16 bit, CMYK and colour profiles stay untouched |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | JPEGs with cut-off EXIF data are no longer damaged when turned |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | "Copy picture" keeps orientation and turn; portrait photos no longer land sideways |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | An SVG with typographic quotes no longer ends the program |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | No picture stays blank after fast browsing |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Browsing phone photos on a NAS no longer stutters (live photo check in the background) |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | At 125 % or 150 % display scaling, 1:1 shows 100 % and sharp pixels again |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | "Save turn" keeps texts, EXIF and XMP in PNGs and turns PNGs written by Windows without loss again |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Panoramas and scans over 16384 pixels get sharper when zooming in |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | If the pinned comparison picture can no longer be read, comparing ends with a message |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | The text of a picture already left no longer lands on the clipboard |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Turned and mirrored pictures are saved, copied and saved as the way they look on screen instead of upside down (also photos with EXIF orientation 5 and 7) |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Turned pictures, “Save as” and settings are on the disk before they replace the original; a power cut right after leaves no empty photo |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Closing the window while a turn is still being saved waits for it instead of leaving half a file behind |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | An older full-size decode no longer replaces the reloaded, turned picture after a turn was saved |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | “Save as”, copying a picture or still and opening fonts no longer freeze the window |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | The clipboard says “Not copied” when it is busy, and then keeps its content |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | If loading the full size fails, the shown picture stays |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | “Save as” saves the picture as it looked when the dialog opened, also in a slideshow |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Turned PNG, BMP and TIFF save, copy and show in a fraction of a second instead of minutes |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | When a picture turns into a video, crop mode ends and Esc and Enter work again |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | "Save as" and copy wait until a turn is saved; the picture is no longer turned twice |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Portrait phone photos need only half the memory at full size and show faster |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | JPEG photos with their own colour profile are scaled first and converted after, twice as fast |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | RAW files without a codec: the search for the embedded preview ends quickly even in crafted files, and Canon CR2 show the preview instead of nothing |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Panoramas just above the graphics card's size limit are shown sharp instead of reloading at every zoom |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | "Save as" keeps the colour profile, and JPEG to JPEG also the date, place and camera data |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | A file being saved cannot be turned or overwritten at the same time (one version was lost) |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Pictures from folders holding a single file no longer pile up in memory |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Too little graphics memory shows a message instead of an endless spinner; a picture too large is not read again at every zoom step |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | “All details” no longer lets memory grow while browsing |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | “Save as” over the file shown shows the new picture afterwards |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Saved turns keep the file's download mark, attributes and permissions |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | SVG: no more “Copy picture” and “Save turn” that did nothing; Ctrl+S says why |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | An error of the previous file no longer stops the next one |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | After fast skipping, "cannot be played" is reported reliably again |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | The seek-bar preview lets go of a video once it is left; USB sticks can be removed safely again |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Moving on while the player is still loading no longer plays the video left behind |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | The seek bar preview always lets go of the video; deleting and ejecting USB no longer fail because of it |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Copying a frame no longer holds the window up; "Saved" shows only once the file is there |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | The seek bar preview shows frames from the video for live photos |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | A video's turn and speed no longer carry over to the next one |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Playlists: an entry that cannot be played no longer ends the list, and reopening starts every entry at the beginning |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | The seek bar preview lets go of a video on a slow drive again (eject and delete work) |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Videos and music from a sleeping NAS no longer freeze the window when opened |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | A click on the video quickly followed by the overview or a menu no longer starts the video behind it |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | With playlists the preview above the seek bar no longer shows pictures of the first entry |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Opening a video no longer fetches a cover from Explorer (which read the whole file on a NAS) |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Remembering the place in a film every minute no longer waits for another window that is saving |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Opening a link closes the document preview and live photo; a stream no longer loops without controls |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Volume 0 stays 0 at the next start |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | In a very narrow video bar the mute button gives way instead of covering the time |
+| <picture><img src="https://img.shields.io/badge/Music-E879F9?style=flat-square" alt="Music"></picture> | Songs with accented letters or full-width digits in the date no longer end the program |
+| <picture><img src="https://img.shields.io/badge/Music-E879F9?style=flat-square" alt="Music"></picture> | The cover loads in the background, changing songs no longer stalls; songs show their folder's cover in the overview |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | Deeply nested JSON no longer freezes the window |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | Very long lines (minified JavaScript, CSS, HTML) can be read in full and no longer slow things down |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | Short Windows-1252 texts with an umlaut at the end are shown correctly |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | A crafted JSON file of nothing but brackets is no longer blown up to gigabytes |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | Files with CR-only line ends (old Mac files, CSV from Excel for Mac) show their lines instead of a single one |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | With wrapping, Space and Page Down move exactly one screen on, and very long lines can be read in full piece by piece |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | At the end of a text the last line stays visible instead of an empty area |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | TypeScript files (.ts) and go.mod open as text instead of video or music |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | While a document loads, the keys move on; a new text starts at the top |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | Tabs are kept when copying and line up in columns on screen |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | Reading a text that is no longer shown stops |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | A UTF-8 file with a few stray bytes no longer turns into garbled text |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | PDFs open without a wait: the first page is there at once, also in documents with hundreds of pages |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Very tall PDF pages show instead of staying white and being rendered again and again |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Zoomed-out slide decks are no longer rendered over and over |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | A zoomed PDF and text without wrapping can be moved sideways (Shift+wheel, touchpad, tilted wheel) |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Zoomed-in PDF pages take at most 512 MB of graphics memory together instead of several GB |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | “Copy all text” says how many pages are recognised so far |
+| <picture><img src="https://img.shields.io/badge/Documents-14B8A6?style=flat-square" alt="Documents"></picture> | Files in the Windows preview (Word, PDF) can be moved to the recycle bin |
+| <picture><img src="https://img.shields.io/badge/Documents-14B8A6?style=flat-square" alt="Documents"></picture> | The Windows preview runs in its own process; its crash no longer takes the viewer down |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Damaged archives keep the size limit when unpacked |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | A packed tar that unpacks to many GB no longer fills the drive |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Inside an archive, turning and deleting say they cannot be done there; “Save as” suggests the archive's folder |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | A ZIP or CBZ file posing as a tar can no longer fill the drive; every archive is listed before it is unpacked |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Opening the same archive again while it unpacks no longer loses pages or shows an error |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Paging through a folder full of comics no longer fills drive C:: unpacking stops when moving on and with the program, all archives together stay below 8 GB |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Opening an empty folder from a comic keeps its pages protected (deleting and turning hit the copy in the cache before) |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | A cut-off or damaged archive shows its readable pages with an "incomplete" note and is unpacked anew next time |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | A crafted archive can no longer fill drive C: unpacking always leaves 2 GB free, and owner names with spaces no longer hide the size |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | If the NAS drops out while unpacking, the archive is no longer kept as complete and is unpacked again next time |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Archives with more than 100,000 files are refused, and large archives no longer hold up the window after unpacking |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Listing a large archive stops when you move on or close the viewer |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Unpacking cut off by closing is cleaned up at the next start |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | 3D models (glTF) load extra files only from their own folder, never from other folders or network shares |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Broken PLY and glTF files no longer hang or crash the program |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | A crafted glTF no longer takes gigabytes of memory |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | A glTF naming the same file many times can no longer end the program by running out of memory |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | A glTF whose index count is not a multiple of 3 no longer ends the program |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | When the folder changes, the chosen sort order stays |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | An opened folder is read in the background, the window stays usable; slow drives show "Reading the folder …" |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Files dropped on the window stay the playlist, dropped folders are read in the background |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | If the file shown is renamed or deleted outside, the list keeps following the folder |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | While a big file is copied in, the watcher re-reads the folder rarely instead of three times a second |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | A newly arrived file is no longer taken for the new name of the shown file deleted outside |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | A picture saved in another program is read again, thumbnail included |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | A folder still being read is no longer cut short by the slideshow, the next song, a finished archive or the folder watch |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | If the stick is pulled or the network share drops, the folder watch stops instead of keeping a CPU core busy |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | If listing breaks off (network drive drops out), the rest of the folder no longer vanishes from the filmstrip and overview |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Finding equal files in folders with many files of the same size needs only a fraction of the memory |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Clicking a NAS file on the start page no longer freezes the window while the NAS wakes up |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | USB sticks and SD cards can be safely removed while a file from them is shown |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | “Safely remove” of a USB stick is no longer blocked by a folder list arriving at that moment |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Folders and archives with ½, ² or ³ in file names no longer close the program when sorting |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Large SVG files (over 2 MB) no longer hold up the filmstrip |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Umlauts and accents sort with their letter (Übersee before Zoo), signs like _ before numbers |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Files in very deeply nested folders (path over 260 characters) open |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | A file from the NAS is no longer dropped when a song ends or the slideshow moves on meanwhile |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Starting with a video or folder from the NAS and pasting a NAS path show the window at once; “Opening …” stays until the NAS answers |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | A NAS file on its way is no longer lost when the shown picture is reloaded |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | A picture on a sleeping NAS no longer holds up the window at start |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Disc images are checked in the background; an unreadable one is no longer unpacked as an archive |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | A shortcut to a NAS target no longer freezes the window |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | In big folders every visible tile gets its thumbnail |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Scrolling big folders grouped by month no longer stutters |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Deleting another tile leaves the current file and a playing video alone |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | The overview stays visible while a video plays behind it, and a click in a gap does not resume it |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Minimising no longer resets the overview's scroll position |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | The chosen tile stays on the same file when the list is re-sorted or a file arrives |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | The overview's context menu acts on the tile under the mouse, not the file behind it |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | A double click on a tile only opens it; the second click no longer hits the film strip, an arrow or delete |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | A cancelled search for equal files stops reading, and its result no longer counts for a new search |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Pressing between tiles moves the overview; the wheel over the info panel scrolls it |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Keys such as turn, mirror, copy, save or slideshow no longer act on the hidden file behind the overview |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Del in the overview no longer asks when the file cannot be deleted anyway |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | ↑/↓ and Page Up/Down stay in the same column across month groups |
+| <picture><img src="https://img.shields.io/badge/Start_page-F97316?style=flat-square" alt="Start page"></picture> | Entries on an unreachable NAS no longer hold up the thumbnails |
+| <picture><img src="https://img.shields.io/badge/Start_page-F97316?style=flat-square" alt="Start page"></picture> | Start page NAS thumbnails no longer hang after sleep or a network change |
+| <picture><img src="https://img.shields.io/badge/Start_page-F97316?style=flat-square" alt="Start page"></picture> | In low windows the start page shows only whole rows, no tiles cut off under the key line |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | With two windows a cleared history stays clear, and entries of the other window are not lost |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | A window that saves twice keeps a second window's history entries |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | Recent files and the place in a film are saved as you go, not only on closing |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | Films and songs from an archive no longer go into the history with their cache copy |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | A removed history entry comes back when another window plays the file later; a cleared history stays cleared even if writing fails |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | Short clips played to the end no longer push films out of the history |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Several windows no longer overwrite each other's settings and history |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Two shortcuts pointing at each other no longer crash the program |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | After a graphics device change the window no longer flickers with PDFs and in comparison |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | The start page no longer hangs while a network drive sleeps |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | A double click on a tile, history card or confirm button no longer also switches to full screen |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | "All details" no longer stays at "reading …" after quick browsing |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Texts, SVG pictures, file details and "Save turn" work in the background; a sleeping network drive no longer freezes the window |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | A double click on a menu item no longer also switches to full screen |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | If rebuilding the graphics after a driver change fails, the window keeps trying instead of staying empty |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Closing in picture in picture starts the window in its earlier size and place |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | After a graphics driver update the window returns to the graphics card |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Picture in picture has the chosen size (small 320 × 200) and no longer reaches past the screen edge |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | The open dialog shows every supported file type under "All media", pictures, videos and music (about 45 were missing) |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Marking text up to the right edge no longer slides in the info panel |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | The info panel at the edge stays open while you drag its scroll bar |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | A saved window larger than the current screen now opens fully on it; full screen follows a changed resolution |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Shift+I fits the video to the wider info panel and keeps a picture's zoom |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | In narrow windows the picture bar stays inside and the video bar no longer overlaps |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | If the mouse is lost mid-drag (Alt+Tab), the drag ends instead of seeking on every move |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | Touchpads and fine wheels move on one file per whole notch |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | The mouse side buttons no longer browse behind the overview, settings or menu |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | While the context menu is open, keys no longer act behind it (Space started a hidden video, → moved on) |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | A switched-off or reassigned action no longer runs with Shift or Ctrl either (Shift+Del no longer deletes) |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | Ctrl+Shift+C copies the path in text and PDF view too |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | Shift/Ctrl+← → no longer move to the next file outside a video |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | Fn and media keys without their own code can no longer be assigned and then lost |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | Half scrolled-away rows no longer take clicks meant for the close button or the search |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | Language, slideshow pace and "browse documents too" take effect at once |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | A newly recorded key no longer also ends up in the search |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | F10 can be assigned freely; full screen fills everything again after moving to a screen with other scaling |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | A key's on/off switch reacts on the switch itself |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | A key recording ends on switching tabs or in the search |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | The note about a key already in use goes away when another switch is clicked |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | Two windows closing at once no longer overwrite each other's settings and history; a save that failed on a full drive is retried |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | In low windows all settings tabs stay visible |
+| <picture><img src="https://img.shields.io/badge/Deleting-EF4444?style=flat-square" alt="Deleting"></picture> | Holding Del deletes one file, not one after the other |
+| <picture><img src="https://img.shields.io/badge/Deleting-EF4444?style=flat-square" alt="Deleting"></picture> | On a USB stick, memory card or network drive (no recycle bin) Windows asks before deleting for good |
+| <picture><img src="https://img.shields.io/badge/Deleting-EF4444?style=flat-square" alt="Deleting"></picture> | A double click on the recycle bin deletes only one file and confirms no question along with it |
+| <picture><img src="https://img.shields.io/badge/Deleting-EF4444?style=flat-square" alt="Deleting"></picture> | A file whose turn is being saved no longer reappears after deleting it |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | The viewer also starts on Windows without the Visual C++ runtime |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | System libraries load from System32 only, a DLL placed next to the portable EXE no longer runs |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | The update swaps only GimboViewer.exe and libmpv-2.dll and cleans up only their leftovers, other files in the folder stay untouched |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | New files are copied in beside first and then only renamed; nothing is swapped while Windows signs out, and a newer version already in place is not rolled back |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | A portable copy no longer changes the installed copy's version under "Apps" |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | libmpv and everything it loads also take Windows libraries only from System32 |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | "Install" in a window open for long no longer puts back an older version |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | The update window shows English users the news in English |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | The new program files are safely on disk before they replace the old ones; a power cut right after leaves no broken program |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | Updating while reading a comic reopens the comic after the restart |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | The automatic check at start no longer overrides a download in progress |
+| <picture><img src="https://img.shields.io/badge/Setup-6366F1?style=flat-square" alt="Setup"></picture> | Uninstalling removes only its own update leftovers, not other *.old files |
+| <picture><img src="https://img.shields.io/badge/Security-DC2626?style=flat-square" alt="Security"></picture> | yt-dlp is started by its full path, a planted yt-dlp.exe in the Downloads folder no longer runs |
+| <picture><img src="https://img.shields.io/badge/Security-DC2626?style=flat-square" alt="Security"></picture> | “Open with the default app” no longer runs scripts (.bat, .js, .vbs, .reg …), they open for editing |
+
+</details>
+
 ## 1.3.3
 
 - Three bug fixes: long PDFs, own key bindings and moving to a file with sound

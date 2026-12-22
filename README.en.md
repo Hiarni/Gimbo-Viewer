@@ -40,14 +40,14 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 | **Photos** | Play live and motion photos from iPhone, Pixel and Galaxy (L), where it was taken on the map, compare two pictures with linked zoom (K), slide show (F5), copy the text in a picture (right-click) |
 | **Video** | Almost any format with hardware decoding and HDR; preview picture above the seek bar, chapter marks, subtitles and audio tracks, speed, volume up to 200 % like VLC, single frames, A–B loop, save a video frame, picture in picture, sleep timer; DVD and Blu-ray as folder or image |
 | **Music** | Cover on a blurred background, title, artist, album, format; even out loudness, play list from several files, the next song in the folder |
-| **Documents** | PDF with Windows' PDF engine, text and source code, fonts as a preview, Office and XPS through the Windows preview; mark and copy text, in PDFs (scanned ones too) through Windows' text recognition |
+| **Documents** | PDF with Windows' PDF engine, text and source code, fonts as a preview, Office and XPS through the Windows preview; mark and copy text, in PDFs (scanned ones too) through Windows' text recognition; move zoomed PDFs and long lines sideways |
 | **Archives** | Page through ZIP, 7z, RAR, TAR, CBZ, CBR and EPUB like a folder, without unpacking them yourself |
 | **3D models** | STL, OBJ, PLY, glTF and GLB with Direct3D: rotate, move, zoom, with clean edges |
 | **Overview** | All files of the folder as tiles, by month (G); find equal files and clear them up (D) |
 | **Info panel** | Size, file, colour profile, camera, histogram; if you like every detail: each track, tags, chapters, Windows properties, checksum, copy a value with a click; pinned, or only while the mouse is at the right edge |
 | **Film strip** | Neighbouring files at the bottom of the window, toggle with T |
 | **Resume** | Videos and songs go on where you stopped, with the tracks you had; the start view shows the files opened last. The history can be turned off, cleared or emptied entry by entry |
-| **Window** | Opens as last time, fitting the first file or at a size of your own; snap layouts, full screen, always on top, progress and buttons in the taskbar |
+| **Window** | Opens as last time, fitting the first file or at a size of your own; snap layouts, full screen, always on top, progress and buttons in the taskbar; several windows share settings and history, and everything stays reachable when small |
 | **Controls** | Put every action on one or two keys of your own or switch it off, choose what the wheel, click, double click, middle and side buttons do (tab *Keys & mouse*); every button tells what it does and its key when you point at it; settings in tabs with a search (Ctrl+F); the right-click menu scrolls in a small window too |
 | **Updates** | Checks for new versions with the Gimbo signature; automatic on closing, as a hint only, or off; the changes are listed in the settings |
 | **Links** | Direct video and audio links; sites like YouTube with [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the PATH |
@@ -96,7 +96,7 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 
 These are the default keys: in the settings tab **Keys & mouse** every action gets keys of your own or is switched off; hints and menu then show your keys.
 
-In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches line wrap for text. Mark text by dragging, double click (word), triple click (line), Shift+click and Ctrl+A; Ctrl+C copies the marked text, without a mark the whole text. 3D models turn with dragging or the arrow keys, Shift+drag moves them, Space lets them turn slowly.
+In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches line wrap for text, **Shift+mouse wheel** moves zoomed PDFs and unwrapped text sideways, **Ctrl+Shift+mouse wheel** zooms PDFs. Mark text by dragging, double click (word), triple click (line), Shift+click and Ctrl+A; Ctrl+C copies the marked text, without a mark the whole text. 3D models turn with dragging or the arrow keys, Shift+drag moves them, Space lets them turn slowly.
 
 ## Why it is so fast
 
@@ -105,6 +105,7 @@ In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches li
 - **JPEG twice as fast:** zune-jpeg instead of the Windows decoder, a 9-megapixel photo in about 24 instead of 52 ms; photos with a colour profile and special cases stay with Windows.
 - **Only as many pixels as needed:** large JPEGs are scaled to the window while decoding; zooming in brings the full resolution.
 - **The neighbours are ready:** the next and previous picture are loaded in the background, paging has no wait.
+- **The window never waits:** folders, PDFs, shortcuts, disc images and files on a NAS open in the background; a network drive that first has to wake up does not stop the interface.
 - **Video without stutter:** the interface never waits for the player; libmpv loads in the background, mpv keeps its shaders, the second start of a video is faster.
 
 ## What works and what does not
@@ -112,7 +113,7 @@ In PDF and text, Page Up / Page Down and Space turn the pages, **W** switches li
 - **Formats:** Gimbo Viewer opens pictures through the Windows codecs. If one is missing (for example HEIC without the *HEIF Image Extensions*), FFmpeg in libmpv takes over. Animated GIF and WebP play through mpv. EPS/AI, MIDI and DICOM are not opened.
 - **Office files** show through the preview Windows has for them; without Office or a fitting preview handler the area stays empty.
 - **Updates:** Gimbo Viewer installs only packages signed with the Gimbo key. In a portable folder it replaces itself when the folder is writable.
-- **Settings** are in `%APPDATA%\Gimbo Viewer`; thumbnails, unpacked archives (up to 4 GB, deleted after three days unopened) and mpv's shader cache in `%LOCALAPPDATA%\Gimbo Viewer\cache`. To remove it, uninstall (or delete the program folder) and delete these two folders.
+- **Settings** are in `%APPDATA%\Gimbo Viewer`; thumbnails, unpacked archives (up to 8 GB, deleted after three days unopened) and mpv's shader cache in `%LOCALAPPDATA%\Gimbo Viewer\cache`. To remove it, uninstall (or delete the program folder) and delete these two folders.
 - **Text recognition** in PDFs and pictures uses the one Windows has, in the languages of your user profile; it runs on your PC, no download. Without the Windows language pack for a language nothing is recognised.
 - **Network:** Gimbo Viewer connects only to GitHub for the update check (can be turned off) and to links you open yourself. No account, no telemetry.
 

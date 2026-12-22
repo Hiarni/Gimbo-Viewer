@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::GUID;
+use windows::core::{GUID, Interface};
 
 use crate::jpeg;
 use crate::util::{self, WStr, tx};
@@ -198,6 +198,11 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).map_err(e)?;
         let frame = dec.GetFrame(0).map_err(e)?;
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
+        // the colour profile (Display P3 of every iPhone photo would look pale without it) and,
+        // JPEG to JPEG, the EXIF data (date, place, camera) go with the picture
+        let colors = color_contexts(&f, &frame);
+        let blocks: Option<IWICMetadataBlockReader> =
+            if container == GUID_ContainerFormatJpeg && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatJpeg) { frame.cast().ok() } else { None };
         let mut source = crate::decode::upright(&f, frame.into(), o).map_err(e)?;
         if let Some((x, y, cw, ch)) = crop {
             let (mut sw, mut sh) = (0u32, 0u32);
@@ -234,12 +239,52 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         fe.SetSize(ow, oh).map_err(e)?;
         let mut pf = want;
         fe.SetPixelFormat(&mut pf).map_err(e)?;
+        if !colors.is_empty() {
+            let _ = fe.SetColorContexts(&colors);
+        }
+        if let Some(r) = blocks {
+            copy_exif(&fe, &r);
+        }
         fe.WriteSource(&source, std::ptr::null()).map_err(e)?;
         fe.Commit().map_err(e)?;
         enc.Commit().map_err(e)?;
         stream.Commit(windows::Win32::System::Com::STGC_DEFAULT).map_err(e)?;
     }
     Ok(())
+}
+
+/// The colour profiles the picture carries (empty when none or unreadable).
+unsafe fn color_contexts(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Vec<Option<IWICColorContext>> {
+    unsafe {
+        let mut n = 0u32;
+        if frame.GetColorContexts(&mut [], &mut n).is_err() || n == 0 {
+            return Vec::new();
+        }
+        let mut ctxs: Vec<Option<IWICColorContext>> = (0..n).map(|_| f.CreateColorContext().ok()).collect();
+        if ctxs.iter().any(Option::is_none) || frame.GetColorContexts(&mut ctxs, &mut n).is_err() {
+            return Vec::new();
+        }
+        ctxs
+    }
+}
+
+/// The EXIF data of a JPEG into the new one. The picture is saved upright (any turn is in the
+/// pixels now), and the small preview inside would still show the old crop and turn: both go.
+unsafe fn copy_exif(fe: &IWICBitmapFrameEncode, r: &IWICMetadataBlockReader) {
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::System::Variant::VT_UI2;
+    unsafe {
+        let Ok(w) = fe.cast::<IWICMetadataBlockWriter>() else { return };
+        if w.InitializeFromBlockReader(r).is_err() {
+            return;
+        }
+        let Ok(q) = fe.GetMetadataQueryWriter() else { return };
+        let mut v = PROPVARIANT::default();
+        (*v.Anonymous.Anonymous).vt = VT_UI2;
+        (*v.Anonymous.Anonymous).Anonymous.uiVal = 1;
+        let _ = q.SetMetadataByName(windows::core::w!("/app1/ifd/{ushort=274}"), &v);
+        let _ = q.RemoveMetadataByName(windows::core::w!("/app1/thumb"));
+    }
 }
 
 /// Suggested name for "Save as": next to the original, never over an existing file.
@@ -295,6 +340,71 @@ mod tests {
         let mut long = plain.clone();
         long[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(!super::png_plain(&long));
+    }
+
+    /// A small JPEG turned by EXIF (orientation 6) with an ISO value.
+    unsafe fn exif_jpeg(path: &std::path::Path) {
+        use super::*;
+        use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+        use windows::Win32::System::Variant::VT_UI2;
+        unsafe {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+            let px = vec![128u8; 4 * 2 * 3];
+            let bmp = f.CreateBitmapFromMemory(4, 2, &GUID_WICPixelFormat24bppBGR, 12, &px).unwrap();
+            let stream = f.CreateStream().unwrap();
+            let w = WStr::new(path);
+            stream.InitializeFromFilename(w.p(), GENERIC_WRITE.0).unwrap();
+            let enc = f.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null()).unwrap();
+            enc.Initialize(&stream, WICBitmapEncoderNoCache).unwrap();
+            let (mut fe, mut props) = (None, None);
+            enc.CreateNewFrame(&mut fe, &mut props).unwrap();
+            let fe = fe.unwrap();
+            fe.Initialize(props.as_ref()).unwrap();
+            fe.SetSize(4, 2).unwrap();
+            let mut pf = GUID_WICPixelFormat24bppBGR;
+            fe.SetPixelFormat(&mut pf).unwrap();
+            let q = fe.GetMetadataQueryWriter().unwrap();
+            for (name, val) in [(windows::core::w!("/app1/ifd/{ushort=274}"), 6u16), (windows::core::w!("/app1/ifd/exif/{ushort=34855}"), 400)] {
+                let mut v = PROPVARIANT::default();
+                (*v.Anonymous.Anonymous).vt = VT_UI2;
+                (*v.Anonymous.Anonymous).Anonymous.uiVal = val;
+                q.SetMetadataByName(name, &v).unwrap();
+            }
+            fe.WriteSource(&bmp, std::ptr::null()).unwrap();
+            fe.Commit().unwrap();
+            enc.Commit().unwrap();
+        }
+    }
+
+    #[test]
+    fn save_as_keeps_exif_upright() {
+        use super::*;
+        let d = std::env::temp_dir().join("gimbo-save-exif");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (src, dest) = (d.join("quer.jpg"), d.join("kopie.jpg"));
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            exif_jpeg(&src);
+        }
+        super::encode(&src, &dest, GUID_ContainerFormatJpeg, None, 0, false).unwrap();
+        unsafe {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+            let w = WStr::new(&dest);
+            let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).unwrap();
+            let frame = dec.GetFrame(0).unwrap();
+            let (mut fw, mut fh) = (0u32, 0u32);
+            frame.GetSize(&mut fw, &mut fh).unwrap();
+            // turned into the pixels, and said so: not turned a second time when shown
+            assert_eq!((fw, fh), (2, 4));
+            assert_eq!(crate::decode::orientation(&frame), 1);
+            // the camera's data came along
+            let q = frame.GetMetadataQueryReader().unwrap();
+            let mut v = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
+            q.GetMetadataByName(windows::core::w!("/app1/ifd/exif/{ushort=34855}"), &mut v).unwrap();
+            assert_eq!((*v.Anonymous.Anonymous).Anonymous.uiVal, 400);
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

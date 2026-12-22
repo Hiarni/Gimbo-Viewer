@@ -443,14 +443,30 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
     if used.iter().any(|e| matches!(e.str(), "KHR_draco_mesh_compression" | "EXT_meshopt_compression")) {
         return Err(util::tx("Das Modell ist gepackt (Draco oder meshopt), das kann der Viewer nicht lesen", "The model is compressed (Draco or meshopt), which the viewer cannot read").into());
     }
-    // buffers: the GLB's own, a data: URI, or a file beside the model
-    let mut buffers: Vec<Vec<u8>> = Vec::new();
+    // buffers: the GLB's own, a data: URI, or a file beside the model; each file read once, only
+    // the buffers a view uses, and at most 2 GB in all (a model naming one file hundreds of
+    // times would want many times the memory)
+    const MAX_BUFFERS: u64 = 2 << 30;
+    let views = doc.get("bufferViews").arr();
+    let wanted: std::collections::HashSet<usize> = views.iter().map(|v| v.get("buffer").num() as usize).collect();
+    let too_big = || util::tx("Das Modell ist zu groß", "The model is too large").to_string();
+    let mut files: std::collections::HashMap<String, std::rc::Rc<Vec<u8>>> = std::collections::HashMap::new();
+    let mut total = 0u64;
+    let mut buffers: Vec<std::rc::Rc<Vec<u8>>> = Vec::new();
     for (i, buf) in doc.get("buffers").arr().iter().enumerate() {
         let uri = buf.get("uri").str();
+        if !wanted.contains(&i) {
+            buffers.push(Default::default());
+            continue;
+        }
         let data = if uri.is_empty() {
-            if i == 0 { bin.take().unwrap_or_default() } else { Vec::new() }
+            let d = if i == 0 { bin.take().unwrap_or_default() } else { Vec::new() };
+            total += d.len() as u64;
+            std::rc::Rc::new(d)
         } else if let Some(p) = uri.find(";base64,") {
-            base64(&uri[p + 8..])
+            let d = base64(&uri[p + 8..]);
+            total += d.len() as u64;
+            std::rc::Rc::new(d)
         } else {
             let rel = percent_decode(uri);
             // only a file in the model's folder or below: an absolute or network path from the
@@ -458,11 +474,27 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
             if !beside(&rel) {
                 return Err(util::tx("Das Modell verweist auf eine Datei außerhalb seines Ordners", "The model points to a file outside its folder").into());
             }
-            std::fs::read(path.parent().unwrap_or(Path::new(".")).join(rel)).map_err(|_| util::tx("Eine Datei des Modells fehlt", "A file of the model is missing").to_string())?
+            let file = path.parent().unwrap_or(Path::new(".")).join(&rel);
+            let key = file.to_string_lossy().to_lowercase();
+            match files.get(&key) {
+                Some(d) => d.clone(),
+                None => {
+                    let missing = || util::tx("Eine Datei des Modells fehlt", "A file of the model is missing").to_string();
+                    total += std::fs::metadata(&file).map_err(|_| missing())?.len();
+                    if total > MAX_BUFFERS {
+                        return Err(too_big());
+                    }
+                    let d = std::rc::Rc::new(std::fs::read(&file).map_err(|_| missing())?);
+                    files.insert(key, d.clone());
+                    d
+                }
+            }
         };
+        if total > MAX_BUFFERS {
+            return Err(too_big());
+        }
         buffers.push(data);
     }
-    let views = doc.get("bufferViews").arr();
     let accs = doc.get("accessors").arr();
     // an accessor's values as numbers (`comps` per element)
     let read_acc = |ai: usize, comps: usize| -> Option<Vec<f64>> {
@@ -1033,9 +1065,29 @@ mod tests {
         for bad in ["\\\\host\\share\\a.bin", "//host/share/a.bin", "C:/Users/x/secret.bin", "C:secret.bin", "/etc/a.bin", "../a.bin", "tex/../../a.bin", ""] {
             assert!(!beside(bad), "{bad}");
         }
-        let g = br#"{"buffers":[{"uri":"%5C%5Chost%5Cshare%5Ca.bin"}],"meshes":[]}"#;
+        let g = br#"{"buffers":[{"uri":"%5C%5Chost%5Cshare%5Ca.bin"}],"bufferViews":[{"buffer":0}],"meshes":[]}"#;
         let e = gltf(g, Path::new("C:/m/x.gltf")).unwrap_err();
         assert!(e.contains("außerhalb") || e.contains("outside"), "{e}");
+    }
+    #[test]
+    fn one_file_named_many_times_is_read_once() {
+        let d = std::env::temp_dir().join("gimbo-gltf-many");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // one triangle, then 16 MB of nothing
+        let mut bin: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.].iter().flat_map(|f| f.to_le_bytes()).collect();
+        bin.resize(16 << 20, 0);
+        std::fs::write(d.join("a.bin"), &bin).unwrap();
+        // 300 buffers on it: read each time, 4.8 GB
+        let n = 300;
+        let buffers = vec![r#"{"uri":"a.bin"}"#; n].join(",");
+        let views = (0..n).map(|i| format!(r#"{{"buffer":{i},"byteLength":36}}"#)).collect::<Vec<_>>().join(",");
+        let g = format!(
+            r#"{{"buffers":[{buffers}],"bufferViews":[{views}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}]}}"#
+        );
+        let (pts, idx) = gltf(g.as_bytes(), &d.join("m.gltf")).unwrap();
+        assert_eq!((pts.len(), idx.len()), (3, 3));
+        let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
     fn base64_plain() {

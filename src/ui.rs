@@ -718,6 +718,8 @@ impl App {
             Some((lw, lh)) if self.s.compare_sync => {
                 // the same share of the picture, at the same place
                 let fit_l = self.fit_scale();
+                // (the centre is counted in the picture as it lies in the file, before its turn)
+                let (lw, lh) = if self.rot % 2 == 1 { (lh, lw) } else { (lw, lh) };
                 (self.scale / fit_l * fit_r, self.cx / lw * cw, self.cy / lh * ch)
             }
             _ => (fit_r, cw / 2.0, ch / 2.0),

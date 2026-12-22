@@ -4362,6 +4362,12 @@ impl App {
         let rows = rows();
         let Some(r) = rows.get(row) else { return };
         let before = self.s.clone();
+        // a click on anything but a key row ends a recording, and its conflict note with it
+        // (also for the buttons, which return early)
+        if !matches!(r.kind, SKind::Keys(_)) {
+            self.ui.key_rec = None;
+            self.ui.key_conflict = None;
+        }
         match &r.kind {
             SKind::Toggle(get, set) => {
                 let v = get(&self.s);
@@ -4418,9 +4424,6 @@ impl App {
                 }
             }
             SKind::Size => return,
-        }
-        if !matches!(r.kind, SKind::Keys(_)) {
-            self.ui.key_rec = None;
         }
         self.apply_settings(&before);
     }

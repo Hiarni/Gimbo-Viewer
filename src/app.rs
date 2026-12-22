@@ -1080,6 +1080,24 @@ impl App {
         });
     }
 
+    /// Before the program ends: a turn still being written is waited for (the process ending
+    /// would cut it off and leave half a temporary file beside the picture); a big PNG on a
+    /// network drive can take a minute, the window is already gone from the screen.
+    fn finish_writing(&mut self) {
+        let until = util::now() + 120.0;
+        while self.turning.is_some() {
+            let left = until - util::now();
+            if left <= 0.0 {
+                break;
+            }
+            match self.read_rx.recv_timeout(std::time::Duration::from_secs_f64(left)) {
+                Ok((path, Read::Turned(r))) => self.turned(path, r),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
     pub fn on_read(&mut self) {
         while let Ok((path, r)) = self.read_rx.try_recv() {
             let is_cur = self.cur.as_ref().is_some_and(|c| c.path == path);
@@ -4429,6 +4447,7 @@ impl App {
 
     /// `swap`: a loaded update goes in place (not while Windows shuts down: copying may be cut off).
     pub fn save_all(&mut self, swap: bool) {
+        self.finish_writing();
         self.leave_current();
         if swap {
             crate::update::apply_staged(&self.upd);

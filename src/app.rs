@@ -1138,6 +1138,8 @@ impl App {
             self.doc_scroll = 0.0;
             self.doc_hscroll = 0.0;
         }
+        // (the end of the last document is not the end of the next)
+        self.doc_max = 0.0;
         self.show_preview_host(false);
     }
 
@@ -2002,7 +2004,8 @@ impl App {
 
     /// Keys of text and font views; false: not handled here.
     fn doc_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
-        if self.mode != Mode::Doc || matches!(self.doc, Some(Doc::Preview(_)) | None) {
+        // still being read: the keys go on as everywhere (next file), nothing to scroll yet
+        if self.mode != Mode::Doc || matches!(self.doc, Some(Doc::Preview(_) | Doc::Busy(_)) | None) {
             return false;
         }
         if matches!(self.doc, Some(Doc::Model(_))) {
@@ -2097,8 +2100,7 @@ impl App {
             self.s.info_panel = true;
         }
         self.s.save();
-        self.reset_view(false);
-        self.redraw();
+        self.after_layout_change();
     }
 
     /// Starts reading the details of the current file once.
@@ -2202,6 +2204,10 @@ impl App {
     }
 
     pub fn open_url(&mut self, url: String) {
+        // a document shown (its preview holds the file) and a live photo's film end here
+        self.close_doc();
+        self.live = None;
+        self.live_playing = false;
         self.reaching = None;
         crate::archive::stop();
         self.archive = None;
@@ -2383,9 +2389,9 @@ impl App {
             if cur.path.parent() != Some(dir.as_path()) {
                 continue;
             }
-            // a folder opened meanwhile is being read: the old one is listed again only if that
-            // one brings nothing
-            if self.opening_dir.is_some() {
+            // a folder opened meanwhile is being read (or a network file is on its way): the old
+            // one is listed again only if that one brings nothing
+            if self.opening_dir.is_some() || self.reaching.is_some() {
                 if !self.later.iter().any(|l| matches!(l, Later::Relist(d) if *d == dir)) {
                     self.later.push(Later::Relist(dir));
                 }
@@ -2824,7 +2830,14 @@ impl App {
                 return;
             }
         }
+        // not on the graphics card (its memory full): a full picture is not asked for again at
+        // every zoom step, and a picture with nothing to show says so instead of waiting
         if bmp.is_none() {
+            if d.full_job {
+                p.is_full = true;
+            } else if first && is_cur {
+                self.fail(tx("Zu wenig Grafikspeicher für dieses Bild", "Not enough graphics memory for this picture").into());
+            }
             return;
         }
         p.bmp = bmp;
@@ -4507,9 +4520,10 @@ impl App {
         // being read shows this very file)
         self.pics.retain(|p| p.path != c.path);
         self.thumb_cache.retain(|(p, _), _| p != &c.path);
-        // a folder opened meanwhile is being read: it takes the window, unless it brings nothing;
-        // a turn just saved no longer waits to be saved (a second Ctrl+S would turn it again)
-        if self.opening_dir.is_some() {
+        // a folder opened meanwhile is being read (or a network file is on its way): it takes the
+        // window, unless it brings nothing; a turn just saved no longer waits to be saved (a
+        // second Ctrl+S would turn it again)
+        if self.opening_dir.is_some() || self.reaching.is_some() {
             self.rot = 0;
             self.flip = false;
             self.later.push(Later::Reload(c.path));

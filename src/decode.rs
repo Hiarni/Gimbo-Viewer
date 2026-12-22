@@ -446,13 +446,30 @@ fn srgb_source_ctx(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, profil
     }
 }
 
+/// The size to decode at: the next power of two (1/2, 1/4, 1/8) that still covers the fit box.
+/// JPEG decoders do these steps inside the DCT, nearly for free; anything else is only made
+/// smaller when that saves at least half (memory), never above the GPU limit.
+fn decode_scale(fit: Option<(u32, u32)>, full_w: u32, full_h: u32, jpeg: bool, max_side: u32) -> f64 {
+    let mut s = 1.0f64;
+    if let Some((bw, bh)) = fit {
+        let need = (bw as f64 / full_w.max(1) as f64).min(bh as f64 / full_h.max(1) as f64);
+        while s / 2.0 >= need && s > 1.0 / 8.0 {
+            s /= 2.0;
+        }
+        if !jpeg && s > 0.5 {
+            s = 1.0;
+        }
+    }
+    s.min(max_side.max(1024) as f64 / full_w.max(full_h).max(1) as f64)
+}
+
 /// A JPEG with zune-jpeg as opaque BGRA, at scale 1, 1/2, 1/4 or 1/8.
 fn fast_jpeg(path: &Path, s: f64) -> Option<(Vec<u8>, u32, u32)> {
     use zune_core::bytestream::ZCursor;
     use zune_core::colorspace::ColorSpace;
     use zune_core::options::{DecoderOptions, JpegScale};
     let data = std::fs::read(path).ok()?;
-    let scale = if s >= 0.999 {
+    let scale = if s >= 1.0 {
         None
     } else if s >= 0.499 {
         Some(JpegScale::Half)
@@ -676,23 +693,14 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
         // size to decode: the next power of two (1/2, 1/4, 1/8) that still covers the fit box.
         // JPEG decoders do these steps inside the DCT, nearly for free; anything else is only
         // made smaller when that saves at least half (memory), never above the GPU limit.
-        let mut s = 1.0f64;
-        if let Some((bw, bh)) = job.fit {
-            let need = (bw as f64 / full_w as f64).min(bh as f64 / full_h as f64);
-            let jpeg = container == GUID_ContainerFormatJpeg;
-            while s / 2.0 >= need && s > 1.0 / 8.0 {
-                s /= 2.0;
-            }
-            if !jpeg && s > 0.5 {
-                s = 1.0;
-            }
-        }
-        let max_side = job.max_side.max(1024) as f64;
-        s = s.min(max_side / full_w.max(full_h) as f64);
-        let is_full = s >= 0.999;
+        let s = decode_scale(job.fit, full_w, full_h, container == GUID_ContainerFormatJpeg, job.max_side);
+        // (a picture a little above the graphics card's limit is made smaller, not taken whole)
+        let is_full = s >= 1.0;
         // ordinary colour JPEGs (no colour conversion needed): zune-jpeg decodes them about twice
         // as fast as Windows, also at 1/2, 1/4 and 1/8 inside the DCT; anything unusual stays with WIC
-        if container == GUID_ContainerFormatJpeg && !converted && pf == GUID_WICPixelFormat24bppBGR && _preview.is_empty() {
+        // (as does a size between those steps: zune would give the next step down, blurred)
+        let dct_step = [1.0, 0.5, 0.25, 0.125].contains(&s);
+        if container == GUID_ContainerFormatJpeg && dct_step && !converted && pf == GUID_WICPixelFormat24bppBGR && _preview.is_empty() {
             if let Some((px, pw, ph)) = fast_jpeg(&job.path, s) {
                 let (pixels, w, h) = if orient != 1 { rotate(&px, pw, ph, orient) } else { (px, pw, ph) };
                 let t_px = util::now();
@@ -860,6 +868,18 @@ mod tests {
         v.extend(std::iter::repeat_n(0x11u8, data));
         v.extend([0xFF, 0xD9]);
         v
+    }
+
+    #[test]
+    fn just_above_the_limit_is_made_smaller() {
+        // a panorama 16 400 px wide on a card that takes 16 384: never taken whole
+        let s = decode_scale(None, 16_400, 2_000, true, 16_384);
+        assert!(s < 1.0 && (16_400.0 * s).round() as u32 <= 16_384);
+        assert!(![1.0, 0.5, 0.25, 0.125].contains(&s));
+        assert_eq!(decode_scale(None, 16_384, 2_000, true, 16_384), 1.0);
+        // steps inside the DCT for a smaller window
+        assert_eq!(decode_scale(Some((1920, 1080)), 8_000, 4_000, true, 16_384), 0.25);
+        assert_eq!(decode_scale(Some((1920, 1080)), 2_000, 1_000, false, 16_384), 1.0);
     }
 
     #[test]

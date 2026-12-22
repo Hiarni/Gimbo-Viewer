@@ -1182,6 +1182,16 @@ impl App {
             ask.retain(|(i, _)| (*i as i64 - current as i64).abs() <= reach);
             // the page in the middle first
             ask.sort_by_key(|(i, _)| (*i as i64 - current as i64).abs());
+            // pages that found no room a moment ago are tried again
+            let now = util::now();
+            let asked = &mut v.asked;
+            v.failed.retain(|(k, t)| {
+                let wait = *t > now;
+                if !wait {
+                    asked.remove(k);
+                }
+                wait
+            });
             for (i, w) in ask {
                 if v.asked.insert((i, w)) {
                     v.pdf.render(i, w);

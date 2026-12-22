@@ -59,8 +59,9 @@ pub enum Read {
     SavedAs(PathBuf, Result<(), String>),
     /// a font file was read once (from then on Windows has it at hand)
     FontRead(bool),
-    /// a file or folder on the network was reached (the NAS is awake): its full path
-    Reached(PathBuf),
+    /// a file or folder on the network was reached (the NAS is awake): its full path, or none
+    /// when it did not answer
+    Reached(Option<PathBuf>),
 }
 
 pub const TIMER_TICK: usize = 1;
@@ -238,6 +239,8 @@ pub struct PdfView {
     pub ocr_asked: std::collections::HashSet<u32>,
     /// the hint that text can be marked was shown
     pub ocr_told: bool,
+    /// pages the graphics card had no room for, and when they may be asked for again
+    pub failed: Vec<((u32, u32), f64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -614,6 +617,8 @@ pub struct App {
     recent_saved: f64,
     /// a path on the network being reached by a worker, to be opened then
     reaching: Option<PathBuf>,
+    /// when the archive being read was last marked as used
+    archive_touched: f64,
     pub mode: Mode,
     pub cur: Option<Cur>,
     pub list: Vec<Entry>,
@@ -717,11 +722,12 @@ pub struct App {
     /// the generation whose folder went away (stick pulled): watched again when opened again
     watch_gone: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub watched: Option<PathBuf>,
-    /// tells the watching worker to let go at once (a stick about to be removed), and whether
-    /// it has
-    watch_stop: Option<(std::sync::Arc<util::Event>, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
-    /// the folder let go of for a drive about to be removed (watched again if it stays)
-    watch_paused: Option<PathBuf>,
+    /// tells the watching worker to let go at once (a stick about to be removed), whether it
+    /// has, and its registration for hearing of the drive's removal (given up by the window)
+    watch_stop: Option<WatchStop>,
+    /// the folder let go of for a drive about to be removed (watched again if it stays), with
+    /// the registration that hears whether it does
+    watch_paused: Option<(PathBuf, std::sync::Arc<std::sync::atomic::AtomicIsize>)>,
     /// comparing: the pinned picture on the right (path, bitmap, full size)
     pub compare: Option<Compare>,
     /// "all details" of the info panel, read in the background
@@ -856,6 +862,7 @@ impl App {
             recent: settings::load_recent(),
             recent_saved: util::now(),
             reaching: None,
+            archive_touched: 0.0,
             s,
             mode: Mode::Start,
             cur: None,
@@ -1207,7 +1214,11 @@ impl App {
                 Read::Reached(c) if self.reaching.as_ref() == Some(&path) => {
                     self.reaching = None;
                     self.ui.osd = None;
-                    self.open_path(c);
+                    match c {
+                        Some(c) => self.open_path(c),
+                        // asked again here, the window would wait as long once more
+                        None => self.osd_text(format!("{} {}", tx("Nicht erreichbar:", "Not reachable:"), util::file_name(&path)), '\u{E783}'),
+                    }
                 }
                 Read::Copied(dib, frame, seq) => {
                     if frame {
@@ -1565,7 +1576,7 @@ impl App {
         match crate::pdf::open(path.to_path_buf(), self.pdf_next, self.pdf_tx.clone(), self.hwnd, WM_PDF) {
             Ok(pdf) => {
                 self.ui.tsel = None;
-                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, keep: 24, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false }));
+                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, keep: 24, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false, failed: Vec::new() }));
                 self.redraw();
             }
             Err(e) => self.pdf_failed(path, e),
@@ -1629,12 +1640,14 @@ impl App {
                 any = true;
                 continue;
             }
-            // a page the graphics card has no room for stays asked for at this width: asked again
-            // it would be rendered again every frame, round and round
+            // a page the graphics card has no room for stays asked for at this width a moment:
+            // asked again at once it would be rendered again every frame, round and round
             if let Some(b) = self.gfx.as_ref().and_then(|g| g.bitmap(p.width, p.h, p.width * 4, &p.pixels, true)) {
                 v.asked.remove(&(p.index, p.width));
                 v.bmps.insert(p.index, (p.width, b));
                 any = true;
+            } else {
+                v.failed.push(((p.index, p.width), util::now() + 2.0));
             }
             // far pages make room (about 24 pages at a time)
             if v.bmps.len() > v.keep {
@@ -1842,19 +1855,21 @@ impl App {
     pub fn doc_scroll_by(&mut self, d: f32) {
         let max = match &self.doc {
             // paged into the last line (taller than the window when wrapped): nearly through it
-            Some(Doc::Text(_)) => (self.doc_lines() - 1.0).max(0.0) + if self.s.text_wrap && d.fract() != 0.0 { 0.95 } else { 0.0 },
+            // (and a step from there stays there instead of jumping back to the line's start)
+            Some(Doc::Text(_)) => ((self.doc_lines() - 1.0).max(0.0) + if self.s.text_wrap && d.fract() != 0.0 { 0.95 } else { 0.0 }).max(self.doc_scroll),
             _ => self.doc_max,
         };
         self.doc_scroll = (self.doc_scroll + d).clamp(0.0, max);
         self.redraw();
     }
 
-    fn doc_page(&self) -> f32 {
+    /// How far Page Down (or, `up`, Page Up) moves: a window's height.
+    fn doc_page(&self, up: bool) -> f32 {
         let h = self.size().1 - crate::ui::TOP_H - 40.0;
         match &self.doc {
             Some(Doc::Text(t)) => {
-                // as many lines as wholly fit on screen from the first one (wrapped, one line takes
-                // several rows), measured here: keys come faster than frames when held down
+                // as many lines as wholly fit on screen below (or above) the first one (wrapped,
+                // one line takes several rows), measured here: keys come faster than frames
                 let (vt, vb) = self.ui.tview;
                 let view = vb - vt - 8.0;
                 let lh = (self.text_size() * 1.5).round();
@@ -1863,11 +1878,39 @@ impl App {
                     return 1.0;
                 }
                 let (wrap, tw) = (self.s.text_wrap, self.ui.tlay.1);
+                let height = |k: usize| match t.lines.get(k) {
+                    Some(l) if wrap && !l.is_empty() => g.text_height(l, fmt, tw, true).max(lh),
+                    _ => lh,
+                };
                 let first = self.doc_scroll as usize;
                 let frac = self.doc_scroll.fract();
                 let (mut used, mut n) = (0.0, 0.0);
-                for (k, line) in t.lines.iter().enumerate().skip(first) {
-                    let full = if wrap && !line.is_empty() { g.text_height(line, fmt, tw, true).max(lh) } else { lh };
+                if up {
+                    // first the part of this line above the window
+                    if frac > 0.0 {
+                        let full = height(first);
+                        if full * frac > view {
+                            return ((view * 0.9) / full).min(frac);
+                        }
+                        used = full * frac;
+                        n = frac;
+                    }
+                    for k in (0..first).rev() {
+                        let full = height(k);
+                        if used + full > view {
+                            if n == 0.0 {
+                                // one line taller than the window: its last window's worth
+                                return ((view * 0.9) / full).min(1.0);
+                            }
+                            break;
+                        }
+                        used += full;
+                        n += 1.0;
+                    }
+                    return if n > 0.0 { n } else { 1.0 };
+                }
+                for k in first..t.lines.len() {
+                    let full = height(k);
                     let (part, count) = if k == first { (full * (1.0 - frac), 1.0 - frac) } else { (full, 1.0) };
                     if used + part > view {
                         if k == first {
@@ -1971,8 +2014,8 @@ impl App {
         match k {
             VK_UP => self.doc_scroll_by(-line),
             VK_DOWN => self.doc_scroll_by(line),
-            VK_PRIOR => self.doc_scroll_by(-self.doc_page()),
-            VK_NEXT | VK_SPACE => self.doc_scroll_by(self.doc_page()),
+            VK_PRIOR => self.doc_scroll_by(-self.doc_page(true)),
+            VK_NEXT | VK_SPACE => self.doc_scroll_by(self.doc_page(false)),
             VK_HOME if !ctrl => self.doc_scroll_by(-1e9),
             VK_END if !ctrl => self.doc_scroll_by(1e9),
             VK_OEM_PLUS | VK_ADD if matches!(self.doc, Some(Doc::Text(_))) => self.change_text_size(1),
@@ -2097,15 +2140,25 @@ impl App {
             self.osd(tx("Wird geöffnet …", "Opening …"), '\u{E8B7}');
             self.read_in_background(Path::new(arg), |p| {
                 let c = canonical(&p.to_string_lossy());
-                let _ = std::fs::metadata(&c);
-                Read::Reached(c)
+                Read::Reached(std::fs::metadata(&c).is_ok().then_some(c))
             });
         } else {
             self.open_path(canonical(arg));
         }
     }
 
+    /// At the start: opened at once, also from the network (the picture is being decoded from
+    /// there already, and the window shows it instead of the start page first).
+    pub fn open_arg_now(&mut self, arg: &str) {
+        if media::is_url(arg) {
+            self.open_url(arg.to_string());
+        } else {
+            self.open_path(canonical(arg));
+        }
+    }
+
     pub fn open_url(&mut self, url: String) {
+        self.reaching = None;
         crate::archive::stop();
         self.archive = None;
         self.opening_dir = None;
@@ -2127,6 +2180,8 @@ impl App {
 
     /// Opens a file (its folder becomes the list) or the first media file of a folder.
     pub fn open_path(&mut self, path: PathBuf) {
+        // whatever is opened now wins over a network path still being reached
+        self.reaching = None;
         // (the archive shown stays marked as such until something else is shown: a folder opened
         // from it may bring nothing, and its pages must stay protected meanwhile)
         // whatever is opened now wins over a folder still being read
@@ -2467,6 +2522,13 @@ impl App {
         }
         // files inside an unpacked archive are not worth remembering (the archive is)
         let in_archive = self.archive.as_ref().is_some_and(|(_, d)| e.path.starts_with(d));
+        // being read: another window making room in the cache leaves it alone
+        if in_archive && util::now() - self.archive_touched > 60.0 {
+            self.archive_touched = util::now();
+            if let Some((_, d)) = &self.archive {
+                crate::archive::touch(d);
+            }
+        }
         if self.s.history && !in_archive && (e.kind.is_image() || !e.kind.is_av()) {
             settings::touch_recent(&mut self.recent, &e.path.to_string_lossy(), 0.0, 0.0);
         }
@@ -4517,7 +4579,8 @@ impl App {
         let Some(stop) = util::Event::new() else { return };
         let stop = std::sync::Arc::new(stop);
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.watch_stop = Some((stop.clone(), done.clone()));
+        let note_of = std::sync::Arc::new(std::sync::atomic::AtomicIsize::new(0));
+        self.watch_stop = Some(WatchStop { stop: stop.clone(), done: done.clone(), note: note_of.clone() });
         let g = self.watch_gen.clone();
         let gone_at = self.watch_gone.clone();
         let tx_ = self.list_tx.clone();
@@ -4545,7 +4608,15 @@ impl App {
                     CreateFileW(w.p(), FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None).ok().and_then(|d| {
                         let f = DEV_BROADCAST_HANDLE { dbch_size: std::mem::size_of::<DEV_BROADCAST_HANDLE>() as u32, dbch_devicetype: DBT_DEVTYP_HANDLE.0, dbch_handle: d, ..Default::default() };
                         match RegisterDeviceNotificationW(HANDLE(hwnd as *mut _), &f as *const _ as *const _, DEVICE_NOTIFY_WINDOW_HANDLE) {
-                            Ok(n) => Some((d, n)),
+                            Ok(n) => {
+                                // the window gives it up (after the removal, or when it watches
+                                // another folder); told to stop already, this does
+                                note_of.store(n.0 as isize, Ordering::Release);
+                                if windows::Win32::System::Threading::WaitForSingleObject(stop.0, 0) == WAIT_OBJECT_0 {
+                                    unregister_note(&note_of);
+                                }
+                                Some(d)
+                            }
                             Err(_) => {
                                 let _ = CloseHandle(d);
                                 None
@@ -4599,8 +4670,7 @@ impl App {
                     let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
                 }
                 let _ = FindCloseChangeNotification(h);
-                if let Some((d, n)) = note {
-                    let _ = UnregisterDeviceNotification(n);
+                if let Some(d) = note {
                     let _ = CloseHandle(d);
                 }
                 done.store(true, Ordering::Release);
@@ -4616,33 +4686,44 @@ impl App {
 
     /// The watching worker lets go of its folder now.
     fn release_watch(&mut self) {
-        if let Some((stop, _)) = self.watch_stop.take() {
-            stop.set();
+        if let Some(w) = self.watch_stop.take() {
+            w.stop.set();
+            unregister_note(&w.note);
+        }
+        if let Some((_, note)) = self.watch_paused.take() {
+            unregister_note(&note);
         }
     }
 
     /// A drive is about to be removed ("safely remove" of a stick or an SD card): the folder
-    /// watched on it is let go of before Windows asks whether anything still uses it.
+    /// watched on it is let go of before Windows asks whether anything still uses it. Its
+    /// registration stays, to hear whether the drive goes or stays.
     pub fn drive_leaving(&mut self) {
-        let Some((stop, done)) = self.watch_stop.take() else { return };
-        self.watch_paused = self.watched.take();
+        let Some(w) = self.watch_stop.take() else { return };
+        if let Some(d) = self.watched.take() {
+            self.watch_paused = Some((d, w.note.clone()));
+        }
         self.watch_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        stop.set();
+        w.stop.set();
+        // (a big folder on a slow card being listed just now may take this long)
         let until = util::now() + 2.0;
-        while !done.load(std::sync::atomic::Ordering::Acquire) && util::now() < until {
+        while !w.done.load(std::sync::atomic::Ordering::Acquire) && util::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
-    /// The drive stayed after all (removing it failed): watched again.
-    pub fn drive_stayed(&mut self) {
-        if let Some(d) = self.watch_paused.take() {
+    /// The drive went (`gone`), or stayed after all (removing it failed): then watched again.
+    pub fn drive_decided(&mut self, gone: bool) {
+        let Some((d, note)) = self.watch_paused.take() else { return };
+        unregister_note(&note);
+        if !gone {
             self.watch(&d);
         }
     }
 
     /// Several files at once (dropped together): they are the list, in the order given.
     pub fn open_many(&mut self, paths: Vec<PathBuf>) {
+        self.reaching = None;
         // read by a worker like a folder (network drives): the answer comes to `on_listed` under
         // a name no folder has
         self.drops += 1;
@@ -4990,6 +5071,8 @@ impl App {
     /// `swap`: a loaded update goes in place (not while Windows shuts down: copying may be cut off).
     pub fn save_all(&mut self, swap: bool) {
         // the place in the video first, then silence: waiting for a save must not play on unseen
+        // (nor start what a network path still being reached would open)
+        self.reaching = None;
         self.leave_current();
         if self.turning.is_some() || self.saving_as.is_some() {
             if let Some(m) = &self.mpv {
@@ -5205,7 +5288,9 @@ impl App {
     /// The file is still being written (its turn, Save as onto it): read now, it would be turned
     /// twice or come back after a delete. Says so.
     fn still_saving(&mut self, p: &Path) -> bool {
-        let busy = self.turning.as_deref() == Some(p) || self.saving_as.as_deref() == Some(p);
+        // (Windows names are the same in any case: the save dialog may give another one)
+        let same = |q: &Option<PathBuf>| q.as_ref().is_some_and(|q| q.to_string_lossy().to_lowercase() == p.to_string_lossy().to_lowercase());
+        let busy = same(&self.turning) || same(&self.saving_as);
         if busy {
             self.osd(tx("Die Datei wird noch gespeichert, gleich noch einmal versuchen", "The file is still being saved, try again in a moment"), '\u{E783}');
         }
@@ -5732,6 +5817,23 @@ pub fn lang_name(code: &str) -> String {
 
 /// `\\?\C:\…` → `C:\…` (canonicalize adds the prefix).
 /// The path as the file system spells it, without the \\?\ prefix.
+/// The folder watcher's handles, seen from the window.
+struct WatchStop {
+    stop: std::sync::Arc<util::Event>,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    note: std::sync::Arc<std::sync::atomic::AtomicIsize>,
+}
+
+/// Gives up a registration for hearing of a drive's removal (once, whoever comes first).
+fn unregister_note(note: &std::sync::atomic::AtomicIsize) {
+    let n = note.swap(0, std::sync::atomic::Ordering::AcqRel);
+    if n != 0 {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::UnregisterDeviceNotification(windows::Win32::UI::WindowsAndMessaging::HDEVNOTIFY(n as *mut _));
+        }
+    }
+}
+
 pub fn canonical(arg: &str) -> PathBuf {
     let p = PathBuf::from(arg);
     std::fs::canonicalize(&p).map(|c| strip_verbatim(&c)).unwrap_or(p)

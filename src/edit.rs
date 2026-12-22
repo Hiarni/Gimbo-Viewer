@@ -147,7 +147,9 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
     // written beside the target first (the extension decides the format): a failure half way
     // leaves an existing file whole and no half one; `dest` may also be `src` itself
     let tmp = dest.with_extension(format!("gimbo-tmp.{ext}"));
-    let r = encode(src, &tmp, container, crop, rot, flip)
+    // EXIF that Windows cannot write back (a maker note it does not know) does not stop the save
+    let r = encode(src, &tmp, container, crop, rot, flip, true)
+        .or_else(|_| encode(src, &tmp, container, crop, rot, flip, false))
         .and_then(|()| util::sync_file(&tmp).map_err(|e| e.to_string()))
         .and_then(|()| std::fs::rename(&tmp, dest).map_err(|e| e.to_string()));
     if r.is_err() {
@@ -190,7 +192,7 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8
 }
 
 /// The WIC part of `save_as`; its objects (which hold `src` open) are gone when it returns.
-fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool) -> Result<(), String> {
+fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool, meta: bool) -> Result<(), String> {
     let e = |e: windows::core::Error| e.message();
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e)?;
@@ -200,9 +202,11 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
         // the colour profile (Display P3 of every iPhone photo would look pale without it) and,
         // JPEG to JPEG, the EXIF data (date, place, camera) go with the picture
-        let colors = color_contexts(&f, &frame);
-        let blocks: Option<IWICMetadataBlockReader> =
-            if container == GUID_ContainerFormatJpeg && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatJpeg) { frame.cast().ok() } else { None };
+        // (a grey or CMYK profile does not fit the colour pixels written)
+        let colour = frame.GetPixelFormat().is_ok_and(|pf| !GREY_OR_CMYK.contains(&pf));
+        let colors = if meta && colour { color_contexts(&f, &frame) } else { Vec::new() };
+        let same_jpeg = container == GUID_ContainerFormatJpeg && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatJpeg);
+        let blocks: Option<IWICMetadataBlockReader> = if meta && same_jpeg { frame.cast().ok() } else { None };
         let mut source = crate::decode::upright(&f, frame.into(), o).map_err(e)?;
         if let Some((x, y, cw, ch)) = crop {
             let (mut sw, mut sh) = (0u32, 0u32);
@@ -252,6 +256,19 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
     }
     Ok(())
 }
+
+const GREY_OR_CMYK: [GUID; 10] = [
+    GUID_WICPixelFormatBlackWhite,
+    GUID_WICPixelFormat2bppGray,
+    GUID_WICPixelFormat4bppGray,
+    GUID_WICPixelFormat8bppGray,
+    GUID_WICPixelFormat16bppGray,
+    GUID_WICPixelFormat32bppGrayFloat,
+    GUID_WICPixelFormat32bppCMYK,
+    GUID_WICPixelFormat64bppCMYK,
+    GUID_WICPixelFormat40bppCMYKAlpha,
+    GUID_WICPixelFormat80bppCMYKAlpha,
+];
 
 /// The colour profiles the picture carries (empty when none or unreadable).
 unsafe fn color_contexts(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Vec<Option<IWICColorContext>> {
@@ -363,6 +380,11 @@ mod tests {
             fe.SetSize(4, 2).unwrap();
             let mut pf = GUID_WICPixelFormat24bppBGR;
             fe.SetPixelFormat(&mut pf).unwrap();
+            // a colour profile of Windows' own
+            let icc = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\spool\drivers\color\sRGB Color Space Profile.icm");
+            let c = f.CreateColorContext().unwrap();
+            c.InitializeFromFilename(WStr::new(&icc).p()).unwrap();
+            fe.SetColorContexts(&[Some(c)]).unwrap();
             let q = fe.GetMetadataQueryWriter().unwrap();
             for (name, val) in [(windows::core::w!("/app1/ifd/{ushort=274}"), 6u16), (windows::core::w!("/app1/ifd/exif/{ushort=34855}"), 400)] {
                 let mut v = PROPVARIANT::default();
@@ -387,7 +409,7 @@ mod tests {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             exif_jpeg(&src);
         }
-        super::encode(&src, &dest, GUID_ContainerFormatJpeg, None, 0, false).unwrap();
+        super::encode(&src, &dest, GUID_ContainerFormatJpeg, None, 0, false, true).unwrap();
         unsafe {
             let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
             let w = WStr::new(&dest);
@@ -404,6 +426,10 @@ mod tests {
             q.GetMetadataByName(windows::core::w!("/app1/ifd/exif/{ushort=34855}"), &mut v).unwrap();
             assert_eq!((*v.Anonymous.Anonymous).Anonymous.uiVal, 400);
         }
+        // the colour profile once (twice, readers drop it)
+        let count = |p: &std::path::Path| std::fs::read(p).unwrap().windows(11).filter(|w| w == b"ICC_PROFILE").count();
+        assert_eq!(count(&src), 1);
+        assert_eq!(count(&dest), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 

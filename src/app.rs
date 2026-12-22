@@ -666,7 +666,7 @@ pub struct App {
     /// keys pressed by a test run (`--keys`), once the window is seen
     pub keys: Vec<char>,
     mpv_preload: bool,
-    gpu_started: bool,
+    pub gpu_started: bool,
     dims: (f32, f32),
     /// the display scale, also while painting holds `gfx`
     pub last_scale: f32,
@@ -4465,19 +4465,30 @@ impl App {
 
     /// Makes the GPU device on a worker (once); `on_gpu` takes it over.
     pub fn start_gpu(&mut self) {
+        self.start_gpu_tries(1);
+    }
+
+    /// `tries`: after a driver reset the card may need a few seconds before it is there again.
+    pub fn start_gpu_tries(&mut self, tries: u32) {
         if self.gpu_started || !self.gfx.as_ref().is_some_and(|g| g.warp) {
             return;
         }
         self.gpu_started = true;
         let target = self.hwnd.0 as isize;
         std::thread::spawn(move || {
-            if let Ok(p) = gfx::prepare(false) {
-                if !p.is_warp() {
-                    let ptr = Box::into_raw(Box::new(p));
-                    unsafe {
-                        if PostMessageW(Some(HWND(target as *mut _)), WM_GPU, WPARAM(0), LPARAM(ptr as isize)).is_err() {
-                            drop(Box::from_raw(ptr));
+            for n in 0..tries {
+                if n > 0 {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                if let Ok(p) = gfx::prepare(false) {
+                    if !p.is_warp() {
+                        let ptr = Box::into_raw(Box::new(p));
+                        unsafe {
+                            if PostMessageW(Some(HWND(target as *mut _)), WM_GPU, WPARAM(0), LPARAM(ptr as isize)).is_err() {
+                                drop(Box::from_raw(ptr));
+                            }
                         }
+                        return;
                     }
                 }
             }

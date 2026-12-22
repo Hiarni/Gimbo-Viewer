@@ -571,6 +571,12 @@ impl App {
         self.sync_size();
         self.device_lost();
         self.redraw();
+        // rebuilt in a hurry on the CPU (the card was not back yet): back to the GPU once it is
+        if self.gfx.as_ref().is_some_and(|g| g.warp) {
+            util::trace("Grafik nach Neuaufbau auf der CPU, GPU wird erneut gesucht");
+            self.gpu_started = false;
+            self.start_gpu_tries(15);
+        }
     }
 
     pub fn on_gfx_timer(&mut self) {

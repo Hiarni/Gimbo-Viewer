@@ -216,15 +216,15 @@ fn b64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn sha256(data: &[u8]) -> [u8; 32] {
+/// None when Windows could not do it (never a wrong one).
+pub fn sha256(data: &[u8]) -> Option<[u8; 32]> {
     let mut out = [0u8; 32];
-    unsafe {
-        let _ = BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out);
-    }
-    out
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out).is_ok().then_some(out) }
 }
 
-pub fn sha256_file(path: &Path) -> Option<String> {
+/// SHA-256 of a whole file; None when it cannot be read, or as soon as `stop` says so (asked
+/// every MB: a film of 30 GB takes minutes and is held open meanwhile).
+pub fn sha256_file(path: &Path, stop: &dyn Fn() -> bool) -> Option<String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path).ok()?;
     unsafe {
@@ -235,6 +235,10 @@ pub fn sha256_file(path: &Path) -> Option<String> {
         let mut buf = vec![0u8; 1 << 20];
         let mut ok = true;
         loop {
+            if stop() {
+                ok = false;
+                break;
+            }
             let n = match f.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => n,
@@ -265,7 +269,7 @@ fn verify_p256(spki: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     blob.extend_from_slice(&BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes());
     blob.extend_from_slice(&32u32.to_le_bytes());
     blob.extend_from_slice(&point[1..]);
-    let hash = sha256(msg);
+    let Some(hash) = sha256(msg) else { return false };
     unsafe {
         let mut alg = BCRYPT_ALG_HANDLE::default();
         if BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_ECDSA_P256_ALGORITHM, None, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0)).is_err() {
@@ -460,7 +464,7 @@ fn stage(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> R
     )?;
     st.lock().unwrap().status = Status::Installing;
     post(h, msg);
-    if sha256_file(&zip).as_deref() != Some(want.as_str()) {
+    if sha256_file(&zip, &|| false).as_deref() != Some(want.as_str()) {
         return Err(tx("Prüfsumme stimmt nicht, nichts geändert", "Checksum mismatch, nothing changed").into());
     }
     let unpacked = work.join("neu");
@@ -485,7 +489,7 @@ fn drop_unchanged(from: &Path, to: &Path) {
         let dst = to.join(src.file_name().unwrap_or_default());
         let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
         if dst.is_file() && len(&dst) == len(&src) {
-            if let (Some(a), Some(b)) = (sha256_file(&dst), sha256_file(&src)) {
+            if let (Some(a), Some(b)) = (sha256_file(&dst, &|| false), sha256_file(&src, &|| false)) {
                 if a == b {
                     let _ = std::fs::remove_file(&src);
                 }
@@ -692,7 +696,7 @@ mod tests {
     use super::*;
 
     fn folders(name: &str) -> (PathBuf, PathBuf) {
-        let base = std::env::temp_dir().join(name);
+        let base = crate::util::test_dir(name);
         let _ = std::fs::remove_dir_all(&base);
         let (from, to) = (base.join("neu"), base.join("programm"));
         std::fs::create_dir_all(&from).unwrap();

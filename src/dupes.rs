@@ -32,7 +32,7 @@ pub fn find(files: Vec<(PathBuf, u64)>, stop: Arc<AtomicBool>, id: u64, out: Sen
         .ok();
 }
 
-/// The groups, or None once `stop` was set (checked before each file is read).
+/// The groups, or None once `stop` was set (checked before each file and while a large one is read).
 pub fn groups(files: Vec<(PathBuf, u64)>, stop: &AtomicBool) -> Option<Found> {
     let stopped = || stop.load(Ordering::Relaxed);
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
@@ -50,8 +50,8 @@ pub fn groups(files: Vec<(PathBuf, u64)>, stop: &AtomicBool) -> Option<Found> {
             if stopped() {
                 return None;
             }
-            if let Some(h) = head(&p) {
-                by_head.entry(crate::update::sha256(&h)).or_default().push(p);
+            if let Some(h) = head(&p).and_then(|h| crate::update::sha256(&h)) {
+                by_head.entry(h).or_default().push(p);
             }
         }
         for (_, same) in by_head.into_iter().filter(|(_, v)| v.len() > 1) {
@@ -65,8 +65,11 @@ pub fn groups(files: Vec<(PathBuf, u64)>, stop: &AtomicBool) -> Option<Found> {
                 if stopped() {
                     return None;
                 }
-                if let Some(s) = crate::update::sha256_file(&p) {
+                if let Some(s) = crate::update::sha256_file(&p, &stopped) {
                     by_sum.entry(s).or_default().push(p);
+                }
+                if stopped() {
+                    return None;
                 }
             }
             out.extend(by_sum.into_values().filter(|v| v.len() > 1).map(|v| (size, v)));
@@ -102,8 +105,23 @@ fn head(p: &std::path::Path) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     #[test]
+    fn a_large_file_is_left_half_way() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let d = crate::util::test_dir("gimbo-sum-stop");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("gross.bin");
+        std::fs::write(&f, vec![7u8; 5 << 20]).unwrap();
+        let asked = AtomicU32::new(0);
+        // stopped at the third MB of five: no sum, and not read on
+        assert_eq!(crate::update::sha256_file(&f, &|| asked.fetch_add(1, Ordering::Relaxed) >= 2), None);
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+        assert_eq!(crate::update::sha256_file(&f, &|| false).map(|s| s.len()), Some(64));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn finds_equal_files() {
-        let d = std::env::temp_dir().join("gimbo-dupes-test");
+        let d = crate::util::test_dir("gimbo-dupes-test");
         let _ = std::fs::create_dir_all(&d);
         let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
         let mut other = big.clone();

@@ -221,7 +221,9 @@ pub fn checksum(path: PathBuf, out: SharedSum, hwnd: HWND, msg: u32) {
     std::thread::Builder::new()
         .name("checksum".into())
         .spawn(move || {
-            let sum = crate::update::sha256_file(&path).map(|s| s.to_ascii_uppercase()).unwrap_or_else(|| util::tx("nicht lesbar", "not readable").to_string());
+            // given up when the file is left (the window takes its request back) or another asked for
+            let left = || out.lock().is_ok_and(|g| g.as_ref().is_none_or(|(p, _)| *p != path));
+            let sum = crate::update::sha256_file(&path, &left).map(|s| s.to_ascii_uppercase()).unwrap_or_else(|| util::tx("nicht lesbar", "not readable").to_string());
             if let Ok(mut g) = out.lock() {
                 if g.as_ref().is_some_and(|(p, _)| *p == path) {
                     *g = Some((path, Some(sum)));

@@ -2236,6 +2236,16 @@ impl App {
         crate::details::fetch(path, self.details.clone(), self.hwnd, WM_DETAILS);
     }
 
+    /// A checksum still being worked out is given up: it would read a large file to its end and
+    /// hold it open (a stick could not be removed). A finished one stays.
+    fn drop_checksum(&mut self) {
+        if let Ok(mut g) = self.checksum.lock() {
+            if g.as_ref().is_some_and(|(_, sum)| sum.is_none()) {
+                *g = None;
+            }
+        }
+    }
+
     /// SHA-256 of the current file, on request (it reads the whole file).
     pub fn start_checksum(&mut self) {
         let Some(c) = &self.cur else { return };
@@ -2654,6 +2664,7 @@ impl App {
 
     /// Stores where a video was left and stops what plays.
     fn leave_current(&mut self) {
+        self.drop_checksum();
         if let Some(cur) = &self.cur {
             // (not one from an archive: its unpacked copy goes away with the cache)
             if self.mode == Mode::Player && !self.play.still && self.play.loaded && !from_cache(&cur.path) {
@@ -4989,6 +5000,12 @@ impl App {
     /// watched on it is let go of before Windows asks whether anything still uses it. Its
     /// registration stays, to hear whether the drive goes or stays.
     pub fn drive_leaving(&mut self) {
+        // whatever still reads whole files lets go of them
+        self.drop_checksum();
+        self.stop_dupes();
+        if let Some(gr) = &mut self.grid {
+            gr.scanning = false;
+        }
         let Some(w) = self.watch_stop.take() else { return };
         if let Some(d) = self.watched.take() {
             self.watch_paused = Some((d, w.note.clone()));

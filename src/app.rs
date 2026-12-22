@@ -4285,6 +4285,10 @@ impl App {
             self.osd(tx("Eine Drehung wird noch gespeichert, gleich noch einmal versuchen", "A turn is still being saved, try again in a moment"), '\u{E783}');
             return;
         }
+        // "Save as" is writing this very file: one of the two would be lost
+        if self.still_saving(&c.path) {
+            return;
+        }
         if self.in_archive(&c.path) {
             self.osd(tx("Im Archiv lässt sich die Drehung nicht speichern, „Speichern unter“ geht", "A turn cannot be saved inside an archive, “Save as” can"), '\u{E783}');
             return;
@@ -4429,6 +4433,10 @@ impl App {
             _ => c.path.clone(),
         };
         let Some(dest) = win::save_dialog(self.hwnd, &crate::edit::suggest_name(&src)) else { return };
+        // a turn of another picture is still being written to the file chosen
+        if self.still_saving(&dest) {
+            return;
+        }
         // written on a worker: a big PNG or TIFF on a network drive takes seconds
         self.saving_as = Some(dest.clone());
         self.read_in_background(&c.path, move |p| {

@@ -56,6 +56,13 @@ impl Preview {
         self.asked = Some(key);
         let _ = self.tx.send(Req { path: path.to_path_buf(), t, w, h });
     }
+
+    /// Lets go of the video: it can be deleted, a USB stick ejected.
+    pub fn release(&mut self) {
+        if self.asked.take().is_some() {
+            let _ = self.tx.send(Req { path: PathBuf::new(), t: 0.0, w: 0, h: 0 });
+        }
+    }
 }
 
 fn options() -> Vec<(&'static str, String)> {
@@ -103,6 +110,12 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
             player = Some((m, sw));
         }
         let Some((m, sw)) = player.as_ref() else { return };
+        if req.path.as_os_str().is_empty() {
+            if loaded.take().is_some() {
+                m.command_wait(&["stop"]);
+            }
+            continue;
+        }
         let t0 = util::now();
         if loaded.as_ref() != Some(&req.path) {
             sw.reset_ready();

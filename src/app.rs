@@ -2012,6 +2012,10 @@ impl App {
                 m.command(&["stop"]);
             }
         }
+        // the seek-bar pictures' player holds the file open too
+        if let Some(p) = &mut self.seek_prev {
+            p.release();
+        }
         self.play = Play { volume: self.play.volume, muted: self.play.muted, speed: 1.0, ..Default::default() };
         self.show_video(false);
     }
@@ -2936,6 +2940,9 @@ impl App {
 
     pub fn play_av(&mut self, url: String, still: bool) {
         self.svg = None;
+        if let Some(p) = &mut self.seek_prev {
+            p.release();
+        }
         self.mode = Mode::Player;
         let keep_vol = (self.play.volume, self.play.muted);
         self.play = Play { volume: keep_vol.0, muted: keep_vol.1, speed: 1.0, still, ..Default::default() };

@@ -28,39 +28,30 @@ pub fn cache_for(archive: &Path) -> PathBuf {
     util::cache_dir().join("archive").join(format!("{:016x}", h.finish()))
 }
 
-pub type Done = (PathBuf, Result<PathBuf, String>);
+/// The archive, and the folder it is unpacked in with what there is to show (walked by the
+/// worker: tens of thousands of files would hold up the window).
+pub type Done = (PathBuf, Result<(PathBuf, Vec<Entry>), String>);
 
 /// More than this unpacked is not a comic or a photo set to look through, and it would fill the
 /// cache; the drive keeps at least `KEEP_FREE` besides.
 const MAX_UNPACKED: u64 = 4 << 30;
 const KEEP_FREE: u64 = 2 << 30;
 
+/// More entries than this are no comic or photo set (and would fill the drive's file table).
+const MAX_ENTRIES: usize = 100_000;
+
 /// Bytes an archive unpacks to, from a `tar -tv` list (the fifth column is the size).
 fn listed_size(list: &str) -> u64 {
     list.lines().filter_map(|l| l.split_whitespace().nth(4)?.parse::<u64>().ok()).fold(0, u64::saturating_add)
 }
 
-/// The name of a list entry (after mode, links, owner, group, size and the three date fields).
-fn listed_name(line: &str) -> Option<&str> {
-    let mut rest = line;
-    for _ in 0..8 {
-        rest = rest.trim_start();
-        rest = &rest[rest.find(char::is_whitespace)?..];
-    }
-    rest.strip_prefix(' ').filter(|n| !n.is_empty())
-}
-
-/// Whether every ordinary file in the list (not folders or links) came out into `dir` whole: a
-/// file cut off while it was written (the network dropped out) is shorter; one tar could not
-/// write at all (a password) stays empty.
-fn came_out_whole(list: &str, dir: &Path) -> bool {
-    list.lines().filter(|l| l.starts_with('-')).all(|l| {
-        let size = l.split_whitespace().nth(4).and_then(|n| n.parse::<u64>().ok());
-        match (size, listed_name(l)) {
-            (Some(size), Some(name)) => std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() == size || m.len() == 0),
-            _ => false,
-        }
-    })
+/// Whether tar's complaints after unpacking are only about entries it could not write (a link
+/// to nothing, a name Windows does not allow, a password): the archive itself came out whole.
+/// Anything else (cut off, damaged, a read error from the network) means pages are missing or
+/// end in zeros.
+fn only_write_trouble(errors: &str) -> bool {
+    const HARMLESS: &[&str] = &["hard-link target", "can't create", "path contains '..'", "removing leading", "error exit delayed", "encrypt", "passphrase", "can't restore time", "cannot extract through symlink"];
+    errors.lines().map(str::to_lowercase).filter(|l| !l.trim().is_empty()).all(|l| HARMLESS.iter().any(|h| l.contains(h)))
 }
 
 fn unreadable() -> String {
@@ -72,30 +63,38 @@ fn unreadable() -> String {
 /// a tar can hold sparse entries); a plain tar lists quickly, header to header.
 /// The size unpacked, and when the whole archive could be listed (else it is cut off or
 /// damaged after what was listed) the list.
-fn unpacked_size(archive: &Path) -> Result<(u64, Option<String>), String> {
+fn unpacked_size(archive: &Path, run: u32) -> Result<(u64, bool), String> {
     // a broken archive unpacks what comes before the damage: count that; one that lists
     // nothing at all is not unpacked blind (it could be any size)
-    let Some((list, whole)) = util::tar_list(archive) else { return Err(unreadable()) };
+    let Some((list, whole)) = util::tar_list(archive, || stopped(run)) else { return Err(unreadable()) };
     if !whole && list.trim().is_empty() {
         return Err(unreadable());
     }
-    Ok((listed_size(&list), whole.then_some(list)))
+    if list.lines().count() > MAX_ENTRIES {
+        return Err(util::tx("Das Archiv hat zu viele Dateien zum Durchblättern", "The archive has too many files to browse").to_string());
+    }
+    Ok((listed_size(&list), whole))
+}
+
+/// A newer archive is being opened: this one is not waited for any more.
+fn stopped(run: u32) -> bool {
+    run != 0 && LATEST.load(std::sync::atomic::Ordering::Relaxed) != run
 }
 
 /// All archives in the cache together: the oldest give way past this.
 const MAX_CACHE: u64 = 8 << 30;
 
-/// Whether the archive may be unpacked (and, listed whole, its list), or why not:
+/// Whether the archive may be unpacked (and the size it lists, and whether whole), or why not:
 /// too large for the cache or the drive. Older archives in the cache make room first (`keep`
 /// is this one's own folder).
-fn may_unpack(archive: &Path, keep: &Path) -> Result<Option<String>, String> {
-    let (size, whole) = unpacked_size(archive)?;
+fn may_unpack(archive: &Path, keep: &Path, run: u32) -> Result<(u64, bool), String> {
+    let (size, whole) = unpacked_size(archive, run)?;
     if size <= MAX_UNPACKED {
         make_room(&util::cache_dir().join("archive"), size, keep, MAX_CACHE);
     }
     let free = util::free_bytes(&util::cache_dir()).unwrap_or(u64::MAX);
     if size <= MAX_UNPACKED && size.saturating_add(KEEP_FREE) <= free {
-        return Ok(whole);
+        return Ok((size, whole));
     }
     Err(format!(
         "{} ({} {}, {} {})",
@@ -164,20 +163,64 @@ pub fn stop() {
     LATEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// tar into `dest` while this unpacking is the newest; None once a newer one stopped it.
-fn untar_while_wanted(archive: &Path, dest: &Path, run: u32) -> Option<bool> {
-    let Ok(mut child) = util::tar().arg("-xf").arg(archive).arg("-C").arg(dest).stderr(std::process::Stdio::null()).spawn() else { return Some(false) };
+/// How unpacking ended.
+enum Untar {
+    /// tar's verdict, and what it complained about
+    Done(bool, String),
+    /// a newer archive is opened: nobody waits for this one
+    Stopped,
+    /// the drive filled up (the archive lists less than it holds)
+    Full,
+}
+
+/// Runs tar, stopped as soon as another archive is opened (a large one would otherwise go on
+/// filling the cache for minutes) or when the drive is about to fill up: what an archive lists
+/// is not trusted to be what it holds.
+fn untar_while_wanted(archive: &Path, dest: &Path, run: u32) -> Untar {
+    let spawned = util::tar()
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(dest)
+        // our own marks are never taken from the archive
+        .args(["--exclude", DONE, "--exclude", PARTIAL])
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let Ok(mut child) = spawned else { return Untar::Done(false, String::new()) };
     util::end_with_us(&child);
+    // read meanwhile: a full pipe would stop tar
+    let errors = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut e, 64 << 10), &mut b);
+            // the rest is drained unread
+            let _ = std::io::copy(&mut e, &mut std::io::sink());
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    });
+    let free_at_start = util::free_bytes(dest).unwrap_or(u64::MAX);
+    let mut checked = util::now();
+    let end = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     loop {
         match child.try_wait() {
-            Ok(Some(s)) => return Some(s.success()),
+            Ok(Some(s)) => return Untar::Done(s.success(), errors.and_then(|t| t.join().ok()).unwrap_or_default()),
             Ok(None) => {}
-            Err(_) => return Some(false),
+            Err(_) => return Untar::Done(false, String::new()),
         }
-        if LATEST.load(std::sync::atomic::Ordering::Relaxed) != run {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
+        if stopped(run) {
+            end(&mut child);
+            return Untar::Stopped;
+        }
+        if util::now() - checked > 0.5 {
+            checked = util::now();
+            let free = util::free_bytes(dest).unwrap_or(u64::MAX);
+            if free < KEEP_FREE || free_at_start.saturating_sub(free) > MAX_UNPACKED + (1 << 30) {
+                end(&mut child);
+                return Untar::Full;
+            }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -193,7 +236,12 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
         .spawn(move || {
             let dir = cache_for(&archive);
             let mark = dir.join(DONE);
-            let listed = if mark.exists() { Ok(None) } else { may_unpack(&archive, &dir) };
+            let listed = if mark.exists() { Ok((0, true)) } else { may_unpack(&archive, &dir, run) };
+            if stopped(run) {
+                // a newer archive is opened meanwhile (listing a large one takes long)
+                return;
+            }
+            let listed_whole = listed.as_ref().is_ok_and(|(_, w)| *w);
             let r = if mark.exists() {
                 // used now: the cleanup at the start (running at the same moment) leaves it
                 touch(&dir);
@@ -201,7 +249,6 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
             } else if let Err(why) = listed {
                 Err(why)
             } else {
-                let listed = listed.unwrap_or(None);
                 // into a folder of this unpacking's own, which takes the shared name only when
                 // complete: another window, or this one opening the archive again meanwhile
                 // (→ and back), never sees or removes a half
@@ -210,16 +257,32 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                 let _ = std::fs::create_dir_all(&work);
                 let t = util::now();
                 // stopped for a newer one: nobody waits for this result any more
-                let Some(untarred) = untar_while_wanted(&archive, &work, run) else {
-                    let _ = std::fs::remove_dir_all(&work);
-                    util::trace("Archiv: Entpacken abgebrochen, ein anderes wird gezeigt");
-                    return;
+                let (untarred, errors) = match untar_while_wanted(&archive, &work, run) {
+                    Untar::Done(ok, errors) => (ok, errors),
+                    Untar::Stopped => {
+                        // stopped for a newer one: nobody waits for this result any more
+                        let _ = std::fs::remove_dir_all(&work);
+                        util::trace("Archiv: Entpacken abgebrochen, ein anderes wird gezeigt");
+                        return;
+                    }
+                    Untar::Full => {
+                        let _ = std::fs::remove_dir_all(&work);
+                        util::trace("Archiv: Laufwerk fast voll, Entpacken beendet");
+                        let _ = out.send((archive, Err(util::tx("Das Archiv ist zu groß zum Durchblättern (das Laufwerk wäre voll)", "The archive is too large to browse (the drive would be full)").to_string())));
+                        unsafe {
+                            let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(0), LPARAM(0));
+                        }
+                        return;
+                    }
                 };
                 // tar also fails for entries it cannot write (a link to nothing): complete when
-                // every file listed came out all the same (not so when the network dropped out
-                // while unpacking, after the list was read whole)
+                // that is all it says (not when it was cut off: the network dropped out while
+                // unpacking, after the list was read whole; tar fills such a file up with zeros)
                 let got = walk(&work, &archive).first().is_some();
-                let complete = untarred || (got && listed.as_deref().is_some_and(|l| came_out_whole(l, &work)));
+                let complete = untarred || (got && listed_whole && only_write_trouble(&errors));
+                if !untarred {
+                    util::trace(&format!("Archiv: tar meldet {}", errors.trim().replace('\n', " | ")));
+                }
                 // this window's own: another one may be showing its own part of the archive
                 let partial = dir.with_extension(format!("partial{}", std::process::id()));
                 if !complete && got {
@@ -251,6 +314,10 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                     .to_string())
                 }
             };
+            let r = r.map(|d| {
+                let list = walk(&d, &archive);
+                (d, list)
+            });
             let _ = out.send((archive, r));
             unsafe {
                 let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(0), LPARAM(0));
@@ -347,26 +414,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
-    fn files_from_the_list() {
-        let list = "-rw-r--r--  0 0      0        3000 Jan 01  1970 01.jpg\nhrw-r--r--  0 0      0           0 Jan 01  1970 link.jpg link to fehlt.jpg\ndrwxr-xr-x  0 0      0           0 Dez 24 12:00 sub/\n-rw-r--r--  0 0      0           4 Dez 24 12:00 sub/zwei  Seiten.jpg\n";
-        assert_eq!(listed_name(list.lines().next().unwrap()), Some("01.jpg"));
-        assert_eq!(listed_name(list.lines().nth(3).unwrap()), Some("sub/zwei  Seiten.jpg"));
-        let d = std::env::temp_dir().join("gimbo-files-in");
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join("sub")).unwrap();
-        // a page missing (the network dropped out before it): not whole
-        std::fs::write(d.join("01.jpg"), vec![1u8; 3000]).unwrap();
-        assert!(!came_out_whole(list, &d));
-        // cut off while written: not whole
-        std::fs::write(d.join("sub").join("zwei  Seiten.jpg"), b"ab").unwrap();
-        assert!(!came_out_whole(list, &d));
-        // all there (the link tar could not make does not count)
-        std::fs::write(d.join("sub").join("zwei  Seiten.jpg"), b"abcd").unwrap();
-        assert!(came_out_whole(list, &d));
-        // one tar could not write at all stays empty: whole
-        std::fs::write(d.join("01.jpg"), b"").unwrap();
-        assert!(came_out_whole(list, &d));
-        let _ = std::fs::remove_dir_all(&d);
+    fn what_tar_says_decides_whole() {
+        // what Windows' tar says for entries it cannot write
+        assert!(only_write_trouble("l.jpg: Hard-link target 'fehlt.jpg' does not exist: No such file or directory\ns.jpg: Can't create '\\\\?\\C:\\x\\s.jpg': Invalid argument\n../b.jpg: Path contains '..': Unknown error\ntar.exe: Removing leading drive letter from member names\ntar.exe: Error exit delayed from previous errors\n"));
+        assert!(only_write_trouble(""));
+        // and when it was cut off
+        assert!(!only_write_trouble("a.jpg: Truncated tar archive detected while reading data: Unknown error\ntar.exe: Error exit delayed from previous errors\n"));
+        assert!(!only_write_trouble("tar.exe: Read error\n"));
     }
 
     #[test]
@@ -397,13 +451,13 @@ mod tests {
         t.extend_from_slice(&[0x55; 4096]);
         let p = d.join("kaputt.zip.tar");
         std::fs::write(&p, &t).unwrap();
-        let (list, whole) = util::tar_list(&p).unwrap();
+        let (list, whole) = util::tar_list(&p, || false).unwrap();
         assert!(!whole, "{list}");
         assert!(listed_size(&list) > MAX_UNPACKED, "{list}");
         // nothing readable at all: not unpacked
         let junk = d.join("muell.zip");
         std::fs::write(&junk, [0x13u8; 2048]).unwrap();
-        assert!(may_unpack(&junk, &d).is_err());
+        assert!(may_unpack(&junk, &d, 0).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -428,15 +482,18 @@ mod tests {
         for name in ["packed.tar", "t.cbz"] {
             let p = d.join(name);
             let own = std::fs::metadata(&p).unwrap().len();
-            let (n, whole) = unpacked_size(&p).unwrap();
-            assert!(whole.is_some());
+            let (n, whole) = unpacked_size(&p, 0).unwrap();
+            assert!(whole);
             assert!(own < 100_000 && n >= 3_000_000, "{name}: {own} -> {n}");
         }
-        let (n, files) = unpacked_size(&d.join("plain.tar")).unwrap();
+        let (n, whole) = unpacked_size(&d.join("plain.tar"), 0).unwrap();
         assert_eq!(n, 1490);
-        assert!(files.is_some());
+        assert!(whole);
+        // an owner's name with spaces does not shift the size column
+        assert!(ok(&["--uname", "a b c", "--gname", "x y", "-cf", "owner.tar", "big.bin"]));
+        assert_eq!(unpacked_size(&d.join("owner.tar"), 0).unwrap().0, 3_000_000);
         // a packed one that lists fine and is small enough is unpacked
-        assert!(may_unpack(&d.join("packed.tar"), &d).is_ok());
+        assert!(may_unpack(&d.join("packed.tar"), &d, 0).is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
@@ -460,7 +517,7 @@ mod tests {
         // the first may be stopped for the second (then it says nothing); whatever comes is whole
         let mut got = 0;
         while let Ok((_, r)) = rx.recv_timeout(std::time::Duration::from_secs(if got == 0 { 60 } else { 5 })) {
-            let dir = r.unwrap();
+            let (dir, _) = r.unwrap();
             let n = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "txt")).count();
             assert_eq!(n, 40);
             got += 1;
@@ -520,7 +577,8 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             unpack(arc.clone(), tx, HWND(std::ptr::null_mut()), 0);
             let (_, r) = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
-            let shown = r.unwrap();
+            let (shown, list) = r.unwrap();
+            assert_eq!(list.len(), walk(&shown, &arc).len());
             // shown, but not as the archive: the next opening tries again
             assert_ne!(shown, dir);
             assert!(!shown.join(".gimbo-done").exists());
@@ -574,8 +632,9 @@ mod tests {
         unpack(arc.clone(), tx, HWND(std::ptr::null_mut()), 0);
         let (_, r) = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         // kept as the archive (not unpacked again at every opening), with its size noted
-        assert_eq!(r.unwrap(), dir);
-        assert!(walk(&dir, &arc).len() >= 2);
+        let (shown, list) = r.unwrap();
+        assert_eq!(shown, dir);
+        assert!(list.len() >= 2);
         let noted: u64 = std::fs::read_to_string(dir.join(DONE)).unwrap().trim().parse().unwrap();
         assert!(noted >= 6000, "{noted}");
         let _ = std::fs::remove_dir_all(&dir);

@@ -1529,14 +1529,13 @@ impl App {
         }
     }
 
-    fn archive_done(&mut self, arc: PathBuf, r: Result<PathBuf, String>) {
+    fn archive_done(&mut self, arc: PathBuf, r: Result<(PathBuf, Vec<Entry>), String>) {
         if self.cur.as_ref().map(|c| &c.path) != Some(&arc) {
             return;
         }
         match r {
-            Ok(dir) => {
+            Ok((dir, list)) => {
                 let whole = dir.join(".gimbo-done").exists();
-                let list = crate::archive::walk(&dir, &arc);
                 let Some(first) = list.first().cloned() else {
                     self.fail(tx("In diesem Archiv ist nichts, das sich anzeigen lässt", "There is nothing to show in this archive").into());
                     return;

@@ -243,9 +243,34 @@ pub fn untar(archive: &Path, dest: &Path) -> bool {
 
 /// The archive's own list of entries (`tar -tv`), without unpacking anything, and whether tar
 /// read it to the end. A broken archive still lists what comes before the damage.
-pub fn tar_list(archive: &Path) -> Option<(String, bool)> {
-    let out = tar().arg("-tvf").arg(archive).output().ok()?;
-    Some((String::from_utf8_lossy(&out.stdout).into_owned(), out.status.success()))
+/// (`stop` says when nobody waits for it any more: a large packed archive on the network lists for
+/// minutes; it also ends with this program.) Owners show as numbers: a name with spaces would
+/// shift the size column.
+pub fn tar_list(archive: &Path, stop: impl Fn() -> bool) -> Option<(String, bool)> {
+    let mut child = tar().arg("-tv").arg("--numeric-owner").arg("-f").arg(archive).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    end_with_us(&child);
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut out, &mut b);
+        b
+    });
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s.success(),
+            Ok(None) => {}
+            Err(_) => break false,
+        }
+        if stop() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    let b = reader.join().ok()?;
+    Some((String::from_utf8_lossy(&b).into_owned(), ok))
 }
 
 /// Free bytes on the drive of `dir` (for the user, quotas included).

@@ -6391,7 +6391,9 @@ mod path_tests {
         let unc = PathBuf::from(r"\\nas\fotos\2026\bild.jpg");
         assert_eq!(keep_drive(Path::new(r"Z:\2026\bild.jpg"), unc.clone()), PathBuf::from(r"Z:\2026\bild.jpg"));
         assert_eq!(keep_drive(Path::new(r"z:\2026\BILD.JPG"), unc.clone()), PathBuf::from(r"z:\2026\bild.jpg"));
-        assert_eq!(keep_drive(Path::new(r"Z:\FOTOS\2026\bild.jpg"), unc.clone()), PathBuf::from(r"Z:\fotos\2026\bild.jpg"));
+        // (the letter may stand for a folder of the share)
+        let deep = PathBuf::from(r"\\nas\daten\Fotos\2026\bild.jpg");
+        assert_eq!(keep_drive(Path::new(r"Z:\FOTOS\2026\bild.jpg"), deep), PathBuf::from(r"Z:\Fotos\2026\bild.jpg"));
         // opened by its server name, it stays so; a local file gets the spelling Windows gives
         assert_eq!(keep_drive(&unc, unc.clone()), unc);
         let full = PathBuf::from(r"C:\Bilder 2026\a.jpg");

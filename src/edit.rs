@@ -210,7 +210,7 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool, color: bool) -> Option<(u32
             return None;
         }
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
-        let own = if color { crate::decode::to_srgb(&f, &frame, &frame.cast().ok()?, &mut String::new()) } else { None };
+        let own = if color { crate::decode::to_srgb(&f, src, &frame, &frame.cast().ok()?, &mut String::new()) } else { None };
         let source = crate::decode::upright(&f, own.unwrap_or(frame.into()), o).ok()?;
         let conv = f.CreateFormatConverter().ok()?;
         conv.Initialize(&source, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
@@ -242,8 +242,9 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let colors = if colour { color_contexts(&f, &frame) } else { Vec::new() };
         let same_jpeg = container == GUID_ContainerFormatJpeg && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatJpeg);
         let blocks: Option<IWICMetadataBlockReader> = if exif && same_jpeg { frame.cast().ok() } else { None };
-        // a BMP takes no profile along: its colours are turned into sRGB instead
-        let own = if container == GUID_ContainerFormatBmp { crate::decode::to_srgb(&f, &frame, &frame.cast().map_err(e)?, &mut String::new()) } else { None };
+        // no profile goes along (a BMP takes none, a grey or CMYK one does not fit, that of a WebP
+        // or HEIC Windows does not hand out): the colours are turned into sRGB instead, as shown
+        let own = if container == GUID_ContainerFormatBmp || colors.is_empty() { crate::decode::to_srgb(&f, src, &frame, &frame.cast().map_err(e)?, &mut String::new()) } else { None };
         let mut source = crate::decode::upright(&f, own.unwrap_or(frame.into()), o).map_err(e)?;
         if let Some((x, y, cw, ch)) = crop {
             let (mut sw, mut sh) = (0u32, 0u32);
@@ -285,6 +286,12 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         }
         if let Some(r) = blocks {
             copy_exif(&fe, &r);
+            // the EXIF data brings the old profile along: a grey or CMYK one is replaced
+            if !colour {
+                let srgb = f.CreateColorContext().map_err(e)?;
+                srgb.InitializeFromExifColorSpace(1).map_err(e)?;
+                let _ = fe.SetColorContexts(&[Some(srgb)]);
+            }
         }
         fe.WriteSource(&source, std::ptr::null()).map_err(e)?;
         fe.Commit().map_err(e)?;

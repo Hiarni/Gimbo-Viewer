@@ -77,7 +77,11 @@ fn read_while(path: &Path, still: &dyn Fn() -> bool) -> Option<std::io::Result<V
         Ok(f) => f,
         Err(e) => return Some(Err(e)),
     };
-    let mut data = Vec::with_capacity(f.metadata().map(|m| m.len()).unwrap_or(0) as usize);
+    // (asked for, not taken for granted: a file larger than the memory is an error, no crash)
+    let mut data = Vec::new();
+    if data.try_reserve_exact(f.metadata().map(|m| m.len()).unwrap_or(0) as usize).is_err() {
+        return Some(Err(std::io::ErrorKind::OutOfMemory.into()));
+    }
     loop {
         if !still() {
             return None;

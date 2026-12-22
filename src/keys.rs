@@ -271,6 +271,20 @@ pub fn shown(s: &Settings, lit: &str) -> String {
     lit.split(' ').map(one).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// A key's name in its parts, each for a cap of its own: "Strg", "V" (the key itself may be a +).
+pub fn parts(name: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = name;
+    while let Some(m) = ["Strg+", "Ctrl+", "Umschalt+", "Shift+"].into_iter().find(|m| rest.starts_with(m)) {
+        out.push(&rest[..m.len() - 1]);
+        rest = &rest[m.len()..];
+    }
+    if !rest.is_empty() {
+        out.push(rest);
+    }
+    out
+}
+
 /// For the settings file: "Ctrl+Shift+4F".
 pub fn encode(k: Combo) -> String {
     format!("{}{}{:X}", if k.ctrl { "Ctrl+" } else { "" }, if k.shift { "Shift+" } else { "" }, k.vk)
@@ -308,6 +322,14 @@ mod tests {
         let mut s = Settings::default();
         f(&mut s);
         s
+    }
+
+    #[test]
+    fn caps_of_a_key() {
+        assert_eq!(super::parts("Strg+V"), ["Strg", "V"]);
+        assert_eq!(super::parts("Ctrl+Shift++"), ["Ctrl", "Shift", "+"]);
+        assert_eq!(super::parts("Num +"), ["Num +"]);
+        assert!(super::parts("").is_empty());
     }
 
     #[test]

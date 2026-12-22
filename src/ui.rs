@@ -2676,7 +2676,7 @@ impl App {
         let b1w = g.measure(b1t, Font::UiSemi) + 50.0;
         // the keys set for it now, each part in its own cap ("Strg", "V")
         let paste = crate::keys::shown(&self.s, tx("Strg+V", "Ctrl+V"));
-        let caps: Vec<(&str, f32)> = paste.split('+').filter(|k| !k.is_empty()).map(|k| (k, g.measure(k, Font::Caps) + 10.0)).collect();
+        let caps: Vec<(&str, f32)> = crate::keys::parts(&paste).into_iter().map(|k| (k, g.measure(k, Font::Caps) + 10.0)).collect();
         let b2w = g.measure(b2t, Font::Ui) + 28.0 + caps.iter().map(|(_, kw)| kw + 4.0).sum::<f32>();
         let bx = (w - b1w - 8.0 - b2w) / 2.0;
         let by = y + 156.0;

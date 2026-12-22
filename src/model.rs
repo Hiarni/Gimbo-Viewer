@@ -74,6 +74,7 @@ fn read(path: &Path) -> Result<Mesh, String> {
         }
         _ => return Err(bad()),
     };
+    idx.truncate(idx.len() / 3 * 3);
     if idx.len() < 3 || pos.is_empty() {
         return Err(util::tx("Das Modell enthält keine Flächen", "The model has no faces").into());
     }
@@ -567,9 +568,12 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
             let n = (pos.len() as u32) - first;
             match prim.get("indices") {
                 Json::Null => idx.extend((0..n / 3 * 3).map(|i| first + i)),
+                // (whole triangles only: a count of 4 would shift every later one, and the
+                // normals would reach past the end of the faces)
                 ia => {
-                    for i in read_acc(ia.num() as usize, 1).ok_or(false)? {
-                        idx.push(first + i as u32);
+                    let ii = read_acc(ia.num() as usize, 1).ok_or(false)?;
+                    for i in &ii[..ii.len() / 3 * 3] {
+                        idx.push(first + *i as u32);
                     }
                 }
             }
@@ -1069,6 +1073,37 @@ mod tests {
         let e = gltf(g, Path::new("C:/m/x.gltf")).unwrap_err();
         assert!(e.contains("außerhalb") || e.contains("outside"), "{e}");
     }
+    #[test]
+    fn gltf_with_a_broken_index_count_keeps_whole_triangles() {
+        // two triangles, indices 4 then 3: the 4th is dropped, the second triangle stays whole
+        let pts: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.].iter().flat_map(|f| f.to_le_bytes()).collect();
+        let mut bin = pts.clone();
+        for i in [0u32, 1, 2, 0, 0, 1, 2] {
+            bin.extend(i.to_le_bytes());
+        }
+        let b64 = {
+            const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut o = String::new();
+            for c in bin.chunks(3) {
+                let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+                for k in 0..4 {
+                    o.push(if k <= c.len() { T[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
+                }
+            }
+            o
+        };
+        let g = format!(
+            r#"{{"buffers":[{{"uri":"data:application/octet-stream;base64,{b64}"}}],"bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":16}},{{"buffer":0,"byteOffset":52,"byteLength":12}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},{{"bufferView":1,"componentType":5125,"count":4,"type":"SCALAR"}},{{"bufferView":2,"componentType":5125,"count":3,"type":"SCALAR"}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}},{{"attributes":{{"POSITION":0}},"indices":2}}]}}],"nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}]}}"#
+        );
+        let (pts, idx) = gltf(g.as_bytes(), Path::new("C:/m/x.gltf")).unwrap();
+        assert_eq!(pts.len(), 6);
+        assert_eq!(idx, vec![0, 1, 2, 3, 4, 5]);
+        // and the normals of a cut list never reach past the faces
+        let _ = creased(&pts, &[0, 1, 2]);
+    }
+
     #[test]
     fn one_file_named_many_times_is_read_once() {
         let d = std::env::temp_dir().join("gimbo-gltf-many");

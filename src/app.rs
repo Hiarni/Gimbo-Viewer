@@ -5224,8 +5224,13 @@ impl App {
                     if t.size == COVER_PX && self.cover_want.as_ref() == Some(&t.path) {
                         self.set_cover(Some(&t), bmp.clone());
                     }
-                    self.thumb_wanted.borrow_mut().remove(&(t.path.clone(), t.size));
-                    self.thumb_cache.insert((t.path, t.size), bmp.map(|b| (b, t.w, t.h)));
+                    let key = (t.path, t.size);
+                    self.thumb_wanted.borrow_mut().remove(&key);
+                    // the player keeps its cover itself: kept here too, a day of music would fill
+                    // the graphics memory (unless a tile of just that size shows it)
+                    if key.1 != COVER_PX || self.thumb_used.borrow().contains(&key) {
+                        self.thumb_cache.insert(key, bmp.map(|b| (b, t.w, t.h)));
+                    }
                 }
                 ThumbResult::Failed(p, s, svg_data) => {
                     if s == COVER_PX && self.cover_want.as_ref() == Some(&p) {

@@ -61,7 +61,9 @@ pub fn load_text(path: &Path) -> Option<TextDoc> {
     let (text, encoding) = decode_text(&data, cut);
     let ext = util::ext_lower(path);
     let text = if matches!(ext.as_str(), "json" | "geojson") { pretty_json(&text).unwrap_or(text) } else { text };
-    let (lines, num) = rows(split_lines(&text).map(|l| l.replace('\t', "    ")));
+    // tabs stay tabs (copied into a table or a Makefile they must be there), drawn four
+    // characters wide
+    let (lines, num) = rows(split_lines(&text).map(str::to_string));
     let widest = lines.iter().map(|l| row_width(l)).fold(0.0, f32::max);
     Some(TextDoc { lines, num, encoding, cut, kind: kind_name(&ext), widest })
 }
@@ -91,7 +93,13 @@ pub fn row_width(s: &str) -> f32 {
     s.chars()
         .map(|c| {
             let wide = matches!(c as u32, 0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD);
-            if wide { 1.0 / 0.62 } else { 1.0 }
+            if c == '\t' {
+                4.0
+            } else if wide {
+                1.0 / 0.62
+            } else {
+                1.0
+            }
         })
         .sum()
 }
@@ -484,6 +492,7 @@ mod tests {
     #[test]
     fn wide_characters_count_wider() {
         assert_eq!(row_width("abc"), 3.0);
+        assert_eq!(row_width("\tx"), 5.0);
         // CJK and emoji take an em: a Japanese line reaches further than its letter count
         assert!(row_width("日本語") > 4.5);
         assert!(row_width("😀") > 1.5);

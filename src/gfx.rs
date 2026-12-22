@@ -656,6 +656,19 @@ impl Gfx {
                 .CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))
                 .unwrap_or_else(|_| self.fonts[Font::Ui as usize].clone());
             let _ = f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, line * 0.78);
+            // a tab every four characters, as wide as this font's are
+            let ten: Vec<u16> = "0000000000".encode_utf16().collect();
+            let advance = self
+                .dw
+                .CreateTextLayout(&ten, &f, 10000.0, 100.0)
+                .ok()
+                .and_then(|l| {
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    l.GetMetrics(&mut m).ok().map(|_| m.widthIncludingTrailingWhitespace / 10.0)
+                })
+                .filter(|a| *a > 0.0)
+                .unwrap_or(size * 0.6);
+            let _ = f.SetIncrementalTabStop(advance * 4.0);
             self.mono = Some((size, f.clone()));
             f
         }

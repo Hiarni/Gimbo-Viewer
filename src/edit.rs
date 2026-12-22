@@ -170,6 +170,13 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8
         let w = WStr::new(src);
         let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
         let frame = dec.GetFrame(0).ok()?;
+        // a clipboard picture holds at most 2 GB (and a larger one could not be allocated):
+        // refused before anything is decoded
+        let (mut fw, mut fh) = (0, 0);
+        frame.GetSize(&mut fw, &mut fh).ok()?;
+        if (fw as u64) * (fh as u64) * 4 > i32::MAX as u64 {
+            return None;
+        }
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
         let mut source: IWICBitmapSource = frame.into();
         if o != 1 {

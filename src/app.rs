@@ -5131,9 +5131,13 @@ impl App {
                 return true;
             }
         }
-        if self.ui.menu.is_some() && k == VK_ESCAPE {
-            self.ui.menu = None;
-            self.redraw();
+        // an open menu takes the keys: Esc closes it, the rest would act behind it (a video
+        // behind the overview, the next file under items made for the previous one)
+        if self.ui.menu.is_some() {
+            if k == VK_ESCAPE {
+                self.ui.menu = None;
+                self.redraw();
+            }
             return true;
         }
         if self.ui.settings {

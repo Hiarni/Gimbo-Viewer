@@ -56,10 +56,10 @@ pub fn boost_db(v: f64) -> f64 {
     if v > 100.0 { 60.0 * (v / 100.0).log10() } else { 0.0 }
 }
 
-/// The first four characters of a date tag ("2019-05-01" → "2019"); by characters, as a byte
-/// cut through "Été 2019" or "１９９８" would end the program.
 use crate::thumbs::COVER_PX;
 
+/// The first four characters of a date tag ("2019-05-01" → "2019"); by characters, as a byte
+/// cut through "Été 2019" or "１９９８" would end the program.
 pub fn year4(s: &str) -> String {
     s.chars().take(4).collect()
 }
@@ -4206,6 +4206,9 @@ impl App {
             return;
         }
         self.pics.retain(|p| p.path != path);
+        // its place was noted in case Windows refused: a deleted file has none
+        let gone = path.to_string_lossy();
+        self.recent.retain(|r| !r.path.eq_ignore_ascii_case(&gone));
         if let Some(gr) = &mut self.grid {
             if let Some(d) = &mut gr.dupes {
                 for grp in d.iter_mut() {

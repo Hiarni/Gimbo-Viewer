@@ -3135,7 +3135,8 @@ impl App {
                     }
                     cx += w + 6.0;
                 }
-                let tr = rect(rr.right - 58.0 - 20.0, cy - 12.0, 44.0, 24.0);
+                // the switch is drawn from right − 58 to right − 18: clickable there
+                let tr = rect(rr.right - 60.0, cy - 12.0, 44.0, 24.0);
                 toggle(g, rr.right - 58.0, cy, !off, true);
                 if visible {
                     reg.push((tr, Hit::Setting(i * 16 + 3)));

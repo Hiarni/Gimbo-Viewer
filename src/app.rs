@@ -4190,7 +4190,11 @@ impl App {
         if !self.s.seek_preview || c.url.is_some() || !self.play.has_video || self.play.dw <= 0 || self.play.dh <= 0 || self.play.still {
             return false;
         }
-        let path = c.path.clone();
+        // a live photo plays its video file, not the picture shown in the list
+        let path = match (&self.live, self.live_playing) {
+            (Some(v), true) => PathBuf::from(v),
+            _ => c.path.clone(),
+        };
         let w = 192u32;
         let h = ((w as f64 * self.play.dh as f64 / self.play.dw as f64).round() as u32).clamp(48, 192) & !1;
         // about 300 pictures over the whole length, never closer than a second

@@ -556,12 +556,27 @@ fn set_display_version(v: &str) {
     let name = util::wide("DisplayVersion");
     let val: Vec<u8> = util::wide(v).iter().flat_map(|c| c.to_le_bytes()).collect();
     unsafe {
+        // only the copy the setup put there: a portable one elsewhere leaves the entry alone
+        let loc = util::wide("InstallLocation");
+        let mut buf = [0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        if !RegGetValueW(HKEY_CURRENT_USER, windows::core::PCWSTR(key.as_ptr()), windows::core::PCWSTR(loc.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).is_ok() {
+            return;
+        }
+        let at = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1).min(buf.len())]);
+        if !same_dir(&at, &util::exe_dir().to_string_lossy()) {
+            return;
+        }
         let mut hk = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, windows::core::PCWSTR(key.as_ptr()), Some(0), KEY_SET_VALUE, &mut hk).is_ok() {
             let _ = RegSetValueExW(hk, windows::core::PCWSTR(name.as_ptr()), Some(0), REG_SZ, Some(&val));
             let _ = RegCloseKey(hk);
         }
     }
+}
+
+fn same_dir(a: &str, b: &str) -> bool {
+    a.trim_end_matches('\\').eq_ignore_ascii_case(b.trim_end_matches('\\'))
 }
 
 /// Removes what an update left behind (runs once after start).
@@ -689,6 +704,12 @@ mod tests {
         assert_eq!(read(&to.join("README.md")), "fremd");
         assert!(!to.join("README.md.old").exists());
         let _ = std::fs::remove_dir_all(to.parent().unwrap());
+    }
+
+    #[test]
+    fn install_folder_compares_loosely() {
+        assert!(same_dir("C:\\Users\\a\\AppData\\Local\\Programs\\Gimbo Viewer\\", "c:\\users\\A\\AppData\\Local\\Programs\\Gimbo Viewer"));
+        assert!(!same_dir("C:\\Users\\a\\AppData\\Local\\Programs\\Gimbo Viewer\\", "E:\\Tools"));
     }
 
     #[test]

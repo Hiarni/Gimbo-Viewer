@@ -233,22 +233,26 @@ pub fn disc(path: &Path) -> Option<(&'static str, PathBuf)> {
         }
     }
     // the folder names stand in the directory records near the start (ISO 9660 and UDF alike)
-    let kind = (|| {
+    let read = (|| {
         use std::io::Read;
         let mut f = std::fs::File::open(path).ok()?;
         let mut buf = vec![0u8; 8 << 20];
         let n = f.read(&mut buf).ok()?;
         let b = &buf[..n];
         let has = |w: &[u8]| b.windows(w.len()).any(|x| x == w);
-        if has(b"BDMV") && has(b"STREAM") {
+        Some(if has(b"BDMV") && has(b"STREAM") {
             Some("bd")
         } else if has(b"VIDEO_TS") {
             Some("dvd")
         } else {
             None
-        }
+        })
     })();
-    *LAST.lock().unwrap() = Some((path.to_path_buf(), kind));
+    // only an answer is remembered: a drive that did not wake in time is asked again next time
+    let kind = read.flatten();
+    if read.is_some() {
+        *LAST.lock().unwrap() = Some((path.to_path_buf(), kind));
+    }
     kind.map(|k| (k, path.to_path_buf()))
 }
 

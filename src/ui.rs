@@ -3843,8 +3843,9 @@ impl App {
 
     pub fn on_lbutton_dbl(&mut self, x: f32, y: f32) {
         let h = self.hit_at(x, y);
-        // the first click opened a file or closed a layer: the second is only its double
-        if h == Hit::None && util::now() - self.ui.view_click < unsafe { GetDoubleClickTime() }.clamp(200, 900) as f64 / 1000.0 {
+        // the first click opened a file or closed a layer: the second is only its double, and
+        // whatever lies under the mouse now (film strip, arrow, delete) is not clicked
+        if util::now() - self.ui.view_click < unsafe { GetDoubleClickTime() }.clamp(200, 900) as f64 / 1000.0 {
             return;
         }
         // in text: the word

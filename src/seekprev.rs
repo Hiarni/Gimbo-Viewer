@@ -103,6 +103,9 @@ fn options() -> Vec<(&'static str, String)> {
 fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32) {
     let mut player: Option<(Mpv, SwRender)> = None;
     let mut loaded: Option<PathBuf> = None;
+    // a file was asked for and not closed since (also one whose load took too long: mpv
+    // still opens it, and it must be let go of like any other)
+    let mut open = false;
     while let Ok(mut req) = rx.recv() {
         // the newest wish wins; letting go in between still closes the file first, or its end
         // would be read as the next file's
@@ -118,7 +121,8 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
         }
         let Some((m, sw)) = player.as_ref() else { return };
         if let_go {
-            if loaded.take().is_some() {
+            loaded = None;
+            if std::mem::take(&mut open) {
                 m.command_wait(&["stop"]);
                 // take the end of the file off the queue, or the next load would read it as its own
                 let until = util::now() + 0.5;
@@ -140,6 +144,7 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
             if !m.command_wait(&["loadfile", &p, "replace", "0", &start]) {
                 continue;
             }
+            open = true;
             if !wait_for(m, 4.0, |e| matches!(e, Event::FileLoaded)) {
                 loaded = None;
                 continue;

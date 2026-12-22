@@ -3844,7 +3844,10 @@ impl App {
         // turn and speed are mpv's for all files: each file starts as `play` says (0°, 1×)
         m.set_str("video-rotate", "0");
         m.set_f64("speed", 1.0);
-        m.set_flag("pause", false);
+        // behind the overview (the playing file deleted there) the next one waits
+        let hold = self.grid.is_some() && !still;
+        m.set_flag("pause", hold);
+        self.play.paused = hold;
         // errors count from the entry this load makes on (its id comes with the answer)
         self.mpv_loads += 1;
         // a DVD or Blu-ray (image or folder) plays through its own protocol

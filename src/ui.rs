@@ -4227,6 +4227,9 @@ impl App {
     }
 
     pub fn settings_tab(&mut self, i: usize) {
+        // a key being recorded on the tab left would take the next key unseen
+        self.ui.key_rec = None;
+        self.ui.key_conflict = None;
         self.commit_edit();
         self.ui.settings_tab = i.min(TABS.len() - 1);
         self.ui.search.clear();
@@ -4239,6 +4242,9 @@ impl App {
         if self.ui.edit == field {
             return;
         }
+        // typing goes to the field now, not to a key being recorded
+        self.ui.key_rec = None;
+        self.ui.key_conflict = None;
         self.commit_edit();
         self.ui.edit = field;
         self.ui.edit_buf.clear();

@@ -2504,6 +2504,14 @@ impl App {
                     }
                 }
                 Outcome::Failed(path, msg) => {
+                    // the sharp version of a picture already shown failed (the stick pulled, the
+                    // file moved): what is shown stays, it is not asked for again
+                    if let Some(p) = self.pics.iter_mut().find(|p| p.path == path && p.bmp.is_some()) {
+                        util::trace(&format!("Volle Größe von {} nicht lesbar ({msg}), Vorschau bleibt", path.display()));
+                        p.full_pending = None;
+                        p.is_full = true;
+                        continue;
+                    }
                     self.pics.retain(|p| p.path != path);
                     if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
                         // Windows has no codec for it: ffmpeg (inside mpv) might

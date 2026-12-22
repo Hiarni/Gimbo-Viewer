@@ -320,11 +320,20 @@ pub fn install(state: &Shared, rel: Release, hwnd: HWND, msg: u32, reopen: Optio
     std::thread::Builder::new()
         .name("update-install".into())
         .spawn(move || {
-            let r = stage(&st, &rel, h, msg, &stop).and_then(|root| {
-                swap_files(&root, &util::exe_dir())?;
-                set_display_version(&ver_text(rel.version));
-                Ok(util::exe_dir().join("GimboViewer.exe"))
-            });
+            let exe = util::exe_dir().join("GimboViewer.exe");
+            // another window may have put this or a newer one in place meanwhile: it stays,
+            // and this window only starts again on it
+            let r = match util::file_version(&exe).filter(|have| *have >= rel.version) {
+                Some(have) => {
+                    util::trace(&format!("Update {} nicht eingesetzt, {} ist schon da", ver_text(rel.version), ver_text(have)));
+                    Ok(exe)
+                }
+                None => stage(&st, &rel, h, msg, &stop).and_then(|root| {
+                    swap_files(&root, &util::exe_dir())?;
+                    set_display_version(&ver_text(rel.version));
+                    Ok(exe)
+                }),
+            };
             match r {
                 Ok(exe) => {
                     // the new program waits until this one is gone

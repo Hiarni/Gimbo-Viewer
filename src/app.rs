@@ -1497,7 +1497,7 @@ impl App {
         }
         match r {
             Ok(dir) => {
-                crate::archive::touch(&dir);
+                let whole = dir.join(".gimbo-done").exists();
                 let list = crate::archive::walk(&dir, &arc);
                 let Some(first) = list.first().cloned() else {
                     self.fail(tx("In diesem Archiv ist nichts, das sich anzeigen lässt", "There is nothing to show in this archive").into());
@@ -1510,6 +1510,9 @@ impl App {
                 self.list_dir = None;
                 self.show_entry(first);
                 self.prefetch();
+                if !whole {
+                    self.osd(tx("Archiv unvollständig: nur die lesbaren Seiten", "Archive incomplete: only the readable pages"), '\u{E783}');
+                }
             }
             Err(e) => self.fail(e),
         }

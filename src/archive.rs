@@ -140,7 +140,7 @@ pub fn stop() {
 
 /// tar into `dest` while this unpacking is the newest; None once a newer one stopped it.
 fn untar_while_wanted(archive: &Path, dest: &Path, run: u32) -> Option<bool> {
-    let Ok(mut child) = util::tar().arg("-xf").arg(archive).arg("-C").arg(dest).spawn() else { return Some(false) };
+    let Ok(mut child) = util::tar().arg("-xf").arg(archive).arg("-C").arg(dest).stderr(std::process::Stdio::null()).spawn() else { return Some(false) };
     util::end_with_us(&child);
     loop {
         match child.try_wait() {
@@ -168,6 +168,8 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
             let dir = cache_for(&archive);
             let mark = dir.join(".gimbo-done");
             let r = if mark.exists() {
+                // used now: the cleanup at the start (running at the same moment) leaves it
+                touch(&dir);
                 Ok(dir)
             } else if let Some(why) = too_large(&archive, &dir) {
                 Err(why)
@@ -185,8 +187,16 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                     util::trace("Archiv: Entpacken abgebrochen, ein anderes wird gezeigt");
                     return;
                 };
-                if untarred || walk(&work, &archive).first().is_some() {
-                    // (a damaged archive may still give its first pictures)
+                if !untarred && walk(&work, &archive).first().is_some() {
+                    // damaged or cut off (a network drive dropped out): its first pictures are
+                    // shown this once, in a folder of their own without the mark, so the next
+                    // opening unpacks it again instead of taking the part for the whole
+                    let partial = dir.with_extension("partial");
+                    let _ = std::fs::remove_dir_all(&partial);
+                    let shown = if std::fs::rename(&work, &partial).is_ok() { partial } else { work };
+                    util::trace("Archiv nur teilweise entpackt");
+                    Ok(shown)
+                } else if untarred {
                     let _ = std::fs::write(work.join(".gimbo-done"), b"");
                     if !mark.exists() {
                         let _ = std::fs::remove_dir_all(&dir);
@@ -231,6 +241,10 @@ pub fn walk(dir: &Path, archive: &Path) -> Vec<Entry> {
                 continue;
             }
             let entry = media::entry_for(&p);
+            // (an entry tar could not read, one with a password, is left empty)
+            if entry.size == 0 {
+                continue;
+            }
             let keep = if only_pics { entry.kind.is_image() } else { entry.kind != Kind::Other };
             if keep && found.len() < 20_000 {
                 let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().to_lowercase();
@@ -412,6 +426,38 @@ mod tests {
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         let left = std::fs::read_dir(parent).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&name)).count();
         assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cut_off_archive_is_not_kept_as_whole() {
+        let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join("gimbo-cut-off");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("in")).unwrap();
+        for i in 0..10 {
+            std::fs::write(d.join("in").join(format!("{i:02}.jpg")), vec![b'j'; 50_000]).unwrap();
+        }
+        assert!(util::tar().current_dir(d.join("in")).args(["-cf", "../ganz.cbt", "."]).status().is_ok_and(|s| s.success()));
+        // the network drive dropped out after half of it
+        let all = std::fs::read(d.join("ganz.cbt")).unwrap();
+        let arc = d.join("halb.cbt");
+        std::fs::write(&arc, &all[..all.len() / 2]).unwrap();
+        let dir = cache_for(&arc);
+        let _ = std::fs::remove_dir_all(&dir);
+        for _ in 0..2 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            unpack(arc.clone(), tx, HWND(std::ptr::null_mut()), 0);
+            let (_, r) = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            let shown = r.unwrap();
+            // shown, but not as the archive: the next opening tries again
+            assert_ne!(shown, dir);
+            assert!(!shown.join(".gimbo-done").exists());
+            let n = walk(&shown, &arc).len();
+            assert!((1..10).contains(&n), "{n}");
+            assert!(!dir.exists());
+        }
+        let _ = std::fs::remove_dir_all(dir.with_extension("partial"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

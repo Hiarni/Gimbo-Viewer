@@ -4499,7 +4499,7 @@ impl App {
         if swap {
             crate::update::apply_staged(&self.upd);
         }
-        settings::save_recent(&self.recent, false);
+        settings::save_recent(&mut self.recent, false);
         // in full screen or picture in picture: the place from before counts, not the corner
         let before = if self.pip.is_some() { self.pip.as_ref() } else { self.saved_place.as_ref() };
         if let Some((x, y, w, h, max)) = win::placement(self.hwnd, self.fullscreen || self.pip.is_some(), before) {

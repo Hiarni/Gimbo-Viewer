@@ -589,31 +589,32 @@ fn merge_recent(mine: &[Recent], disk: &[Recent], cleared: u64, seen: &[(String,
     out
 }
 
-/// Saves the list; `all` (clearing it) writes it as it is.
-pub fn save_recent(list: &[Recent], all: bool) {
+/// Saves the list; `all` (clearing it) writes it as it is. Otherwise it is merged with what
+/// other windows wrote and becomes that: what they added is now seen here, and a second save
+/// must not drop it as "already seen, not in this list".
+pub fn save_recent(mine: &mut Vec<Recent>, all: bool) {
     if test_run() {
         return;
     }
     let mut seen = RECENT_SEEN.lock().unwrap();
-    let merged;
-    let (list, cleared) = if all {
+    let (mut list, cleared) = if all {
         // the other windows drop what they had from before
-        (list, unix_now())
+        (mine.clone(), unix_now())
     } else {
         let (disk, cleared) = read_recent();
-        merged = merge_recent(list, &disk, cleared, &seen, &FORGOTTEN.lock().unwrap());
-        (&merged[..], cleared)
+        (merge_recent(mine, &disk, cleared, &seen, &FORGOTTEN.lock().unwrap()), cleared)
     };
-    let list = &list[..list.len().min(RECENT_MAX)];
-    *seen = seen_of(list);
+    list.truncate(RECENT_MAX);
+    *seen = seen_of(&list);
     let mut t = String::new();
     if cleared > 0 {
         t.push_str(&format!("#cleared\t{cleared}\n"));
     }
-    for r in list {
+    for r in &list {
         t.push_str(&format!("{}\t{:.1}\t{:.1}\t{}\t{}\t{}\n", r.when, r.pos, r.duration, r.aid, r.sid, r.path));
     }
     write_atomic(&recent_path(), t.as_bytes());
+    *mine = list;
 }
 
 pub fn unix_now() -> u64 {
@@ -671,6 +672,21 @@ mod tests {
         // b taken off the list here stays off, though the other window played it later
         let out = super::merge_recent(&mine[..1], &disk, 0, &seen, &["B".into()]);
         assert_eq!(out.iter().map(|x| x.path.as_str()).collect::<Vec<_>>(), vec!["c", "a"]);
+    }
+
+    #[test]
+    fn a_second_save_keeps_the_other_windows_entries() {
+        let r = |p: &str, when: u64| super::Recent { path: p.into(), pos: 30.0, duration: 100.0, aid: 0, sid: 0, when };
+        // another window wrote b; this window saves twice (an entry removed, then closing)
+        let disk = vec![r("b", 200), r("a", 100)];
+        let first = super::merge_recent(&[r("a", 100)], &disk, 0, &super::seen_of(&[r("a", 100)]), &[]);
+        let seen = super::seen_of(&first);
+        // the merged list is this window's list now: b stays
+        let second = super::merge_recent(&first, &first, 0, &seen, &[]);
+        assert!(second.iter().any(|e| e.path == "b"));
+        // (kept as it was, b would be seen but missing: gone on the second save)
+        let lost = super::merge_recent(&[r("a", 100)], &first, 0, &seen, &[]);
+        assert!(!lost.iter().any(|e| e.path == "b"));
     }
 
     #[test]

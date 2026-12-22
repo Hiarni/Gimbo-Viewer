@@ -2261,11 +2261,15 @@ impl App {
         };
         if c.url.is_none() {
             caps(g, &mut y, tx("DATEI", "FILE"));
+            // read on a worker at most every 2 s (a file on a network drive would hold each frame up)
             let now = util::now();
-            if !self.file_rows.as_ref().is_some_and(|(p, t, _)| *p == c.path && now - t < 2.0) {
-                self.file_rows = Some((c.path.clone(), now, crate::details::file_rows(&c.path)));
+            let fresh = self.file_rows.as_ref().is_some_and(|(p, t, _)| *p == c.path && now - t < 2.0);
+            let asked = self.rows_asked.as_ref().is_some_and(|(p, t)| *p == c.path && now - t < 2.0);
+            if !fresh && !asked {
+                self.rows_asked = Some((c.path.clone(), now));
+                self.read_in_background(&c.path, |p| crate::app::Read::Rows(crate::details::file_rows(p)));
             }
-            let rows = self.file_rows.as_ref().map(|f| f.2.clone()).unwrap_or_default();
+            let rows = self.file_rows.as_ref().filter(|(p, _, _)| *p == c.path).map(|f| f.2.clone()).unwrap_or_default();
             for (k, v) in rows {
                 y = self.info_row(g, reg, vals, x, y, cw, kw, &k, &v);
             }

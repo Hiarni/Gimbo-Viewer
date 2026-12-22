@@ -26,7 +26,8 @@ pub struct Thumb {
 
 pub enum ThumbResult {
     Done(Thumb),
-    Failed(PathBuf, u32),
+    /// no picture; for an SVG its bytes (read here, drawn by the window)
+    Failed(PathBuf, u32, Option<Vec<u8>>),
 }
 
 struct Q {
@@ -98,7 +99,12 @@ fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
             });
         let r = match t {
             Some(t) => ThumbResult::Done(t),
-            None => ThumbResult::Failed(path, size),
+            None => {
+                let svg = (crate::media::kind_of(&path) == crate::media::Kind::Svg)
+                    .then(|| std::fs::read(&path).ok().map(|d| crate::docs::gunzip(&d).unwrap_or(d)))
+                    .flatten();
+                ThumbResult::Failed(path, size, svg)
+            }
         };
         if tx.send(r).is_err() {
             return;

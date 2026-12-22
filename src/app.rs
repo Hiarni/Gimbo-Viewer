@@ -41,6 +41,17 @@ pub const WM_MODEL: u32 = WM_APP + 13;
 pub const WM_DUPES: u32 = WM_APP + 14;
 /// the text of a picture was read (Windows' text recognition)
 pub const WM_OCR: u32 = WM_APP + 15;
+/// a file read in the background is there (text, SVG, the info panel's file rows)
+pub const WM_READ: u32 = WM_APP + 16;
+
+/// What a background read brought.
+pub enum Read {
+    Text(Option<crate::docs::TextDoc>),
+    Svg(Option<Vec<u8>>),
+    Rows(Vec<(String, String)>),
+    /// the turn was written into the file (true: the JPEG way, without loss)
+    Turned(Result<bool, String>),
+}
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_CLICK: usize = 2;
@@ -702,6 +713,14 @@ pub struct App {
     dup_rx: Receiver<crate::dupes::Found>,
     ocr_tx: Sender<Result<String, String>>,
     ocr_rx: Receiver<Result<String, String>>,
+    read_tx: Sender<(PathBuf, Read)>,
+    read_rx: Receiver<(PathBuf, Read)>,
+    /// the SVG shown, kept to draw it again after a graphics device change without reading it
+    svg_data: Option<(PathBuf, std::sync::Arc<Vec<u8>>)>,
+    /// when the info panel's file rows were last asked for
+    pub rows_asked: Option<(PathBuf, f64)>,
+    /// a turn being written into this file (one at a time)
+    turning: Option<PathBuf>,
     arc_rx: Receiver<crate::archive::Done>,
 }
 
@@ -757,6 +776,7 @@ impl App {
         let (model_tx, model_rx) = std::sync::mpsc::channel();
         let (dup_tx, dup_rx) = std::sync::mpsc::channel();
         let (ocr_tx, ocr_rx) = std::sync::mpsc::channel();
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
         let (mpv_tx, mpv_rx) = channel();
         App {
             hwnd,
@@ -916,6 +936,11 @@ impl App {
             dup_tx,
             dup_rx,
             ocr_tx,
+            read_tx,
+            read_rx,
+            svg_data: None,
+            rows_asked: None,
+            turning: None,
             ocr_rx,
             arc_rx,
         }
@@ -1024,13 +1049,52 @@ impl App {
         self.stop_player();
         self.svg = None;
         self.mode = Mode::Doc;
-        match crate::docs::load_text(path) {
-            Some(t) => {
-                self.ui.tsel = None;
-                self.doc = Some(Doc::Text(t));
-                self.redraw();
+        // up to 16 MB, maybe from a drive that first has to wake up: not in the window
+        self.doc = Some(Doc::Busy(tx("Text wird gelesen …", "Reading the text …").into()));
+        self.read_in_background(path, |p| Read::Text(crate::docs::load_text(p)));
+        self.redraw();
+    }
+
+    /// Reads a file on a worker; `on_read` takes the result if it is still wanted.
+    pub fn read_in_background(&self, path: &Path, read: impl FnOnce(&Path) -> Read + Send + 'static) {
+        let (path, tx_, hwnd) = (path.to_path_buf(), self.read_tx.clone(), self.hwnd.0 as isize);
+        let _ = std::thread::Builder::new().name("read".into()).spawn(move || {
+            let r = read(&path);
+            if tx_.send((path, r)).is_ok() {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_READ, WPARAM(0), LPARAM(0));
+                }
             }
-            None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
+        });
+    }
+
+    pub fn on_read(&mut self) {
+        while let Ok((path, r)) = self.read_rx.try_recv() {
+            let is_cur = self.cur.as_ref().is_some_and(|c| c.path == path);
+            match r {
+                Read::Text(t) if is_cur && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) => match t {
+                    Some(t) => {
+                        self.ui.tsel = None;
+                        self.doc = Some(Doc::Text(t));
+                        self.redraw();
+                    }
+                    None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
+                },
+                Read::Svg(d) if is_cur && self.mode == Mode::Svg && self.svg.is_none() => match d {
+                    Some(d) => {
+                        let d = std::sync::Arc::new(d);
+                        self.svg_data = Some((path, d.clone()));
+                        self.make_svg(&d, true);
+                    }
+                    None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
+                },
+                Read::Turned(r) => self.turned(path, r),
+                Read::Rows(rows) => {
+                    self.file_rows = Some((path, util::now(), rows));
+                    self.redraw();
+                }
+                _ => {}
+            }
         }
     }
 
@@ -2341,22 +2405,38 @@ impl App {
     fn show_svg(&mut self, path: &Path) {
         self.stop_player();
         self.mode = Mode::Svg;
-        let Ok(mut data) = std::fs::read(path) else {
-            self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into());
-            return;
-        };
-        if let Some(inner) = crate::docs::gunzip(&data) {
-            data = inner;
-        }
-        let (w, h) = gfx::svg_size(&data);
-        let doc = self.gfx.as_ref().and_then(|g| g.svg(&data, w, h));
+        self.svg = None;
+        // read (and unpacked) on a worker; drawn here, where the graphics device is
+        self.read_in_background(path, |p| Read::Svg(std::fs::read(p).ok().map(|d| crate::docs::gunzip(&d).unwrap_or(d))));
+        self.redraw();
+    }
+
+    /// Makes the SVG drawable on the current graphics device; `first`: fit the window to it.
+    fn make_svg(&mut self, data: &[u8], first: bool) {
+        let (w, h) = gfx::svg_size(data);
+        let doc = self.gfx.as_ref().and_then(|g| g.svg(data, w, h));
         match doc {
             Some(doc) => {
                 self.svg = Some(SvgPic { doc, w, h });
-                self.fit_window_to(w as u32, h as u32);
-                self.reset_view(true);
+                if first {
+                    self.fit_window_to(w as u32, h as u32);
+                    self.reset_view(true);
+                }
+                self.redraw();
             }
             None => self.fail(tx("Diese SVG-Datei kann nicht dargestellt werden", "This SVG file cannot be shown").into()),
+        }
+    }
+
+    /// After a graphics device change: the SVG shown again from what was read.
+    fn redo_svg(&mut self) {
+        let Some(c) = self.cur.clone() else { return };
+        match self.svg_data.clone().filter(|(p, _)| *p == c.path) {
+            Some((_, d)) => {
+                self.svg = None;
+                self.make_svg(&d, false);
+            }
+            None => self.show_svg(&c.path),
         }
     }
 
@@ -3794,9 +3874,27 @@ impl App {
             self.osd(tx("Das Bild ist nicht gedreht (R, H)", "The picture is not turned (R, H)"), '\u{E7AD}');
             return;
         }
-        match crate::edit::save_rotation(&c.path, self.rot, self.flip) {
+        if self.turning.is_some() {
+            return;
+        }
+        // read, turned and written on a worker: a big PNG on a network drive takes seconds
+        self.turning = Some(c.path.clone());
+        let (rot, flip) = (self.rot, self.flip);
+        self.read_in_background(&c.path, move |p| {
+            unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            }
+            Read::Turned(crate::edit::save_rotation(p, rot, flip))
+        });
+    }
+
+    fn turned(&mut self, path: PathBuf, r: Result<bool, String>) {
+        self.turning = None;
+        match r {
             Ok(lossless) => {
-                self.reload_current();
+                if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
+                    self.reload_current();
+                }
                 self.osd(
                     if lossless { tx("Drehung gespeichert, ohne Qualitätsverlust", "Turn saved, without loss") } else { tx("Drehung gespeichert", "Turn saved") },
                     '\u{E74E}',
@@ -4083,15 +4181,13 @@ impl App {
                     self.thumb_wanted.borrow_mut().remove(&(t.path.clone(), t.size));
                     self.thumb_cache.insert((t.path, t.size), bmp.map(|b| (b, t.w, t.h)));
                 }
-                ThumbResult::Failed(p, s) => {
+                ThumbResult::Failed(p, s, svg_data) => {
                     if s == COVER_PX && self.cover_want.as_ref() == Some(&p) {
                         self.set_cover(None, None);
                     }
                     self.thumb_wanted.borrow_mut().remove(&(p.clone(), s));
                     // SVG has no Explorer thumbnail: Direct2D draws a small one
-                    let svg = (media::kind_of(&p) == Kind::Svg)
-                        .then(|| std::fs::read(&p).ok().and_then(|d| self.gfx.as_ref()?.svg_thumb(&crate::docs::gunzip(&d).unwrap_or(d), s)))
-                        .flatten();
+                    let svg = svg_data.and_then(|d| self.gfx.as_ref()?.svg_thumb(&d, s));
                     self.thumb_cache.insert((p, s), svg);
                 }
             }
@@ -4161,9 +4257,7 @@ impl App {
             self.load_cover();
         }
         if self.mode == Mode::Svg {
-            if let Some(c) = self.cur.clone() {
-                self.show_svg(&c.path);
-            }
+            self.redo_svg();
         }
         // the first frame of the new chain right away
         self.paint();
@@ -4197,7 +4291,7 @@ impl App {
         if let Some(c) = self.cur.clone() {
             match c.kind {
                 Kind::Image if self.mode == Mode::Picture => self.request(&c.path, true, true),
-                Kind::Svg => self.show_svg(&c.path),
+                Kind::Svg => self.redo_svg(),
                 _ => {}
             }
         }

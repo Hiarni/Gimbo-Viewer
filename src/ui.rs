@@ -972,35 +972,49 @@ impl App {
         g.fill(rect(area.left, top, gutter + 8.0, bottom - top), hexa(0xFFFFFF, 0.025));
         let mut shown = 0usize;
         let wrap = self.s.text_wrap;
+        // without wrapping a long line goes on past the edge: moved sideways (shift+wheel, tilt)
+        let sx = if wrap { 0.0 } else { self.doc_hscroll };
+        let tx = tx0 - sx;
+        let mut widest = 0.0f32;
         let sel = self.sel_range();
         let mut trows = Vec::new();
         for (i, line) in t.lines.iter().enumerate().skip(first) {
             if y > bottom {
                 break;
             }
+            if !wrap {
+                widest = widest.max(line.chars().count() as f32 * size * 0.62);
+            }
+            // the text (and its mark) stays right of the line numbers when moved sideways
+            g.push_clip(rect(tx0 - 2.0, top, (area.right - tx0 + 2.0).max(0.0), bottom - top));
             // the mark under the text
             if let Some((a, b)) = sel.filter(|(a, b)| (a.line..=b.line).contains(&i)) {
                 let n = line.chars().count();
                 let (s0, s1) = (if i == a.line { a.ch.min(n) } else { 0 }, if i == b.line { b.ch.min(n) } else { n });
-                for bx in g.text_boxes(line, &fmt, tw, wrap, s0, s1) {
-                    g.fill(rect(tx0 + bx.left, y + bx.top, bx.right - bx.left, bx.bottom - bx.top), SELECT);
+                for bx in g.text_boxes(line, &fmt, tw + sx, wrap, s0, s1) {
+                    g.fill(rect(tx + bx.left, y + bx.top, bx.right - bx.left, bx.bottom - bx.top), SELECT);
                 }
                 if i < b.line {
                     // the line break is part of the mark
-                    let end = if n == 0 { None } else { g.text_boxes(line, &fmt, tw, wrap, n - 1, n).pop() };
-                    let (ex, ey) = end.map(|e| (tx0 + e.right, y + e.top)).unwrap_or((tx0, y));
+                    let end = if n == 0 { None } else { g.text_boxes(line, &fmt, tw + sx, wrap, n - 1, n).pop() };
+                    let (ex, ey) = end.map(|e| (tx + e.right, y + e.top)).unwrap_or((tx, y));
                     g.fill(rect(ex, ey, size * 0.6, lh), SELECT);
                 }
             }
+            let h = if line.is_empty() { lh } else { g.text_fmt(line, &fmt, rect(tx, y, tw + sx, if wrap { 10_000.0 } else { lh }), T1, Align::Left, wrap).max(lh) };
+            g.pop_clip();
             if let Some(&no) = t.num.get(i).filter(|&&no| no > 0) {
                 g.text_fmt(&no.to_string(), &fmt, rect(x0, y, gutter - 14.0, lh), T3, Align::Right, false);
             }
-            let h = if line.is_empty() { lh } else { g.text_fmt(line, &fmt, rect(tx0, y, tw, if wrap { 10_000.0 } else { lh }), T1, Align::Left, wrap).max(lh) };
             trows.push(crate::textsel::TRow { line: i, top: y, h });
             y += h;
             shown += 1;
         }
         g.pop_clip();
+        self.doc_hmax = (widest + 40.0 - tw).max(0.0);
+        if self.doc_hscroll > self.doc_hmax {
+            self.doc_hscroll = self.doc_hmax;
+        }
         self.ui.trows = trows;
         self.ui.tlay = (tx0, tw, wrap);
         self.ui.tfmt = Some(fmt.clone());
@@ -1072,7 +1086,10 @@ impl App {
         let Some(Doc::Pdf(v)) = &self.doc else { return };
         let pw = self.pdf_page_w(v.zoom);
         let aw = gfx::rw(&area);
-        let x = area.left + ((aw - pw) / 2.0).max(24.0);
+        // zoomed wider than the window: moved sideways (shift+wheel, tilt)
+        self.doc_hmax = (pw + 48.0 - aw).max(0.0);
+        self.doc_hscroll = self.doc_hscroll.min(self.doc_hmax);
+        let x = area.left + ((aw - pw) / 2.0).max(24.0) - self.doc_hscroll;
         let scroll = self.doc_scroll;
         let y0 = top + 18.0 - scroll;
         // the width the pages are rendered in, in steps (a slightly wider window reuses them)
@@ -3958,8 +3975,16 @@ impl App {
         n as i32
     }
 
+    /// The wheel tilted, or a touchpad swiped sideways: a document wider than the window moves.
+    pub fn on_hwheel(&mut self, delta: f32) {
+        if self.mode == Mode::Doc && !self.ui.settings && self.ui.menu.is_none() && self.grid.is_none() && matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_))) {
+            self.doc_hscroll_by(delta);
+        }
+    }
+
     pub fn on_wheel(&mut self, delta: f32, x: f32, y: f32, ctrl: bool) {
         let notches = delta / 120.0;
+        let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
         // one step back (turned up) or on per whole notch, none for a part of one
         let step = |a: &mut Self| -> i32 { -a.wheel_steps(delta).signum() };
         if self.ui.settings {
@@ -4024,6 +4049,7 @@ impl App {
                     self.change_text_size(-s);
                 }
             }
+            Mode::Doc if matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_))) && shift && self.doc_hmax > 0.0 => self.doc_hscroll_by(-notches * 120.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Text(_))) => self.doc_scroll_by(-notches * 3.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Font(_))) => self.doc_scroll_by(-notches * 90.0),
             Mode::Doc if matches!(self.doc, Some(Doc::Model(_))) => self.model_zoom(1.12f32.powf(notches)),

@@ -616,6 +616,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return LRESULT(1);
             }
+            WM_MOUSEHWHEEL => {
+                if let Some(a) = app() {
+                    a.on_hwheel(((wp.0 >> 16) & 0xFFFF) as i16 as f32);
+                }
+                return LRESULT(0);
+            }
             WM_MOUSEWHEEL => {
                 if let Some(a) = app() {
                     let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;

@@ -152,7 +152,8 @@ impl App {
                 let (x0, w, wrap) = self.ui.tlay;
                 let g = self.gfx.as_ref()?;
                 let fmt = self.ui.tfmt.as_ref()?;
-                Some(TPos { line: r.line, ch: g.hit_text(s, fmt, w, wrap, x - x0, (y - r.top).max(0.0)) })
+                let sx = if wrap { 0.0 } else { self.doc_hscroll };
+                Some(TPos { line: r.line, ch: g.hit_text(s, fmt, w + sx, wrap, x - x0 + sx, (y - r.top).max(0.0)) })
             }
             Some(Doc::Pdf(_)) => self.pdf_pos_at(x, y),
             _ => None,

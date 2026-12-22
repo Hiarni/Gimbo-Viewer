@@ -713,6 +713,9 @@ pub struct App {
     /// text, font or Windows preview on screen
     pub doc: Option<Doc>,
     pub doc_scroll: f32,
+    /// Sideways in a document wider than the window (a PDF zoomed in, text without wrapping).
+    pub doc_hscroll: f32,
+    pub doc_hmax: f32,
     pub doc_max: f32,
     pub preview_host: HWND,
     pub preview_shown: bool,
@@ -960,6 +963,8 @@ impl App {
             checksum: Default::default(),
             doc: None,
             doc_scroll: 0.0,
+            doc_hscroll: 0.0,
+            doc_hmax: 0.0,
             doc_max: 0.0,
             preview_host: HWND::default(),
             preview_shown: false,
@@ -1090,6 +1095,7 @@ impl App {
     fn close_doc(&mut self) {
         if self.doc.take().is_some() {
             self.doc_scroll = 0.0;
+            self.doc_hscroll = 0.0;
         }
         self.show_preview_host(false);
     }
@@ -1759,6 +1765,12 @@ impl App {
             Some(Doc::Text(t)) => t.lines.len() as f32,
             _ => 0.0,
         }
+    }
+
+    /// Sideways, by pixels (limited to what sticks out when drawn).
+    pub fn doc_hscroll_by(&mut self, d: f32) {
+        self.doc_hscroll = (self.doc_hscroll + d).clamp(0.0, self.doc_hmax);
+        self.redraw();
     }
 
     /// Scrolls text by lines and a font sheet by pixels.
@@ -3028,6 +3040,10 @@ impl App {
                     '{' => win::set_size_dip(self.hwnd, 760, 420),
                     '}' => self.open_context_menu(300.0, 120.0),
                     '|' => self.on_wheel(-120.0, 400.0, 200.0, false),
+                    // the wheel tilted right (a document wider than the window moves)
+                    // (waits until a frame has measured how far it sticks out)
+                    '@' if self.doc_hmax <= 0.0 => self.keys.push('@'),
+                    '@' => self.on_hwheel(600.0),
                     // the info panel at the edge: the mouse at the right edge
                     ']' => {
                         let (w, h) = self.size();

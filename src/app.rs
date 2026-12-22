@@ -3402,6 +3402,7 @@ impl App {
                     }
                     // a small window, the right-click menu in it, and one turn of the wheel there
                     '{' => win::set_size_dip(self.hwnd, 760, 420),
+                    '°' => win::set_size_dip(self.hwnd, 420, 330),
                     '}' => self.open_context_menu(300.0, 120.0),
                     '|' => self.on_wheel(-120.0, 400.0, 200.0, false),
                     // the wheel tilted right (a document wider than the window moves)
@@ -5930,6 +5931,7 @@ impl App {
             VK_S if ctrl && player => self.save_frame(),
             VK_P if ctrl && player => win::toggle_pip(self),
             VK_S if ctrl && shift && self.mode == Mode::Picture => self.save_as_dialog(),
+            VK_S if ctrl && self.mode == Mode::Svg => self.osd(tx("Eine SVG-Grafik lässt sich nur gedreht ansehen, nicht gedreht speichern", "An SVG can be viewed turned, but not saved turned"), '\u{E7AD}'),
             VK_S if ctrl && picture => self.save_rotation(),
             VK_S if ctrl => {}
             VK_B if player => self.ab_loop(),

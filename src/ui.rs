@@ -1840,8 +1840,11 @@ impl App {
         } else {
             self.ui.vol_rect = rect(0.0, 0.0, 0.0, 0.0);
         }
-        rx -= 32.0;
-        icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), vol_icon(p.volume, p.muted), Hit::Mute, hv, false, true);
+        // (M still mutes where there is no room for it)
+        if fits(rx, 32.0) {
+            rx -= 32.0;
+            icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), vol_icon(p.volume, p.muted), Hit::Mute, hv, false, true);
+        }
         let audio_tracks = p.tracks.iter().filter(|t| t.kind == "audio").count();
         let subs = p.tracks.iter().filter(|t| t.kind == "sub").count();
         if audio_tracks > 1 && fits(rx, 36.0) {
@@ -2586,7 +2589,7 @@ impl App {
         // NAS out of reach would hold up the one worker that makes all the pictures (filmstrip,
         // overview); a picture made before is still shown
         let reached = self.recent_reached.lock().unwrap().clone();
-        let recent: Vec<(usize, PathBuf, String, String)> = self
+        let mut recent: Vec<(usize, PathBuf, String, String)> = self
             .recent
             .iter()
             .enumerate()
@@ -2605,6 +2608,11 @@ impl App {
             })
             .collect();
         let cw = (w * 0.62).clamp(420.0, 760.0).min(w - 32.0);
+        // only whole rows: one cut off at the bottom could not be reached (the first row ends
+        // 328 below the card's top, each further one 100 lower)
+        let first_end = TOP_H + 8.0 + 328.0;
+        let fit = if h - 8.0 < first_end { 0 } else { ((h - 8.0 - first_end) / 100.0) as usize + 1 };
+        recent.truncate(fit * 4);
         let rows = recent.len().div_ceil(4) as f32;
         let ch = 232.0 + if recent.is_empty() { 0.0 } else { 26.0 + rows * 100.0 };
         let x = (w - cw) / 2.0;
@@ -2694,7 +2702,10 @@ impl App {
         }
         // keys and player state at the bottom
         let hint = tx("Strg+O öffnen  ·  F11 Vollbild  ·  I Info  ·  T Filmstreifen  ·  Rechtsklick für mehr", "Ctrl+O open  ·  F11 full screen  ·  I info  ·  T film strip  ·  right-click for more");
-        g.text(hint, Font::Small, rect(0.0, h - 34.0, w, 20.0), T3, Align::Center);
+        // (not over the card, where a low window has no room below it)
+        if y + ch <= h - 36.0 {
+            g.text(hint, Font::Small, rect(0.0, h - 34.0, w, 20.0), T3, Align::Center);
+        }
         if let MpvState::Failed(m) = &self.mpv_state {
             g.text(m, Font::Small, rect(16.0, h - 56.0, w - 32.0, 20.0), hex(0xFFB86B), Align::Center);
         }
@@ -3026,23 +3037,26 @@ impl App {
         let searching = !self.ui.search.trim().is_empty();
         let rows = rows();
         let mut ty = top + 12.0;
+        // in a low window the tabs move closer together, so all of them stay inside
+        let step = ((fr.bottom - ty - 8.0) / TABS.len() as f32).clamp(22.0, 38.0);
+        let th = step - 2.0;
         for (i, (name, glyph)) in TABS.iter().enumerate() {
-            let tr = rect(fr.left + 10.0, ty, nav_w - 20.0, 36.0);
+            let tr = rect(fr.left + 10.0, ty, nav_w - 20.0, th);
             let on = i == self.ui.settings_tab && !searching;
             if on {
                 g.fill_round(tr, 7.0, hex(0x2A3142));
-                g.fill_round(rect(tr.left, tr.top + 10.0, 3.0, 16.0), 1.5, ACCENT);
+                g.fill_round(rect(tr.left, tr.top + (th - 16.0) / 2.0, 3.0, 16.0), 1.5, ACCENT);
             } else if hv == Hit::SettingsTab(i) {
                 g.fill_round(tr, 7.0, HOVER);
             }
-            g.icon(*glyph, Font::IconSmall, tr.left + 20.0, tr.top + 18.0, if on { T1 } else { T2 });
+            g.icon(*glyph, Font::IconSmall, tr.left + 20.0, tr.top + th / 2.0, if on { T1 } else { T2 });
             let n = rows.iter().filter(|r| r.tab == i).count();
-            g.text(pick(*name), Font::Ui, rect(tr.left + 38.0, tr.top, gfx::rw(&tr) - 38.0 - if n > 0 { 24.0 } else { 6.0 }, 36.0), if on { T1 } else { T2 }, Align::Left);
+            g.text(pick(*name), Font::Ui, rect(tr.left + 38.0, tr.top, gfx::rw(&tr) - 38.0 - if n > 0 { 24.0 } else { 6.0 }, th), if on { T1 } else { T2 }, Align::Left);
             if n > 0 {
-                g.text(&n.to_string(), Font::Small, rect(tr.right - 28.0, tr.top, 20.0, 36.0), T3, Align::Right);
+                g.text(&n.to_string(), Font::Small, rect(tr.right - 28.0, tr.top, 20.0, th), T3, Align::Right);
             }
             reg.push((tr, Hit::SettingsTab(i)));
-            ty += 38.0;
+            ty += step;
         }
         g.fill(rect(fr.left + nav_w, top + 1.0, 1.0, fr.bottom - top - 2.0), STROKE);
         // the page
@@ -4636,11 +4650,10 @@ impl App {
             add(&mut items, '\u{ED25}', "Im Ordner zeigen", "Show in folder", "Strg+E", Action::ShowInFolder, has_file, None);
             add(&mut items, '\u{E8A7}', "Mit Standard-App öffnen", "Open with the default app", "", Action::OpenExternal, has_file, None);
             add(&mut items, '\u{E8C8}', "Pfad kopieren", "Copy path", "Strg+Umschalt+C", Action::CopyPath, !grid || has_file, None);
-            if pic {
+            // (an SVG is drawn, not a picture file Windows can copy or turn: only its path)
+            if pic && self.mode == Mode::Picture {
                 add(&mut items, '\u{E91B}', "Bild kopieren", "Copy picture", "Strg+C", Action::CopyImage, true, None);
-                if self.mode == Mode::Picture {
-                    add(&mut items, '\u{E8E9}', "Text im Bild kopieren", "Copy the text in the picture", "", Action::PictureText, has_file, None);
-                }
+                add(&mut items, '\u{E8E9}', "Text im Bild kopieren", "Copy the text in the picture", "", Action::PictureText, has_file, None);
             } else if !grid && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_))) {
                 if self.sel_range().is_some() {
                     add(&mut items, '\u{E8C8}', "Markierung kopieren", "Copy the marked text", "Strg+C", Action::CopyText, true, None);
@@ -4658,7 +4671,7 @@ impl App {
                 if pic {
                     add(&mut items, '\u{E8AB}', "Spiegeln", "Mirror", "H", Action::Flip, true, None);
                 }
-                if pic && has_file {
+                if self.mode == Mode::Picture && has_file {
                     add(&mut items, '\u{E74E}', "Drehung speichern", "Save turn", "Strg+S", Action::SaveRotation, self.rot != 0 || self.flip, None);
                 }
                 if self.mode == Mode::Picture && has_file {

@@ -2720,6 +2720,8 @@ impl App {
         self.flip = false;
         self.fit = true;
         self.ui.confirm = None;
+        // (a menu opened for the file before would act on this one)
+        self.ui.menu = None;
         self.crop_mode = false;
         self.crop = None;
         self.ui.info_scroll = 0.0;
@@ -4645,6 +4647,10 @@ impl App {
         // a folder or network file opened meanwhile is on its way: it takes the window, the
         // slideshow waits
         if self.opening_dir.is_some() || self.reaching.is_some() {
+            return;
+        }
+        // so it does while something is asked or drawn for the picture shown
+        if self.ui.menu.is_some() || self.ui.confirm.is_some() || self.crop_mode || self.save_asking || self.grid.is_some() {
             return;
         }
         let n = self.list.len();

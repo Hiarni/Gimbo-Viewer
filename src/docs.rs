@@ -61,9 +61,28 @@ pub fn load_text(path: &Path) -> Option<TextDoc> {
     let (text, encoding) = decode_text(&data, cut);
     let ext = util::ext_lower(path);
     let text = if matches!(ext.as_str(), "json" | "geojson") { pretty_json(&text).unwrap_or(text) } else { text };
-    let (lines, num) = rows(text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")));
+    let (lines, num) = rows(split_lines(&text).map(|l| l.replace('\t', "    ")));
     let widest = lines.iter().map(|l| row_width(l)).fold(0.0, f32::max);
     Some(TextDoc { lines, num, encoding, cut, kind: kind_name(&ext), widest })
+}
+
+/// Lines ended by CR LF (Windows), LF (Unix) or a lone CR (old Mac, CSV from Excel for Mac).
+fn split_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let t = rest?;
+        match t.find(['\r', '\n']) {
+            Some(i) => {
+                let skip = if t[i..].starts_with("\r\n") { 2 } else { 1 };
+                rest = Some(&t[i + skip..]);
+                Some(&t[..i])
+            }
+            None => {
+                rest = None;
+                Some(t)
+            }
+        }
+    })
 }
 
 /// A row's width in narrow characters of the monospaced font: CJK, full-width forms and emoji
@@ -486,6 +505,14 @@ mod tests {
         let all = crate::textsel::cut_lines(&t.lines, crate::textsel::TPos { line: 0, ch: 0 }, end, |l| t.num[l] == 0);
         assert_eq!(all, format!("kurz\r\n{long}\r\nende"));
     }
+    #[test]
+    fn every_kind_of_line_end() {
+        let lines: Vec<&str> = split_lines("a\r\nb\nc\rd\r\re").collect();
+        assert_eq!(lines, ["a", "b", "c", "d", "", "e"]);
+        assert_eq!(split_lines("").collect::<Vec<_>>(), [""]);
+        assert_eq!(split_lines("x\n").collect::<Vec<_>>(), ["x", ""]);
+    }
+
     #[test]
     fn deep_json_stays_small() {
         let deep = "[".repeat(100_000);

@@ -201,10 +201,13 @@ pub fn cache_dir() -> PathBuf {
 /// name, Windows would look in the working folder first (Downloads, after a double click there).
 pub fn ytdlp_path() -> Option<PathBuf> {
     let names = ["yt-dlp.exe", "youtube-dl.exe"];
-    let mut dirs: Vec<PathBuf> = vec![exe_dir()];
+    // installed on the PATH first: the program's own folder may be Downloads (the portable
+    // EXE started from there)
+    let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&p).filter(|d| d.is_absolute()));
     }
+    dirs.push(exe_dir());
     dirs.iter().find_map(|d| names.iter().map(|n| d.join(n)).find(|p| p.is_file()))
 }
 

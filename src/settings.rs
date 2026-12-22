@@ -508,11 +508,15 @@ pub fn write_atomic(p: &Path, data: &[u8], synced: bool) -> bool {
 struct FilesLock(windows::Win32::Foundation::HANDLE);
 
 fn lock_files() -> Option<FilesLock> {
+    lock_files_within(2000)
+}
+
+fn lock_files_within(ms: u32) -> Option<FilesLock> {
     use windows::Win32::System::Threading::*;
     let name = crate::util::wide("Local\\GimboViewer-files");
     unsafe {
         let h = CreateMutexW(None, false, windows::core::PCWSTR(name.as_ptr())).ok()?;
-        let r = WaitForSingleObject(h, 2000);
+        let r = WaitForSingleObject(h, ms);
         if r == windows::Win32::Foundation::WAIT_OBJECT_0 || r == windows::Win32::Foundation::WAIT_ABANDONED {
             Some(FilesLock(h))
         } else {
@@ -629,21 +633,30 @@ fn merge_recent(mine: &[Recent], disk: &[Recent], cleared: u64, seen: &[(String,
 /// other windows wrote and becomes that: what they added is now seen here, and a second save
 /// must not drop it as "already seen, not in this list".
 pub fn save_recent(mine: &mut Vec<Recent>, all: bool) {
-    save_recent_with(mine, all, true);
+    save_recent_with(mine, all);
 }
 
-/// The same while the program goes on (every minute during a film): not waited for until it is
-/// on the disk, which on a slow disk would hold up the picture.
+/// The same while the program goes on (every minute during a film): skipped when another window
+/// is saving just now (waiting for it would hold up the picture), tried again later.
 pub fn save_recent_quick(mine: &mut Vec<Recent>) {
-    save_recent_with(mine, false, false);
-}
-
-fn save_recent_with(mine: &mut Vec<Recent>, all: bool, synced: bool) {
     if test_run() {
         return;
     }
+    if let Some(lock) = lock_files_within(100) {
+        save_recent_locked(mine, false, Some(lock));
+    }
+}
+
+fn save_recent_with(mine: &mut Vec<Recent>, all: bool) {
+    if test_run() {
+        return;
+    }
+    let lock = lock_files();
+    save_recent_locked(mine, all, lock);
+}
+
+fn save_recent_locked(mine: &mut Vec<Recent>, all: bool, _other_windows_wait: Option<FilesLock>) {
     let mut seen = RECENT_SEEN.lock().unwrap();
-    let _other_windows_wait = lock_files();
     let (mut list, cleared) = if all {
         // the other windows drop what they had from before
         (mine.clone(), unix_now())
@@ -660,7 +673,9 @@ fn save_recent_with(mine: &mut Vec<Recent>, all: bool, synced: bool) {
     for r in &list {
         t.push_str(&format!("{}\t{:.1}\t{:.1}\t{}\t{}\t{}\n", r.when, r.pos, r.duration, r.aid, r.sid, r.path));
     }
-    write_atomic(&recent_path(), t.as_bytes(), synced);
+    // always on the disk before it replaces the old one: a power cut right after must not leave
+    // the history empty
+    write_atomic(&recent_path(), t.as_bytes(), true);
     *mine = list;
 }
 

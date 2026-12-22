@@ -2508,9 +2508,10 @@ impl App {
                 };
                 for p in ask {
                     let alive = std::path::Path::new(&p).exists();
-                    // repaint only when the card changes (a path not answered yet showed as there)
-                    let before = out.lock().unwrap().insert(p, alive).unwrap_or(true);
-                    if before != alive {
+                    // repaint when the card changes, and once a path first answers (a network path
+                    // only asks for its picture then)
+                    let before = out.lock().unwrap().insert(p, alive);
+                    if before != Some(alive) {
                         repaint();
                     }
                 }

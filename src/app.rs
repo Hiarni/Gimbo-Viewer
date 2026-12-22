@@ -1522,8 +1522,9 @@ impl App {
     /// The archive is unpacked: its pictures (and the rest) become the list.
     pub fn on_archive(&mut self) {
         while let Ok((arc, r)) = self.arc_rx.try_recv() {
-            // a folder opened meanwhile is being read: it takes the window, unless it brings nothing
-            if self.opening_dir.is_some() {
+            // a folder or network file opened meanwhile is on its way: it takes the window,
+            // unless it brings nothing
+            if self.opening_dir.is_some() || self.reaching.is_some() {
                 self.later.push(Later::Archive((arc, r)));
                 continue;
             }
@@ -1532,8 +1533,7 @@ impl App {
     }
 
     fn archive_done(&mut self, arc: PathBuf, r: Result<(PathBuf, Vec<Entry>), String>) {
-        // (a network file opened meanwhile wins)
-        if self.cur.as_ref().map(|c| &c.path) != Some(&arc) || self.reaching.is_some() {
+        if self.cur.as_ref().map(|c| &c.path) != Some(&arc) {
             return;
         }
         match r {
@@ -2171,9 +2171,10 @@ impl App {
         } else if util::on_network(arg) {
             // a sleeping NAS takes seconds to answer: woken by a worker, the window goes on;
             // what is opened now wins over a folder still being read
+            // (what waits for it stays: a song that ended, an archive unpacked; it goes on if the
+            // network file does not come)
             self.reaching = Some(PathBuf::from(arg));
             self.opening_dir = None;
-            self.later.clear();
             self.osd(tx("Wird geöffnet …", "Opening …"), '\u{E8B7}');
             // said again while it takes (a NAS may need a quarter of a minute to wake)
             unsafe {
@@ -2527,7 +2528,7 @@ impl App {
     fn leave_current(&mut self) {
         if let Some(cur) = &self.cur {
             // (not one from an archive: its unpacked copy goes away with the cache)
-            if self.mode == Mode::Player && !self.play.still && self.play.loaded && !self.in_archive(&cur.path) {
+            if self.mode == Mode::Player && !self.play.still && self.play.loaded && !from_cache(&cur.path) {
                 let key = cur.url.clone().unwrap_or_else(|| cur.path.to_string_lossy().into_owned());
                 let list = self.play.entries > 1;
                 let pos = if self.play.eof || list { 0.0 } else { self.play.time };
@@ -3981,7 +3982,7 @@ impl App {
         let audio = !self.play.has_video;
         let next = if audio { self.s.next_audio } else { self.s.next_video };
         // (not one from an archive: its unpacked copy goes away with the cache)
-        if let Some(c) = self.cur.as_ref().filter(|c| self.s.history && !self.in_archive(&c.path)) {
+        if let Some(c) = self.cur.as_ref().filter(|c| self.s.history && !from_cache(&c.path)) {
             let key = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
             settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
         }
@@ -5323,7 +5324,7 @@ impl App {
             let t = t.trim().trim_matches('"').to_string();
             if media::is_url(&t) {
                 self.open_url(t);
-            } else if util::on_network(&t) || Path::new(&t).exists() {
+            } else if Path::new(&t).is_absolute() && (util::on_network(&t) || Path::new(&t).exists()) {
                 self.open_arg(&t);
             } else {
                 self.osd(tx("In der Zwischenablage ist kein Link und keine Datei", "The clipboard holds no link or file"), '\u{E783}');
@@ -5929,6 +5930,12 @@ fn unregister_note(note: &std::sync::atomic::AtomicIsize) {
             let _ = windows::Win32::UI::WindowsAndMessaging::UnregisterDeviceNotification(windows::Win32::UI::WindowsAndMessaging::HDEVNOTIFY(n as *mut _));
         }
     }
+}
+
+/// A file unpacked from an archive (into the cache), whether or not the archive is still open:
+/// it goes away with the cache, so it is never remembered.
+fn from_cache(p: &Path) -> bool {
+    p.starts_with(util::cache_dir().join("archive"))
 }
 
 pub fn canonical(arg: &str) -> PathBuf {

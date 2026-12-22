@@ -4507,6 +4507,10 @@ impl App {
         if !self.s.seek_preview || c.url.is_some() || !self.play.has_video || self.play.dw <= 0 || self.play.dh <= 0 || self.play.still {
             return false;
         }
+        // a playlist: the file is the list, whose first entry would answer for every one
+        if self.play.entries > 1 {
+            return false;
+        }
         let Some(path) = self.seek_path() else { return false };
         let w = 192u32;
         let h = ((w as f64 * self.play.dh as f64 / self.play.dw as f64).round() as u32).clamp(48, 192) & !1;

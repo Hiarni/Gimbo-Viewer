@@ -965,7 +965,7 @@ pub fn send_open(hwnd: HWND, arg: &str) -> bool {
 
 fn patterns(kinds: &[media::Kind]) -> String {
     let mut v: Vec<String> = Vec::new();
-    for e in all_exts() {
+    for e in media::media_exts() {
         if kinds.contains(&media::kind_of_ext(e)) {
             v.push(format!("*.{e}"));
         }
@@ -973,19 +973,6 @@ fn patterns(kinds: &[media::Kind]) -> String {
     v.join(";")
 }
 
-fn all_exts() -> Vec<&'static str> {
-    // every extension the program knows, collected from the kind table
-    const ALL: &[&str] = &[
-        "jpg", "jpeg", "jpe", "jfif", "png", "bmp", "dib", "gif", "tif", "tiff", "ico", "cur", "dds", "webp", "heic", "heif", "hif", "avif", "jxl",
-        "jxr", "wdp", "hdp", "arw", "cr2", "cr3", "crw", "nef", "nrw", "orf", "raf", "rw2", "dng", "pef", "srw", "3fr", "erf", "kdc", "mrw", "sr2",
-        "srf", "x3f", "svg", "tga", "psd", "exr", "hdr", "qoi", "pcx", "pbm", "pgm", "ppm", "pnm", "pam", "sgi", "jp2", "j2k", "apng", "mkv", "mp4",
-        "m4v", "mov", "avi", "wmv", "webm", "flv", "ts", "m2ts", "mts", "mpg", "mpeg", "vob", "ogv", "3gp", "3g2", "asf", "rm", "rmvb", "divx",
-        "f4v", "mxf", "y4m", "hevc", "h264", "av1", "ivf", "m3u", "m3u8", "pls", "cue", "mp3", "flac", "m4a", "m4b", "aac", "ogg", "oga", "opus",
-        "wav", "wma", "ape", "wv", "alac", "aiff", "aif", "dsf", "dff", "mka", "ac3", "eac3", "dts", "tta", "mpc", "mp2", "caf", "amr", "au", "spx",
-        "w64", "tak", "mod", "xm", "it", "s3m",
-    ];
-    ALL.to_vec()
-}
 
 /// File (or folder) picker.
 pub fn open_dialog(hwnd: HWND, folder: bool) -> Option<PathBuf> {

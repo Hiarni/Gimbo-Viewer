@@ -70,6 +70,11 @@ const AUDIO: &[&str] = &[
 /// Playlists play through mpv like a video.
 const LIST: &[&str] = &["m3u", "m3u8", "pls", "cue", "xspf"];
 
+/// Every picture, video, song and playlist extension the program knows (for the file dialog).
+pub fn media_exts() -> impl Iterator<Item = &'static str> {
+    [IMAGE, MPV_IMAGE, &["svg", "svgz"], VIDEO, AUDIO, LIST].into_iter().flatten().copied()
+}
+
 pub fn kind_of_ext(ext: &str) -> Kind {
     if IMAGE.contains(&ext) {
         Kind::Image
@@ -330,6 +335,16 @@ mod tests {
         // gone: not taken as an empty folder
         let _ = std::fs::remove_dir_all(&d);
         assert!(list_folder_whole(&d, Sort::Name).is_err());
+    }
+
+    #[test]
+    fn the_file_dialog_offers_every_media_type() {
+        // the "All media" filter is built from this: each one must land in one of its kinds
+        let n = media_exts().filter(|e| matches!(kind_of_ext(e), Kind::Image | Kind::Svg | Kind::MpvImage | Kind::Video | Kind::Audio)).count();
+        assert_eq!(n, media_exts().count());
+        for e in ["wtv", "qt", "m2t", "weba", "xspf", "aifc", "svgz", "iiq", "pfm", "jpx"] {
+            assert!(media_exts().any(|x| x == e), "{e}");
+        }
     }
 
     #[test]

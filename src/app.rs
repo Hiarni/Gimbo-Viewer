@@ -557,6 +557,8 @@ pub struct Ui {
     pub tfmt: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
     /// when the last double click came (a third click marks the line)
     pub last_dbl: f64,
+    /// when a recent entry was last removed: its double lands on what moved under the mouse
+    pub recent_removed: f64,
     /// wheel turned but not yet a whole notch (touchpads and fine wheels send small steps)
     pub wheel_acc: f32,
     /// when a click opened a file or closed a layer: the second half of a double click there
@@ -896,6 +898,7 @@ impl App {
                 tlay: (0.0, 1.0, false),
                 tfmt: None,
                 last_dbl: 0.0,
+                recent_removed: 0.0,
                 wheel_acc: 0.0,
                 view_click: 0.0,
                 pdf_rects: Vec::new(),
@@ -2176,7 +2179,11 @@ impl App {
                         }
                         found = Some(i);
                         // still being read under the old name: read again under the new one
-                        gone = matches!(self.doc, Some(Doc::Busy(_))) || (self.mode == Mode::Svg && self.svg.is_none()) || self.turning.as_ref() == Some(&cur_path);
+                        // (a Windows preview still starting is dropped under the old name: shown again)
+                        gone = matches!(self.doc, Some(Doc::Busy(_)))
+                            || (self.mode == Mode::Svg && self.svg.is_none())
+                            || (self.mode == Mode::Doc && self.doc.is_none())
+                            || self.turning.as_ref() == Some(&cur_path);
                     }
                 }
                 if found.is_none() {

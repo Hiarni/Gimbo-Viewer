@@ -3881,6 +3881,11 @@ impl App {
         if util::now() - self.ui.view_click < unsafe { GetDoubleClickTime() }.clamp(200, 900) as f64 / 1000.0 {
             return;
         }
+        // the second click of a quick removal: the next × still removes (a click of its own),
+        // the empty space where the last entry was is no double click on the window
+        if h == Hit::None && util::now() - self.ui.recent_removed < unsafe { GetDoubleClickTime() }.clamp(200, 900) as f64 / 1000.0 {
+            return;
+        }
         // between the tiles of the overview nothing behind it is meant
         if h == Hit::None && self.grid.is_some() {
             return;
@@ -4127,6 +4132,7 @@ impl App {
                 }
             }
             Hit::RecentRemove(i) => {
+                self.ui.recent_removed = util::now();
                 if i < self.recent.len() {
                     crate::settings::forget_recent(&mut self.recent, i);
                     crate::settings::save_recent(&mut self.recent, false);

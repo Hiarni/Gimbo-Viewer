@@ -63,7 +63,7 @@ pub enum Read {
     /// when it did not answer
     Reached(Option<PathBuf>),
     /// what a disc image holds: a film (true), files (false), or unreadable (none)
-    Disc(Option<bool>),
+    Disc(Option<bool>, u64),
     /// a read given up because another file was shown meanwhile (nothing to say)
     Stale,
 }
@@ -801,6 +801,8 @@ pub struct App {
     saving_as: Option<PathBuf>,
     /// the newest Ctrl+C: an older copy that finishes later must not replace it
     copy_seq: u64,
+    /// the disc image read that is still wanted (an older one coming late opens nothing twice)
+    disc_seq: u64,
     /// the number of the video still being written
     frame_seq: u64,
     /// where the stills being written by mpv go: for the clipboard, to keep
@@ -1048,6 +1050,7 @@ impl App {
             turning: None,
             saving_as: None,
             copy_seq: 0,
+            disc_seq: 0,
             frame_seq: 0,
             frame_copy: None,
             frame_save: None,
@@ -1286,16 +1289,20 @@ impl App {
                         None => self.fail(tx("Diese Schriftdatei kann Windows nicht lesen", "Windows cannot read this font file").into()),
                     }
                 }
-                Read::Disc(film) if is_cur && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) => match film {
-                    Some(true) => {
-                        self.doc = None;
-                        self.play_av(path.to_string_lossy().into_owned(), false);
+                Read::Disc(film, seq) if is_cur && seq == self.disc_seq && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) => {
+                    // taken: an older read of the same image coming later starts nothing again
+                    self.disc_seq += 1;
+                    match film {
+                        Some(true) => {
+                            self.doc = None;
+                            self.play_av(path.to_string_lossy().into_owned(), false);
+                        }
+                        Some(false) if self.s.archives => self.open_archive(&path),
+                        Some(false) => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),
+                        // not read (a NAS that did not answer): never unpacked as files on a guess
+                        None => self.fail(tx("Das Abbild ließ sich nicht lesen", "The disc image could not be read").into()),
                     }
-                    Some(false) if self.s.archives => self.open_archive(&path),
-                    Some(false) => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),
-                    // not read (a NAS that did not answer): never unpacked as files on a guess
-                    None => self.fail(tx("Das Abbild ließ sich nicht lesen", "The disc image could not be read").into()),
-                },
+                }
                 Read::Rows(rows) if is_cur => {
                     self.file_rows = Some((path, util::now(), rows));
                     self.redraw();
@@ -1321,7 +1328,9 @@ impl App {
         self.svg = None;
         self.mode = Mode::Doc;
         self.doc = Some(Doc::Busy(tx("Wird geöffnet …", "Opening …").into()));
-        self.read_in_background(path, |p| Read::Disc(media::iso_read(p).map(|k| k.is_some())));
+        self.disc_seq += 1;
+        let seq = self.disc_seq;
+        self.read_in_background(path, move |p| Read::Disc(media::iso_read(p).map(|k| k.is_some()), seq));
         self.redraw();
     }
 

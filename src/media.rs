@@ -298,12 +298,11 @@ pub fn disc(path: &Path) -> Option<(&'static str, PathBuf)> {
 /// What an .iso holds: a DVD ("dvd"), a Blu-ray ("bd"), or neither (Some(None)); None when it
 /// could not be read. It reads up to 8 MB: asked first on a worker (a NAS), then known.
 pub fn iso_read(path: &Path) -> Option<Option<&'static str>> {
-    // opening an image asks twice (which way to open it, then how to play it): read once
-    static LAST: std::sync::Mutex<Option<(PathBuf, Option<&'static str>)>> = std::sync::Mutex::new(None);
-    if let Some((p, kind)) = LAST.lock().unwrap().as_ref() {
-        if p == path {
-            return Some(*kind);
-        }
+    // opening an image asks twice (which way to open it, on a worker, then how to play it, in
+    // the window): read once; a few kept, so another image opened meanwhile does not push it out
+    static LAST: std::sync::Mutex<Vec<(PathBuf, Option<&'static str>)>> = std::sync::Mutex::new(Vec::new());
+    if let Some((_, kind)) = LAST.lock().unwrap().iter().find(|(p, _)| p == path) {
+        return Some(*kind);
     }
     // the folder names stand in the directory records near the start (ISO 9660 and UDF alike)
     let read = (|| {
@@ -324,7 +323,12 @@ pub fn iso_read(path: &Path) -> Option<Option<&'static str>> {
     // only an answer is remembered: a drive that did not wake in time is asked again next time
     let kind = read.flatten();
     if read.is_some() {
-        *LAST.lock().unwrap() = Some((path.to_path_buf(), kind));
+        let mut last = LAST.lock().unwrap();
+        last.retain(|(p, _)| p != path);
+        if last.len() >= 16 {
+            last.remove(0);
+        }
+        last.push((path.to_path_buf(), kind));
     }
     read
 }
@@ -445,7 +449,9 @@ mod tests {
         assert_eq!(iso_read(&d.join("film.iso")), Some(Some("dvd")));
         std::fs::write(d.join("daten.iso"), b"....DATEN....").unwrap();
         assert_eq!(iso_read(&d.join("daten.iso")), Some(None));
+        // the film is still known after another image was read (playing it asks again, in the window)
         let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(iso_read(&d.join("film.iso")), Some(Some("dvd")));
         assert_eq!(kind_of(Path::new("a.STL")), Kind::Model);
     }
 

@@ -43,6 +43,8 @@ pub const WM_DUPES: u32 = WM_APP + 14;
 pub const WM_OCR: u32 = WM_APP + 15;
 /// a file read in the background is there (text, SVG, the info panel's file rows)
 pub const WM_READ: u32 = WM_APP + 16;
+/// the mouse was taken away mid-drag (Alt+Tab, Windows key, a dialog)
+pub const WM_LOST: u32 = WM_APP + 17;
 
 /// What a background read brought.
 pub enum Read {

@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_INTERPOLATION_MODE, D2D1_INTERPOLATION_MODE_CUBIC, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetDoubleClickTime, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::*;
@@ -3768,6 +3768,24 @@ impl App {
             }
             _ => {}
         }
+        self.redraw();
+    }
+
+    /// The mouse went elsewhere mid-drag (no button-up will come): the drag ends where it is,
+    /// or every later move would go on seeking, turning or scrolling.
+    pub fn on_capture_lost(&mut self) {
+        if unsafe { GetCapture() } == self.hwnd || (!self.ui.down && self.ui.drag == Drag::None) {
+            return;
+        }
+        let drag = std::mem::replace(&mut self.ui.drag, Drag::None);
+        self.ui.down = false;
+        self.ui.pressed = Hit::None;
+        if drag == Drag::Seek {
+            let r = self.ui.seek_rect;
+            let f = ((self.ui.mx - r.left) / gfx::rw(&r)).clamp(0.0, 1.0) as f64;
+            self.seek_abs(f * self.play.duration, true);
+        }
+        self.update_cursor();
         self.redraw();
     }
 

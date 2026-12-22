@@ -2056,6 +2056,8 @@ impl App {
     // ============================================================ pictures
 
     fn stop_player(&mut self) {
+        // a file waiting for the player to load is not wanted any more either
+        self.pending_av = None;
         if let Some(m) = &self.mpv {
             if self.mode == Mode::Player {
                 m.command(&["stop"]);
@@ -2974,7 +2976,8 @@ impl App {
                 }
                 self.mpv = Some(m);
                 self.mpv_state = MpvState::Ready;
-                if let Some((url, still, start)) = self.pending_av.take() {
+                // only if the file asked for is still the one shown
+                if let Some((url, still, start)) = self.pending_av.take().filter(|_| self.mode == Mode::Player) {
                     self.load_av(&url, still, start);
                 }
             }

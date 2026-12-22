@@ -532,7 +532,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_GETMINMAXINFO => {
                 let mmi = &mut *(lp.0 as *mut MINMAXINFO);
                 let s = dpi_scale(hwnd);
-                mmi.ptMinTrackSize = POINT { x: (480.0 * s) as i32, y: (300.0 * s) as i32 };
+                // picture in picture goes down to its small size (320 × 200): the usual minimum
+                // would make it larger than set and push it past the screen edge
+                let pip = app().is_some_and(|a| a.pip.is_some());
+                let (mw, mh) = if pip { (200.0, 112.0) } else { (480.0, 300.0) };
+                mmi.ptMinTrackSize = POINT { x: (mw * s) as i32, y: (mh * s) as i32 };
                 return LRESULT(0);
             }
             WM_DPICHANGED => {

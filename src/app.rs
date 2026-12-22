@@ -3042,6 +3042,9 @@ impl App {
                     '|' => self.on_wheel(-120.0, 400.0, 200.0, false),
                     // the wheel tilted right (a document wider than the window moves)
                     // (waits until a frame has measured how far it sticks out)
+                    // picture in picture (waits for the video)
+                    'µ' if self.play.dw == 0 => self.keys.push('µ'),
+                    'µ' => win::toggle_pip(self),
                     '@' if self.doc_hmax <= 0.0 => self.keys.push('@'),
                     '@' => self.on_hwheel(600.0),
                     // the info panel at the edge: the mouse at the right edge

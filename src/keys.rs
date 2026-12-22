@@ -291,7 +291,8 @@ pub fn decode(t: &str) -> Option<Combo> {
 
 /// Keys that cannot be given to an action: modifiers alone, Esc (always leaves), Alt, Windows key.
 pub fn assignable(vk: u16) -> bool {
-    !matches!(vk, 0x10 | 0x11 | 0x12 | 0x1B | 0x5B | 0x5C | 0xA0..=0xA5 | 0x14 | 0x90 | 0x91)
+    // (0xFF: a key without its own code, some Fn and media keys; saved it would not load again)
+    !matches!(vk, 0 | 0x10 | 0x11 | 0x12 | 0x1B | 0x5B | 0x5C | 0xA0..=0xA5 | 0x14 | 0x90 | 0x91 | 0xFF..)
 }
 
 #[cfg(test)]
@@ -361,6 +362,18 @@ mod tests {
             s.keys_off.insert("flip".into());
         });
         assert!(matches!(translate(&s, shift), Turn::Key(c) if c == shift));
+    }
+
+    #[test]
+    fn every_key_that_can_be_given_loads_again() {
+        for vk in 0..=0x1FFu16 {
+            if assignable(vk) {
+                for (ctrl, shift) in [(false, false), (true, true)] {
+                    let c = Combo { vk, ctrl, shift };
+                    assert_eq!(decode(&encode(c)), Some(c), "{vk:#x}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -4705,10 +4705,15 @@ impl App {
             self.leave_current();
             self.stop_player();
         }
+        // a Windows preview (Word, PDF …) keeps its file open as long as it shows it
+        let closed = is_cur && self.mode == Mode::Doc;
+        if closed {
+            self.close_doc();
+        }
         if !win::recycle(path) {
             self.osd(tx("Nicht gelöscht", "Not deleted"), '\u{E783}');
-            // declined (no recycle bin there) or failed: the file plays on where it was
-            if stopped {
+            // declined (no recycle bin there) or failed: the file plays on (is shown) where it was
+            if stopped || closed {
                 self.go_to(self.idx);
             }
             return;

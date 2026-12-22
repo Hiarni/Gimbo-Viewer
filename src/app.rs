@@ -1236,7 +1236,8 @@ impl App {
                                 // for it is listed now
                                 for l in waiting {
                                     if let Later::Relist(d) = l {
-                                        if self.cur.as_ref().and_then(|c| c.path.parent()) == Some(d.as_path()) {
+                                        // (not when open_path lists that folder itself)
+                                        if self.list_dir.as_deref() == Some(d.as_path()) && self.opening_dir.is_none() {
                                             self.list_in_background(d, true);
                                         }
                                     }
@@ -2023,10 +2024,13 @@ impl App {
     fn doc_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
         // still being read: paging goes on to the next file; keys that mean something else in
         // the text (start, end, up, down, copy, mark all) do nothing yet instead of leaving it
-        if self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) {
+        // (a text only: a model, font or archive on its way takes these keys as it will once open)
+        let text = self.cur.as_ref().is_some_and(|c| c.kind == Kind::Text);
+        if self.mode == Mode::Doc && text && matches!(self.doc, Some(Doc::Busy(_))) {
+            let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
             return match k {
                 VK_HOME | VK_END | VK_UP | VK_DOWN => true,
-                VK_C | VK_A => ctrl,
+                VK_C | VK_A => ctrl && !shift,
                 _ => false,
             };
         }

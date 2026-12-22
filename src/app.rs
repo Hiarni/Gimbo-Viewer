@@ -2126,7 +2126,10 @@ impl App {
                 let new: Vec<usize> = (0..list.len()).filter(|&i| !old.contains(&list[i].path)).collect();
                 if let &[i] = &new[..] {
                     // a rename keeps size and time; a new file arriving as the old one goes does not
-                    let same = self.cur.as_ref().is_some_and(|c| c.size == list[i].size && c.mtime == list[i].mtime);
+                    // (compared with the last listing too: a file saved meanwhile has new ones)
+                    let (size, mtime) = (list[i].size, list[i].mtime);
+                    let same = self.cur.as_ref().is_some_and(|c| c.size == size && c.mtime == mtime)
+                        || self.list.iter().any(|o| o.path == cur_path && o.size == size && o.mtime == mtime);
                     if list[i].kind == ck && same {
                         let to = list[i].path.clone();
                         for p in self.pics.iter_mut().filter(|p| p.path == cur_path) {

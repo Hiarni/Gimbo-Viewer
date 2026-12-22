@@ -239,8 +239,10 @@ pub struct PdfView {
     pub ocr_asked: std::collections::HashSet<u32>,
     /// the hint that text can be marked was shown
     pub ocr_told: bool,
-    /// pages the graphics card had no room for, and when they may be asked for again
+    /// pages the graphics card had no room for, and when they may be asked for again; how
+    /// often each failed (the wait doubles, so a card that stays full is not asked every moment)
     pub failed: Vec<((u32, u32), f64)>,
+    pub tries: HashMap<(u32, u32), i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -1576,7 +1578,7 @@ impl App {
         match crate::pdf::open(path.to_path_buf(), self.pdf_next, self.pdf_tx.clone(), self.hwnd, WM_PDF) {
             Ok(pdf) => {
                 self.ui.tsel = None;
-                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, keep: 24, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false, failed: Vec::new() }));
+                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, keep: 24, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false, failed: Vec::new(), tries: HashMap::new() }));
                 self.redraw();
             }
             Err(e) => self.pdf_failed(path, e),
@@ -1645,10 +1647,13 @@ impl App {
             // asked again at once it would be rendered again every frame, round and round
             if let Some(b) = self.gfx.as_ref().and_then(|g| g.bitmap(p.width, p.h, p.width * 4, &p.pixels, true)) {
                 v.asked.remove(&(p.index, p.width));
+                v.tries.remove(&(p.index, p.width));
                 v.bmps.insert(p.index, (p.width, b));
                 any = true;
             } else {
-                v.failed.push(((p.index, p.width), util::now() + 2.0));
+                let n = v.tries.entry((p.index, p.width)).or_insert(0);
+                *n += 1;
+                v.failed.push(((p.index, p.width), util::now() + (2.0 * 2f64.powi(*n - 1)).min(30.0)));
                 retry = true;
             }
             // far pages make room (about 24 pages at a time)
@@ -3196,8 +3201,10 @@ impl App {
             self.ensure_mpv();
         }
         // PDF pages that found no room in graphics memory are tried again after a moment
+        // (only while the PDF is drawn: hidden behind the overview or minimised, it waits)
+        let drawn = self.mode == Mode::Doc && self.grid.is_none() && !unsafe { IsIconic(self.hwnd) }.as_bool();
         let pdf_retry = match &self.doc {
-            Some(Doc::Pdf(v)) if !v.failed.is_empty() => {
+            Some(Doc::Pdf(v)) if drawn && !v.failed.is_empty() => {
                 if v.failed.iter().any(|(_, t)| *t <= now) {
                     self.redraw();
                 }

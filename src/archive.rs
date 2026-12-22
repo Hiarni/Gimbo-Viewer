@@ -40,26 +40,27 @@ fn listed_size(list: &str) -> u64 {
     list.lines().filter_map(|l| l.split_whitespace().nth(4)?.parse::<u64>().ok()).fold(0, u64::saturating_add)
 }
 
-/// The ordinary files in the list (not folders or links).
-fn listed_files(list: &str) -> usize {
-    list.lines().filter(|l| l.starts_with('-')).count()
+/// The name of a list entry (after mode, links, owner, group, size and the three date fields).
+fn listed_name(line: &str) -> Option<&str> {
+    let mut rest = line;
+    for _ in 0..8 {
+        rest = rest.trim_start();
+        rest = &rest[rest.find(char::is_whitespace)?..];
+    }
+    rest.strip_prefix(' ').filter(|n| !n.is_empty())
 }
 
-/// The files unpacked into `dir` (our own marks aside).
-fn files_in(dir: &Path) -> usize {
-    let mut n = 0;
-    let mut todo = vec![dir.to_path_buf()];
-    while let Some(d) = todo.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            match e.file_type() {
-                Ok(t) if t.is_dir() => todo.push(e.path()),
-                Ok(_) if !e.file_name().to_string_lossy().starts_with(".gimbo-") => n += 1,
-                _ => {}
-            }
+/// Whether every ordinary file in the list (not folders or links) came out into `dir` whole: a
+/// file cut off while it was written (the network dropped out) is shorter; one tar could not
+/// write at all (a password) stays empty.
+fn came_out_whole(list: &str, dir: &Path) -> bool {
+    list.lines().filter(|l| l.starts_with('-')).all(|l| {
+        let size = l.split_whitespace().nth(4).and_then(|n| n.parse::<u64>().ok());
+        match (size, listed_name(l)) {
+            (Some(size), Some(name)) => std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() == size || m.len() == 0),
+            _ => false,
         }
-    }
-    n
+    })
 }
 
 fn unreadable() -> String {
@@ -70,24 +71,24 @@ fn unreadable() -> String {
 /// bytes look like: a few KB can unpack to many GB (a zip can carry "ustar" where a tar has it,
 /// a tar can hold sparse entries); a plain tar lists quickly, header to header.
 /// The size unpacked, and when the whole archive could be listed (else it is cut off or
-/// damaged after what was listed) the number of files in it.
-fn unpacked_size(archive: &Path) -> Result<(u64, Option<usize>), String> {
+/// damaged after what was listed) the list.
+fn unpacked_size(archive: &Path) -> Result<(u64, Option<String>), String> {
     // a broken archive unpacks what comes before the damage: count that; one that lists
     // nothing at all is not unpacked blind (it could be any size)
     let Some((list, whole)) = util::tar_list(archive) else { return Err(unreadable()) };
     if !whole && list.trim().is_empty() {
         return Err(unreadable());
     }
-    Ok((listed_size(&list), whole.then(|| listed_files(&list))))
+    Ok((listed_size(&list), whole.then_some(list)))
 }
 
 /// All archives in the cache together: the oldest give way past this.
 const MAX_CACHE: u64 = 8 << 30;
 
-/// Whether the archive may be unpacked (and, listed whole, its number of files), or why not:
+/// Whether the archive may be unpacked (and, listed whole, its list), or why not:
 /// too large for the cache or the drive. Older archives in the cache make room first (`keep`
 /// is this one's own folder).
-fn may_unpack(archive: &Path, keep: &Path) -> Result<Option<usize>, String> {
+fn may_unpack(archive: &Path, keep: &Path) -> Result<Option<String>, String> {
     let (size, whole) = unpacked_size(archive)?;
     if size <= MAX_UNPACKED {
         make_room(&util::cache_dir().join("archive"), size, keep, MAX_CACHE);
@@ -218,7 +219,7 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                 // every file listed came out all the same (not so when the network dropped out
                 // while unpacking, after the list was read whole)
                 let got = walk(&work, &archive).first().is_some();
-                let complete = untarred || (got && listed.is_some_and(|n| files_in(&work) >= n));
+                let complete = untarred || (got && listed.as_deref().is_some_and(|l| came_out_whole(l, &work)));
                 // this window's own: another one may be showing its own part of the archive
                 let partial = dir.with_extension(format!("partial{}", std::process::id()));
                 if !complete && got {
@@ -347,17 +348,24 @@ mod tests {
     }
     #[test]
     fn files_from_the_list() {
-        let list = "-rw-r--r--  0 0      0        3000 Jan 01  1970 01.jpg\nhrw-r--r--  0 0      0           0 Jan 01  1970 link.jpg link to fehlt.jpg\ndrwxr-xr-x  0 0      0           0 Jan 01  1970 sub/\n-rw-r--r--  0 0      0        3000 Jan 01  1970 sub/02.jpg\n";
-        assert_eq!(listed_files(list), 2);
-        // a page missing after unpacking (the network dropped out): not complete
+        let list = "-rw-r--r--  0 0      0        3000 Jan 01  1970 01.jpg\nhrw-r--r--  0 0      0           0 Jan 01  1970 link.jpg link to fehlt.jpg\ndrwxr-xr-x  0 0      0           0 Dez 24 12:00 sub/\n-rw-r--r--  0 0      0           4 Dez 24 12:00 sub/zwei  Seiten.jpg\n";
+        assert_eq!(listed_name(list.lines().next().unwrap()), Some("01.jpg"));
+        assert_eq!(listed_name(list.lines().nth(3).unwrap()), Some("sub/zwei  Seiten.jpg"));
         let d = std::env::temp_dir().join("gimbo-files-in");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("sub")).unwrap();
-        std::fs::write(d.join("01.jpg"), b"x").unwrap();
-        std::fs::write(d.join(DONE), b"1").unwrap();
-        assert_eq!(files_in(&d), 1);
-        std::fs::write(d.join("sub").join("02.jpg"), b"x").unwrap();
-        assert_eq!(files_in(&d), 2);
+        // a page missing (the network dropped out before it): not whole
+        std::fs::write(d.join("01.jpg"), vec![1u8; 3000]).unwrap();
+        assert!(!came_out_whole(list, &d));
+        // cut off while written: not whole
+        std::fs::write(d.join("sub").join("zwei  Seiten.jpg"), b"ab").unwrap();
+        assert!(!came_out_whole(list, &d));
+        // all there (the link tar could not make does not count)
+        std::fs::write(d.join("sub").join("zwei  Seiten.jpg"), b"abcd").unwrap();
+        assert!(came_out_whole(list, &d));
+        // one tar could not write at all stays empty: whole
+        std::fs::write(d.join("01.jpg"), b"").unwrap();
+        assert!(came_out_whole(list, &d));
         let _ = std::fs::remove_dir_all(&d);
     }
 

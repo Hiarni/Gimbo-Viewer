@@ -12,6 +12,66 @@
 
 </div>
 
+## 1.6.0
+
+- Adjustable interface size: automatic to suit the screen or fixed from 100 to 175 %, in the settings also with Ctrl+wheel
+- Larger settings window that stays fully readable even in a very small window
+- Correct colours: iPhone photos (Display P3), Adobe RGB pictures, 16-bit PNG, WebP, AVIF and HEIC with their own colour profile are converted, also when copying and saving
+- Network drives: files keep their drive letter, history and resume no longer appear twice
+- Plus 42 fixes from two rounds of review
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-42.svg" alt="42 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | SVG thumbnails show the whole picture with scaling above 100 % |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Compare: linked zoom shows the same spot also when the left picture is turned |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Turned PNG and BMP keep the download mark, hidden flag and rights; BMP can be turned losslessly again |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | The slideshow waits while a menu, the delete question, cropping or the overview is open |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Turning or mirroring drops the crop frame instead of saving the wrong part |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Compare: the pinned picture keeps its turn |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Thumbnails are the right way up also when shown for the first time |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | After a comparison the video fills the whole window again |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Started with an unreachable video, the viewer still uses the graphics card afterwards |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | On processors without AVX2 a message appears instead of a crash |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | After the media key Stop, playback goes on at the old place |
+| <picture><img src="https://img.shields.io/badge/Music-E879F9?style=flat-square" alt="Music"></picture> | Album covers no longer take graphics memory twice |
+| <picture><img src="https://img.shields.io/badge/Texts-06B6D4?style=flat-square" alt="Texts"></picture> | "Copy text in the picture" reads the picture turned and mirrored as shown |
+| <picture><img src="https://img.shields.io/badge/Documents-14B8A6?style=flat-square" alt="Documents"></picture> | In folders with only documents, all kinds stay in the list after a change |
+| <picture><img src="https://img.shields.io/badge/Documents-14B8A6?style=flat-square" alt="Documents"></picture> | Switching off "Browse documents too" works at once, also while a document is open |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | A file from an archive opens read-only in other programs, changes no longer get lost silently; as wallpaper it gets a lasting copy |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | An archive can be deleted while it is still opening; the first page appears a little sooner |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | A film from an archive paused for long stays in the cache |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Saving from an archive inside an archive, and video stills from it, goes next to the archive on the disk, no longer into the cache |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Paging quickly through large 3D models no longer reads all of them at once |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Models with very many faces at one point open in seconds instead of minutes |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Checksum and duplicate search stop at once when cancelled, on paging and when a drive is ejected |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Setting the wallpaper and suggesting a name when saving no longer make the window wait for a slow NAS |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Files on a network drive keep their drive letter; history and resume no longer appear twice |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Paging also works when a network path was opened with different capitals |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | The overview closes when something else is opened; Del no longer hits a file out of sight |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | After deleting the playing file in the overview the next video no longer plays unseen with sound |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | Pictures viewed no longer push out the remembered places of films |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | Film images (.iso) resume at the remembered place again |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | An unreachable network folder in PATH no longer freezes the window after the start |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Size "Auto" follows Win+Shift+arrow also after moving the window with the mouse |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | Start page and playback menus show your own keys |
+| <picture><img src="https://img.shields.io/badge/Controls-8B5CF6?style=flat-square" alt="Controls"></picture> | The messages for compare and picture in picture name your own key |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | Keys switched off in two windows all stay off |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | In a narrow window the choices in the settings no longer cover the labels |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | In small windows the key question, "Own size" and the update area can be read in full |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | The list of changes scrolls smoothly, texts of earlier versions no longer overlap |
+| <picture><img src="https://img.shields.io/badge/Colours-F43F5E?style=flat-square" alt="Colours"></picture> | Photos with their own colour profile (iPhone: Display P3, cameras: Adobe RGB) show the right colours, the profile name is readable |
+| <picture><img src="https://img.shields.io/badge/Colours-F43F5E?style=flat-square" alt="Colours"></picture> | "Copy picture" and saving as BMP give the same colours as shown |
+| <picture><img src="https://img.shields.io/badge/Colours-F43F5E?style=flat-square" alt="Colours"></picture> | PNG with 16 bit or a palette, WebP, AVIF and HEIC with their own colour profile also show the right colours |
+| <picture><img src="https://img.shields.io/badge/Colours-F43F5E?style=flat-square" alt="Colours"></picture> | "Save as" writes grey and CMYK pictures as they are shown |
+| <picture><img src="https://img.shields.io/badge/Colours-F43F5E?style=flat-square" alt="Colours"></picture> | "Save as" writes the colours as shown also with colour profiles switched off |
+
+</details>
+
 ## 1.5.0
 
 - Folders, PDFs, shortcuts, disc images and files on a NAS open in the background: the window stays usable, even while a network drive wakes up

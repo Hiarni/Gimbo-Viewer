@@ -12,6 +12,66 @@
 
 </div>
 
+## 1.6.0
+
+- Größe der Oberfläche einstellbar: automatisch passend zum Bildschirm oder fest von 100 bis 175 %, in den Einstellungen auch mit Strg+Mausrad
+- Größeres Einstellungsfenster, das auch in einem sehr kleinen Fenster ganz lesbar bleibt
+- Richtige Farben: Fotos vom iPhone (Display P3), Adobe-RGB-Bilder, PNG mit 16 Bit, WebP, AVIF und HEIC mit eigenem Farbprofil werden umgerechnet, auch beim Kopieren und Speichern
+- Netzlaufwerke: Dateien behalten ihren Laufwerksbuchstaben, Verlauf und Weitermachen gibt es nicht mehr doppelt
+- Dazu 42 Fehlerbehebungen aus zwei Prüfrunden
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-42.svg" alt="42 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | SVG-Vorschaubilder zeigen bei Skalierung über 100 % das ganze Bild |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Vergleich: Der gekoppelte Zoom zeigt auch bei gedrehtem linken Bild dieselbe Stelle |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Gedrehte PNG und BMP behalten Download-Kennzeichen, Versteckt und Rechte; BMP lässt sich wieder verlustfrei drehen |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Die Diashow wartet, solange Menü, Löschfrage, Zuschnitt oder Übersicht offen ist |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Drehen oder Spiegeln verwirft den gezogenen Zuschnitt, statt den falschen Ausschnitt zu speichern |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Vergleich: Das angeheftete Bild behält seine Drehung |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Vorschaubilder stehen auch beim ersten Anzeigen richtig herum |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Nach einem Vergleich füllt das Video wieder das ganze Fenster |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Startet der Betrachter mit einem nicht erreichbaren Video, nutzt er danach trotzdem die Grafikkarte |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Auf Prozessoren ohne AVX2 erscheint eine Meldung statt eines Absturzes |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Nach der Medientaste „Stopp“ geht die Wiedergabe an der alten Stelle weiter |
+| <picture><img src="https://img.shields.io/badge/Musik-E879F9?style=flat-square" alt="Musik"></picture> | Plattencover belegen nicht mehr doppelt Grafikspeicher |
+| <picture><img src="https://img.shields.io/badge/Texte-06B6D4?style=flat-square" alt="Texte"></picture> | „Text im Bild kopieren“ liest das Bild so gedreht und gespiegelt, wie es zu sehen ist |
+| <picture><img src="https://img.shields.io/badge/Dokumente-14B8A6?style=flat-square" alt="Dokumente"></picture> | In Ordnern nur mit Dokumenten bleiben nach einer Änderung alle Arten in der Liste |
+| <picture><img src="https://img.shields.io/badge/Dokumente-14B8A6?style=flat-square" alt="Dokumente"></picture> | „Beim Blättern auch Dokumente“ ausschalten wirkt sofort, auch wenn gerade ein Dokument offen ist |
+| <picture><img src="https://img.shields.io/badge/Archive-D97706?style=flat-square" alt="Archive"></picture> | Eine Datei aus einem Archiv öffnet sich in anderen Programmen schreibgeschützt, Änderungen gehen nicht mehr still verloren; als Hintergrundbild bekommt sie eine bleibende Kopie |
+| <picture><img src="https://img.shields.io/badge/Archive-D97706?style=flat-square" alt="Archive"></picture> | Ein Archiv lässt sich auch löschen, während es noch geöffnet wird; die erste Seite kommt etwas früher |
+| <picture><img src="https://img.shields.io/badge/Archive-D97706?style=flat-square" alt="Archive"></picture> | Ein lange pausierter Film aus einem Archiv bleibt im Zwischenspeicher |
+| <picture><img src="https://img.shields.io/badge/Archive-D97706?style=flat-square" alt="Archive"></picture> | Speichern aus einem Archiv im Archiv und von Videobildern daraus landet neben dem Archiv auf der Platte, nicht mehr im Zwischenspeicher |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Schnelles Blättern durch große 3D-Modelle liest nicht mehr alle gleichzeitig |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Modelle mit sehr vielen Flächen an einem Punkt öffnen sich in Sekunden statt Minuten |
+| <picture><img src="https://img.shields.io/badge/Ordner-84CC16?style=flat-square" alt="Ordner"></picture> | Prüfsumme und Duplikatsuche hören beim Abbrechen, Weiterblättern und Auswerfen sofort auf |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Hintergrundbild und Namensvorschlag beim Speichern warten nicht mehr im Fenster auf ein langsames NAS |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Dateien auf einem Netzlaufwerk behalten ihren Laufwerksbuchstaben; Verlauf und Weitermachen gibt es nicht mehr doppelt |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Blättern geht auch, wenn der Netzwerkpfad anders groß geschrieben geöffnet wurde |
+| <picture><img src="https://img.shields.io/badge/%C3%9Cbersicht-A855F7?style=flat-square" alt="Übersicht"></picture> | Die Übersicht schließt sich, wenn etwas anderes geöffnet wird; Entf trifft keine nicht sichtbare Datei mehr |
+| <picture><img src="https://img.shields.io/badge/%C3%9Cbersicht-A855F7?style=flat-square" alt="Übersicht"></picture> | Nach dem Löschen der laufenden Datei in der Übersicht spielt das nächste Video nicht mehr unsichtbar mit Ton |
+| <picture><img src="https://img.shields.io/badge/Verlauf-78716C?style=flat-square" alt="Verlauf"></picture> | Angesehene Bilder verdrängen die gemerkten Stellen von Filmen nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Verlauf-78716C?style=flat-square" alt="Verlauf"></picture> | Film-Abbilder (.iso) setzen wieder an der gemerkten Stelle fort |
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Ein nicht erreichbarer Netzordner im PATH friert das Fenster nach dem Start nicht mehr ein |
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Größe „Auto“ folgt Win+Umschalt+Pfeil auch nach dem Verschieben mit der Maus |
+| <picture><img src="https://img.shields.io/badge/Bedienung-8B5CF6?style=flat-square" alt="Bedienung"></picture> | Startseite und Wiedergabe-Menüs zeigen die eigene Tastenbelegung |
+| <picture><img src="https://img.shields.io/badge/Bedienung-8B5CF6?style=flat-square" alt="Bedienung"></picture> | Meldungen zu „Vergleich“ und „Bild in Bild“ nennen die eigene Taste |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-64748B?style=flat-square" alt="Einstellungen"></picture> | In zwei Fenstern abgeschaltete Tasten bleiben alle abgeschaltet |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-64748B?style=flat-square" alt="Einstellungen"></picture> | In einem schmalen Fenster überdecken die Auswahlknöpfe der Einstellungen die Beschriftung nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-64748B?style=flat-square" alt="Einstellungen"></picture> | In kleinen Fenstern sind Tastenfrage, „Eigene Größe“ und Update-Bereich vollständig lesbar |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | Die Änderungsliste läuft flüssig, Texte früherer Versionen überlappen nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Farben-F43F5E?style=flat-square" alt="Farben"></picture> | Fotos mit eigenem Farbprofil (iPhone: Display P3, Kameras: Adobe RGB) zeigen die richtigen Farben, der Profilname ist lesbar |
+| <picture><img src="https://img.shields.io/badge/Farben-F43F5E?style=flat-square" alt="Farben"></picture> | „Bild kopieren“ und Speichern als BMP geben dieselben Farben wie die Anzeige |
+| <picture><img src="https://img.shields.io/badge/Farben-F43F5E?style=flat-square" alt="Farben"></picture> | Auch PNG mit 16 Bit oder Farbpalette, WebP, AVIF und HEIC mit eigenem Farbprofil zeigen die richtigen Farben |
+| <picture><img src="https://img.shields.io/badge/Farben-F43F5E?style=flat-square" alt="Farben"></picture> | „Speichern unter“ gibt Graustufen- und CMYK-Bilder so aus, wie sie zu sehen sind |
+| <picture><img src="https://img.shields.io/badge/Farben-F43F5E?style=flat-square" alt="Farben"></picture> | „Speichern unter“ gibt die Farben auch bei abgeschalteten Farbprofilen so aus, wie sie zu sehen sind |
+
+</details>
+
 ## 1.5.0
 
 - Ordner, PDFs, Verknüpfungen, ISO-Abbilder und Dateien auf dem NAS öffnen im Hintergrund: das Fenster bleibt bedienbar, auch wenn ein Netzlaufwerk erst aufwachen muss

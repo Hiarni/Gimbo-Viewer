@@ -37,7 +37,7 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 
 | Area | What it does |
 |---|---|
-| **Pictures** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW from many cameras (also without a codec, through the embedded preview) and more; zoom at the pointer, 1:1, fit, rotate, mirror, magnifier with pixel colour |
+| **Pictures** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW from many cameras (also without a codec, through the embedded preview) and more; zoom at the pointer, 1:1, fit, rotate, mirror, magnifier with pixel colour; correct colours also for pictures with their own colour profile (Display P3, Adobe RGB) |
 | **Editing** | Save the rotation into the JPEG without loss, crop, *Save as*, set as desktop background |
 | **Photos** | Play live and motion photos from iPhone, Pixel and Galaxy (L), where it was taken on the map, compare two pictures with linked zoom (K), slide show (F5), copy the text in a picture (right-click) |
 | **Video** | Almost any format with hardware decoding and HDR; preview picture above the seek bar, chapter marks, subtitles and audio tracks, speed, volume up to 200 % like VLC, single frames, A–B loop, save a video frame, picture in picture, sleep timer; DVD and Blu-ray as folder or image |
@@ -49,7 +49,7 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 | **Info panel** | Size, file, colour profile, camera, histogram; if you like every detail: each track, tags, chapters, Windows properties, checksum, copy a value with a click; pinned, or only while the mouse is at the right edge |
 | **Film strip** | Neighbouring files at the bottom of the window, toggle with T |
 | **Resume** | Videos and songs go on where you stopped, with the tracks you had; the start view shows the files opened last. The history can be turned off, cleared or emptied entry by entry |
-| **Window** | Opens as last time, fitting the first file or at a size of your own; snap layouts, full screen, always on top, progress and buttons in the taskbar; several windows share settings and history, and everything stays reachable when small |
+| **Window** | Opens as last time, fitting the first file or at a size of your own; snap layouts, full screen, always on top, progress and buttons in the taskbar; several windows share settings and history, and everything stays reachable when small. The interface suits its size to the screen or stays fixed at 100 to 175 % |
 | **Controls** | Put every action on one or two keys of your own or switch it off, choose what the wheel, click, double click, middle and side buttons do (tab *Keys & mouse*); every button tells what it does and its key when you point at it; settings in tabs with a search (Ctrl+F); the right-click menu scrolls in a small window too |
 | **Updates** | Checks for new versions with the Gimbo signature; automatic on closing, as a hint only, or off; the changes are listed in the settings |
 | **Links** | Direct video and audio links; sites like YouTube with [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the PATH |

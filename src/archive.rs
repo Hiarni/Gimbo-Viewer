@@ -49,9 +49,12 @@ fn listed_size(list: &str) -> u64 {
 /// to nothing, a name Windows does not allow, a password): the archive itself came out whole.
 /// Anything else (cut off, damaged, a read error from the network) means pages are missing or
 /// end in zeros.
+/// tar ending with an error but without its closing line (it crashed, was ended from outside,
+/// or said more than was kept) is not taken for harmless.
 fn only_write_trouble(errors: &str) -> bool {
     const HARMLESS: &[&str] = &["hard-link target", "can't create", "path contains '..'", "removing leading", "error exit delayed", "encrypt", "passphrase", "can't restore time", "cannot extract through symlink"];
-    errors.lines().map(str::to_lowercase).filter(|l| !l.trim().is_empty()).all(|l| HARMLESS.iter().any(|h| l.contains(h)))
+    let lines: Vec<String> = errors.lines().map(str::to_lowercase).filter(|l| !l.trim().is_empty()).collect();
+    lines.iter().any(|l| l.contains("error exit delayed")) && lines.iter().all(|l| HARMLESS.iter().any(|h| l.contains(h)))
 }
 
 fn unreadable() -> String {
@@ -176,7 +179,7 @@ enum Untar {
 /// Runs tar, stopped as soon as another archive is opened (a large one would otherwise go on
 /// filling the cache for minutes) or when the drive is about to fill up: what an archive lists
 /// is not trusted to be what it holds.
-fn untar_while_wanted(archive: &Path, dest: &Path, run: u32) -> Untar {
+fn untar_while_wanted(archive: &Path, dest: &Path, run: u32, listed: u64) -> Untar {
     let spawned = util::tar()
         .arg("-xf")
         .arg(archive)
@@ -193,13 +196,20 @@ fn untar_while_wanted(archive: &Path, dest: &Path, run: u32) -> Untar {
         std::thread::spawn(move || {
             let mut b = Vec::new();
             let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut e, 64 << 10), &mut b);
-            // the rest is drained unread
-            let _ = std::io::copy(&mut e, &mut std::io::sink());
-            String::from_utf8_lossy(&b).into_owned()
+            // the rest is drained unread (and is not known to be harmless)
+            let rest = std::io::copy(&mut e, &mut std::io::sink()).unwrap_or(0);
+            let mut t = String::from_utf8_lossy(&b).into_owned();
+            if rest > 0 {
+                t.push_str("\n(more not read)\n");
+            }
+            t
         })
     });
     let free_at_start = util::free_bytes(dest).unwrap_or(u64::MAX);
     let mut checked = util::now();
+    // the drive may also fill from elsewhere (a download, another window unpacking): this
+    // archive is measured itself before it is blamed
+    let beyond = listed.saturating_add(1 << 30);
     let end = |child: &mut std::process::Child| {
         let _ = child.kill();
         let _ = child.wait();
@@ -217,7 +227,8 @@ fn untar_while_wanted(archive: &Path, dest: &Path, run: u32) -> Untar {
         if util::now() - checked > 0.5 {
             checked = util::now();
             let free = util::free_bytes(dest).unwrap_or(u64::MAX);
-            if free < KEEP_FREE || free_at_start.saturating_sub(free) > MAX_UNPACKED + (1 << 30) {
+            let grown = free_at_start.saturating_sub(free) > beyond && dir_size(dest) > beyond;
+            if free < KEEP_FREE / 2 || grown {
                 end(&mut child);
                 return Untar::Full;
             }
@@ -257,7 +268,8 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                 let _ = std::fs::create_dir_all(&work);
                 let t = util::now();
                 // stopped for a newer one: nobody waits for this result any more
-                let (untarred, errors) = match untar_while_wanted(&archive, &work, run) {
+                let size = listed.as_ref().map(|(s, _)| *s).unwrap_or(0);
+                let (untarred, errors) = match untar_while_wanted(&archive, &work, run, size) {
                     Untar::Done(ok, errors) => (ok, errors),
                     Untar::Stopped => {
                         // stopped for a newer one: nobody waits for this result any more
@@ -417,7 +429,9 @@ mod tests {
     fn what_tar_says_decides_whole() {
         // what Windows' tar says for entries it cannot write
         assert!(only_write_trouble("l.jpg: Hard-link target 'fehlt.jpg' does not exist: No such file or directory\ns.jpg: Can't create '\\\\?\\C:\\x\\s.jpg': Invalid argument\n../b.jpg: Path contains '..': Unknown error\ntar.exe: Removing leading drive letter from member names\ntar.exe: Error exit delayed from previous errors\n"));
-        assert!(only_write_trouble(""));
+        // nothing said (tar crashed) or cut off: not harmless
+        assert!(!only_write_trouble(""));
+        assert!(!only_write_trouble("s.jpg: Can't create 'x'\ntar.exe: Error exit delayed from previous errors\n(more not read)\n"));
         // and when it was cut off
         assert!(!only_write_trouble("a.jpg: Truncated tar archive detected while reading data: Unknown error\ntar.exe: Error exit delayed from previous errors\n"));
         assert!(!only_write_trouble("tar.exe: Read error\n"));

@@ -4018,7 +4018,7 @@ impl App {
 
     fn click(&mut self, h: Hit) {
         // (also a menu item, and a click beside an open menu that closes it)
-        if matches!(h, Hit::Grid(_) | Hit::GridOpen | Hit::Recent(_) | Hit::Strip(_) | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SettingsClose | Hit::MenuItem(_))
+        if matches!(h, Hit::Grid(_) | Hit::GridOpen | Hit::Recent(_) | Hit::RecentRemove(_) | Hit::Strip(_) | Hit::Delete | Hit::UpdateButton | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SettingsClose | Hit::MenuItem(_))
             || (h == Hit::Swallow && self.ui.menu.is_some())
         {
             self.ui.view_click = util::now();

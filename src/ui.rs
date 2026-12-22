@@ -2652,7 +2652,10 @@ impl App {
         let b1t = tx("Öffnen …", "Open …");
         let b2t = tx("Link einfügen", "Paste link");
         let b1w = g.measure(b1t, Font::UiSemi) + 50.0;
-        let b2w = g.measure(b2t, Font::Ui) + 92.0;
+        // the keys set for it now, each part in its own cap ("Strg", "V")
+        let paste = crate::keys::shown(&self.s, tx("Strg+V", "Ctrl+V"));
+        let caps: Vec<(&str, f32)> = paste.split('+').filter(|k| !k.is_empty()).map(|k| (k, g.measure(k, Font::Caps) + 10.0)).collect();
+        let b2w = g.measure(b2t, Font::Ui) + 28.0 + caps.iter().map(|(_, kw)| kw + 4.0).sum::<f32>();
         let bx = (w - b1w - 8.0 - b2w) / 2.0;
         let by = y + 156.0;
         let r1 = rect(bx, by, b1w, 34.0);
@@ -2664,12 +2667,12 @@ impl App {
         g.fill_round(r2, 8.0, if hv == Hit::Paste { hexa(0xFFFFFF, 0.12) } else { hexa(0xFFFFFF, 0.07) });
         g.stroke_round(r2, 8.0, STROKE, 1.0);
         g.text(b2t, Font::Ui, rect(r2.left + 14.0, by, b2w, 34.0), T1, Align::Left);
-        let kx = r2.left + 14.0 + g.measure(b2t, Font::Ui) + 8.0;
-        for (i, k) in [tx("Strg", "Ctrl"), "V"].iter().enumerate() {
-            let kw = g.measure(k, Font::Caps) + 10.0;
-            let kr = rect(kx + i as f32 * 0.0 + if i == 1 { g.measure(tx("Strg", "Ctrl"), Font::Caps) + 14.0 } else { 0.0 }, by + 8.0, kw, 18.0);
+        let mut kx = r2.left + 14.0 + g.measure(b2t, Font::Ui) + 8.0;
+        for (k, kw) in &caps {
+            let kr = rect(kx, by + 8.0, *kw, 18.0);
             g.fill_round(kr, 4.0, hexa(0xFFFFFF, 0.08));
             g.text(k, Font::Caps, kr, T1, Align::Center);
+            kx += kw + 4.0;
         }
         reg.push((r2, Hit::Paste));
         // recent
@@ -2718,10 +2721,21 @@ impl App {
             }
         }
         // keys and player state at the bottom
-        let hint = tx("Strg+O öffnen  ·  F11 Vollbild  ·  I Info  ·  T Filmstreifen  ·  Rechtsklick für mehr", "Ctrl+O open  ·  F11 full screen  ·  I info  ·  T film strip  ·  right-click for more");
+        let mut hint: Vec<String> = [
+            (tx("Strg+O", "Ctrl+O"), tx("öffnen", "open")),
+            ("F11", tx("Vollbild", "full screen")),
+            ("I", tx("Info", "info")),
+            ("T", tx("Filmstreifen", "film strip")),
+        ]
+        .iter()
+        .map(|(k, what)| (crate::keys::shown(&self.s, k), what))
+        .filter(|(k, _)| !k.is_empty())
+        .map(|(k, what)| format!("{k} {what}"))
+        .collect();
+        hint.push(tx("Rechtsklick für mehr", "right-click for more").into());
         // (not over the card, where a low window has no room below it)
         if y + ch <= h - 36.0 {
-            g.text(hint, Font::Small, rect(0.0, h - 34.0, w, 20.0), T3, Align::Center);
+            g.text(&hint.join("  ·  "), Font::Small, rect(0.0, h - 34.0, w, 20.0), T3, Align::Center);
         }
         if let MpvState::Failed(m) = &self.mpv_state {
             g.text(m, Font::Small, rect(16.0, h - 56.0, w - 32.0, 20.0), hex(0xFFB86B), Align::Center);
@@ -3550,28 +3564,29 @@ impl App {
             }
         }
         let text_w = cw - 70.0;
-        let entry_h = |g: &Gfx, i: usize, open: bool| -> f32 {
-            let e = &self.changelog[i];
-            let mut h = 44.0;
-            if open {
-                for p in &e.points {
-                    h += g.measure_wrap(p, Font::Small, text_w) + 5.0;
-                }
-                if !e.fixes.is_empty() {
-                    h += 26.0;
-                    for (_, t) in &e.fixes {
-                        h += g.measure_wrap(t, Font::Small, text_w - 90.0).max(18.0) + 6.0;
-                    }
-                }
-                h += 8.0;
+        // what each text takes with the gap below it, measured once for the width it is drawn at
+        if self.cl_heights.0 != text_w {
+            self.cl_heights = (text_w, Default::default());
+        }
+        for &(k, indent) in rows.iter().filter(|(k, _)| *k >= 0) {
+            let i = k as usize;
+            if self.cl_open.contains(&i) && !self.cl_heights.1.contains_key(&i) {
+                let e = &self.changelog[i];
+                let points = e.points.iter().map(|p| g.measure_wrap(p, Font::Small, text_w - indent) + 5.0);
+                let fixes = e.fixes.iter().map(|(_, t)| g.measure_wrap(t, Font::Small, text_w - 90.0 - indent).max(18.0) + 6.0);
+                let all = std::rc::Rc::new(points.chain(fixes).collect());
+                self.cl_heights.1.insert(i, all);
             }
-            h
+        }
+        let entry_h = |i: usize| -> f32 {
+            let texts = self.cl_heights.1.get(&i).filter(|_| self.cl_open.contains(&i));
+            texts.map_or(44.0, |t| 44.0 + t.iter().sum::<f32>() + if self.changelog[i].fixes.is_empty() { 8.0 } else { 34.0 })
         };
         let heights: Vec<f32> = rows
             .iter()
             .map(|&(k, _)| match k {
                 -1 | -2 => 44.0,
-                i => entry_h(g, i as usize, self.cl_open.contains(&(i as usize))),
+                i => entry_h(i as usize),
             })
             .collect();
         let total: f32 = heights.iter().sum();
@@ -3632,9 +3647,17 @@ impl App {
                     }
                     if open {
                         let mut py = yy + 40.0;
+                        let texts = self.cl_heights.1.get(&i).cloned().unwrap_or_default();
+                        let mut texts = texts.iter().copied();
+                        // only what is in view is drawn
+                        let seen = |py: f32, th: f32| py < body.bottom && py + th > body.top;
                         for p in &e.points {
-                            g.circle(lx + 30.0, py + 8.0, 2.0, T2);
-                            py += g.text_wrap(p, Font::Small, rect(lx + 38.0, py, text_w - indent, 400.0), T2) + 5.0;
+                            let th = texts.next().unwrap_or(0.0);
+                            if seen(py, th) {
+                                g.circle(lx + 30.0, py + 8.0, 2.0, T2);
+                                g.text_wrap(p, Font::Small, rect(lx + 38.0, py, text_w - indent, 400.0), T2);
+                            }
+                            py += th;
                         }
                         if !e.fixes.is_empty() {
                             py += 4.0;
@@ -3647,11 +3670,17 @@ impl App {
                             );
                             py += 22.0;
                             for (area, t) in &e.fixes {
+                                let th = texts.next().unwrap_or(0.0);
+                                if !seen(py, th) {
+                                    py += th;
+                                    continue;
+                                }
                                 let aw = (g.measure(area, Font::SmallSemi) + 12.0).min(84.0);
                                 let ar = rect(lx + 22.0, py, aw, 18.0);
                                 g.fill_round(ar, 9.0, hexa(0xFFFFFF, 0.08));
                                 g.text(area, Font::SmallSemi, ar, T2, Align::Center);
-                                py += g.text_wrap(t, Font::Small, rect(lx + 112.0, py, text_w - 90.0 - indent, 400.0), T2).max(18.0) + 6.0;
+                                g.text_wrap(t, Font::Small, rect(lx + 112.0, py, text_w - 90.0 - indent, 400.0), T2);
+                                py += th;
                             }
                         }
                     }
@@ -4568,6 +4597,7 @@ impl App {
             // the changelog comes in the language chosen
             if !self.changelog.is_empty() {
                 self.changelog = crate::update::changelog();
+                self.cl_heights = Default::default();
             }
         }
         if s.ui_size != before.ui_size {
@@ -4784,8 +4814,8 @@ impl App {
             let action = if kind == "sub" { Action::SubTrack(t.id) } else { Action::AudioTrack(t.id) };
             items.push(MenuItem { icon: ' ', label, key: "", action, enabled: true, checked: Some(t.selected) });
         }
-        let title = if kind == "sub" { tx("UNTERTITEL  (S)", "SUBTITLES  (S)") } else { tx("TONSPUR  (A)", "AUDIO  (A)") };
-        self.popup_above(items, title);
+        let (title, key) = if kind == "sub" { (tx("UNTERTITEL", "SUBTITLES"), "S") } else { (tx("TONSPUR", "AUDIO"), "A") };
+        self.popup_above(items, title, key);
     }
 
     fn speed_menu(&mut self) {
@@ -4801,16 +4831,20 @@ impl App {
                 checked: Some((cur - s).abs() < 1e-3),
             })
             .collect();
-        self.popup_above(items, tx("TEMPO  ( [ ] )", "SPEED  ( [ ] )"));
+        self.popup_above(items, tx("TEMPO", "SPEED"), "[ ]");
     }
 
-    /// A small menu above the island, at the mouse.
-    fn popup_above(&mut self, items: Vec<MenuItem>, title: &str) {
+    /// A small menu above the island, at the mouse; its title names the key that does the same.
+    fn popup_above(&mut self, items: Vec<MenuItem>, title: &str, key: &str) {
+        let title = match crate::keys::shown(&self.s, key) {
+            k if k.is_empty() => title.to_string(),
+            k => format!("{title}  ({k})"),
+        };
         let (_, h) = self.size();
         let n = items.len() as f32;
         let mh = 16.0 + 30.0 + n * 32.0;
         let y = (h - 18.0 - ISLAND_H - 8.0 - mh).max(8.0);
-        self.ui.menu = Some(Menu { x: self.ui.mx - 134.0, y, items, seps: vec![], title: Some(title.to_string()) });
+        self.ui.menu = Some(Menu { x: self.ui.mx - 134.0, y, items, seps: vec![], title: Some(title) });
         self.ui.menu_scroll = 0.0;
         self.redraw();
     }

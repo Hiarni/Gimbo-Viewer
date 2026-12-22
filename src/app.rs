@@ -717,6 +717,9 @@ pub struct App {
     pub cl_open: std::collections::HashSet<usize>,
     pub cl_earlier: bool,
     pub cl_all: bool,
+    /// heights of the changelog's texts: the width they were measured for, then by entry (points,
+    /// then fixes). Measuring some 200 of them took 10 ms in every frame.
+    pub cl_heights: (f32, std::collections::HashMap<usize, std::rc::Rc<Vec<f32>>>),
     pub upd_told: bool,
     /// pictures for the seek-bar bubble (started on the first hover)
     pub seek_prev: Option<crate::seekprev::Preview>,
@@ -1002,6 +1005,7 @@ impl App {
             cl_open: Default::default(),
             cl_earlier: false,
             cl_all: false,
+            cl_heights: Default::default(),
             upd_told: false,
             seek_prev: None,
             seek_bmp: None,

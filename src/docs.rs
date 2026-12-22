@@ -50,13 +50,31 @@ pub struct TextDoc {
 }
 
 /// Up to 16 MB of a text file, in whatever encoding it has.
-pub fn load_text(path: &Path) -> Option<TextDoc> {
+/// Which text is wanted now: raised for every file shown, a read for an older one stops early
+/// (holding → through a folder of big logs on a NAS would read every one of them whole).
+pub static TEXT_WANTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn load_text(path: &Path, wanted: u64) -> Option<TextDoc> {
     use std::io::Read;
+    let still = || TEXT_WANTED.load(std::sync::atomic::Ordering::Relaxed) == wanted;
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let max = 16 * 1024 * 1024;
     let mut data = Vec::with_capacity(len.min(max) as usize);
-    f.by_ref().take(max).read_to_end(&mut data).ok()?;
+    // in pieces of 1 MB, asked between them whether it is still wanted
+    let mut part = f.by_ref().take(max);
+    loop {
+        if !still() {
+            return None;
+        }
+        let n = part.by_ref().take(1 << 20).read_to_end(&mut data).ok()?;
+        if n == 0 {
+            break;
+        }
+    }
+    if !still() {
+        return None;
+    }
     let cut = len > max;
     let (text, encoding) = decode_text(&data, cut);
     let ext = util::ext_lower(path);

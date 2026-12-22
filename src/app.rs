@@ -64,6 +64,8 @@ pub enum Read {
     Reached(Option<PathBuf>),
     /// what a disc image holds: a film (true), files (false), or unreadable (none)
     Disc(Option<bool>),
+    /// a read given up because another file was shown meanwhile (nothing to say)
+    Stale,
 }
 
 pub const TIMER_TICK: usize = 1;
@@ -1160,7 +1162,12 @@ impl App {
         self.mode = Mode::Doc;
         // up to 16 MB, maybe from a drive that first has to wake up: not in the window
         self.doc = Some(Doc::Busy(tx("Text wird gelesen …", "Reading the text …").into()));
-        self.read_in_background(path, |p| Read::Text(crate::docs::load_text(p)));
+        let wanted = crate::docs::TEXT_WANTED.load(std::sync::atomic::Ordering::Relaxed);
+        self.read_in_background(path, move |p| match crate::docs::load_text(p, wanted) {
+            // (the same file shown again has its own read on the way: this one says nothing)
+            None if crate::docs::TEXT_WANTED.load(std::sync::atomic::Ordering::Relaxed) != wanted => Read::Stale,
+            t => Read::Text(t),
+        });
         self.redraw();
     }
 
@@ -2610,6 +2617,8 @@ impl App {
     pub fn show_entry(&mut self, e: Entry) {
         self.leave_current();
         self.reaching = None;
+        // a text still being read for the file before is not wanted any more
+        crate::docs::TEXT_WANTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // an archive still being unpacked is not wanted any more (an archive shown now starts anew)
         crate::archive::stop();
         let name = util::file_name(&e.path);

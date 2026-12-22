@@ -443,6 +443,8 @@ impl App {
             return;
         }
         let Some(mut g) = self.gfx.take() else { return };
+        // zoom label, 1:1 and pixel snapping below ask for the scale while `gfx` is out
+        self.last_scale = g.scale;
         self.thumb_used.get_mut().clear();
         self.ui.cut.clear();
         self.sync_preview();

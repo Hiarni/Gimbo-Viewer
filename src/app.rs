@@ -631,6 +631,8 @@ pub struct App {
     mpv_preload: bool,
     gpu_started: bool,
     dims: (f32, f32),
+    /// the display scale, also while painting holds `gfx`
+    pub last_scale: f32,
     // program update and the built-in changelog
     pub upd: crate::update::Shared,
     pub changelog: Vec<crate::update::Entry>,
@@ -864,6 +866,7 @@ impl App {
             mpv_preload: false,
             gpu_started: false,
             dims: (1280.0, 760.0),
+            last_scale: 1.0,
             upd: crate::update::shared(),
             changelog: Vec::new(),
             cl_open: Default::default(),
@@ -931,7 +934,7 @@ impl App {
     }
 
     pub fn dpi_scale(&self) -> f32 {
-        self.gfx.as_ref().map(|g| g.scale).unwrap_or(1.0)
+        self.gfx.as_ref().map(|g| g.scale).unwrap_or(self.last_scale)
     }
 
     /// Client size in DIPs. Kept here, not read from `gfx`: painting takes `gfx` out of self.

@@ -1,0 +1,3 @@
+[target.'cfg(all(windows, target_env = "msvc"))']
+# static CRT: the program starts without the Visual C++ runtime (vcruntime140.dll) being installed
+rustflags = ["-C", "target-feature=+crt-static"]

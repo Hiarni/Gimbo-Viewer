@@ -49,16 +49,21 @@ fn replace_with(target: &Path, data: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
+    swap_in(&tmp, target)
+}
+
+/// The finished `tmp` takes the place of `target` (which may not exist yet).
+fn swap_in(tmp: &Path, target: &Path) -> Result<(), String> {
     // Windows' own replace keeps what belongs to the file and not to its data: the mark of a
     // download (Zone.Identifier), hidden or read-only, its rights and when it was made; where
     // that fails (some NAS) the new data still takes the old name
-    let (t, n) = (util::WStr::new(target), util::WStr::new(&tmp));
+    let (t, n) = (util::WStr::new(target), util::WStr::new(tmp));
     use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
     if unsafe { ReplaceFileW(t.p(), n.p(), None, REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }.is_ok() {
         return Ok(());
     }
-    std::fs::rename(&tmp, target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
+    std::fs::rename(tmp, target).map_err(|e| {
+        let _ = std::fs::remove_file(tmp);
         e.to_string()
     })
 }
@@ -77,7 +82,7 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
     }
     let ext = util::ext_lower(path);
     // TIFF often has pages, 16 bit, CMYK or EXIF: written again it would lose them
-    if !matches!(ext.as_str(), "png" | "bmp" | "dib") || (ext == "png" && !png_plain(&data)) || !plain_picture(path, ext == "png") {
+    if !matches!(ext.as_str(), "png" | "bmp" | "dib") || (ext == "png" && !png_plain(&data)) || (ext != "png" && !bmp_plain(&data)) || !plain_picture(path, ext == "png") {
         return Err(tx(
             "Dieses Format lässt sich nicht ohne Verlust drehen: „Speichern unter“ nutzen (Strg+Umschalt+S)",
             "This format cannot be turned without loss: use “Save as” (Ctrl+Shift+S)",
@@ -122,10 +127,25 @@ fn plain_picture(path: &Path, alpha: bool) -> bool {
         if !alpha && transparent.contains(&pf) {
             return false;
         }
-        // a colour profile would be dropped: the colours would change
+        // a colour profile would be dropped: the colours would change (a BMP answers "not
+        // supported"; `bmp_plain` has looked for one in it)
         let mut n = 0u32;
-        frame.GetColorContexts(&mut [], &mut n).is_ok() && n == 0
+        match frame.GetColorContexts(&mut [], &mut n) {
+            Ok(()) => n == 0,
+            Err(e) => e.code() == windows::Win32::Foundation::WINCODEC_ERR_UNSUPPORTEDOPERATION,
+        }
     }
+}
+
+/// Whether a BMP carries no colour profile of its own (in the file or beside it): the newest
+/// kind of header can.
+fn bmp_plain(data: &[u8]) -> bool {
+    if !data.starts_with(b"BM") {
+        return false;
+    }
+    let at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    // "MBED" and "LINK", as Windows writes them
+    at(14).is_some_and(|size| size < 124 || !matches!(at(14 + 56), None | Some(0x4D42_4544 | 0x4C49_4E4B)))
 }
 
 /// Whether a PNG holds nothing that writing it again would drop: texts (also AI prompts and
@@ -165,7 +185,7 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
     let r = encode(src, &tmp, container, crop, rot, flip, true)
         .or_else(|_| encode(src, &tmp, container, crop, rot, flip, false))
         .and_then(|()| util::sync_file(&tmp).map_err(|e| e.to_string()))
-        .and_then(|()| std::fs::rename(&tmp, dest).map_err(|e| e.to_string()));
+        .and_then(|()| swap_in(&tmp, dest));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -420,6 +440,17 @@ mod tests {
         assert_eq!(std::fs::read(&f).unwrap(), b"neu");
         assert_eq!(std::fs::read(&zone).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
         assert!(!d.join("foto.gimbo-tmp").exists());
+        // the same for a PNG, which is written again
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let (bmp, png) = (d.join("bild.bmp"), d.join("bild.png"));
+        std::fs::write(&bmp, bmp_v5(false)).unwrap();
+        super::save_as(&bmp, &png, None, 0, false).unwrap();
+        let zone = d.join("bild.png:Zone.Identifier");
+        std::fs::write(&zone, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        assert_eq!(super::save_rotation(&png, 1, false), Ok(false));
+        assert_eq!(std::fs::read(&zone).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -461,6 +492,16 @@ mod tests {
         assert!(!super::plain_picture(&clear, false));
         assert!(super::save_rotation(&clear, 1, false).is_err());
         assert_eq!(std::fs::read(&clear).unwrap(), bmp_v5(true));
+        // one without transparency is turned: 2 × 2 with red, green, blue, grey
+        let solid = d.join("solid.bmp");
+        std::fs::write(&solid, bmp_v5(false)).unwrap();
+        let before = super::upright_bgra(&solid, 1, false).unwrap();
+        assert_eq!(super::save_rotation(&solid, 1, false), Ok(false));
+        assert_eq!(super::upright_bgra(&solid, 0, false).unwrap(), before);
+        // but not one with a colour profile inside, nor something else named .bmp
+        let mut own = bmp_v5(false);
+        own[14 + 56..14 + 60].copy_from_slice(&0x4D42_4544u32.to_le_bytes());
+        assert!(!super::bmp_plain(&own) && !super::bmp_plain(b"GIF89a"));
         // into a PNG it may go
         let png = d.join("clear.png");
         assert!(super::save_as(&clear, &png, None, 0, false).is_ok());

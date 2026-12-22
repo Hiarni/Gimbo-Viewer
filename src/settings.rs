@@ -546,9 +546,19 @@ static RECENT_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 /// This window's list, with what another window added or played since: an entry on the disk
 /// that is newer than what this window saw stays, else this window's list decides.
-fn merge_recent(mine: &[Recent], disk: &[Recent], seen: u64) -> Vec<Recent> {
+/// Paths this window took off the list: another window's newer entry for them stays off too.
+static FORGOTTEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Takes an entry off the list for good (for this window's next save).
+pub fn forget_recent(list: &mut Vec<Recent>, i: usize) {
+    if i < list.len() {
+        FORGOTTEN.lock().unwrap().push(list.remove(i).path);
+    }
+}
+
+fn merge_recent(mine: &[Recent], disk: &[Recent], seen: u64, forgotten: &[String]) -> Vec<Recent> {
     let mut out: Vec<Recent> = mine.to_vec();
-    for d in disk.iter().filter(|d| d.when > seen) {
+    for d in disk.iter().filter(|d| d.when > seen && !forgotten.iter().any(|f| f.eq_ignore_ascii_case(&d.path))) {
         match out.iter_mut().find(|r| r.path.eq_ignore_ascii_case(&d.path)) {
             Some(r) if r.when >= d.when => {}
             Some(r) => *r = d.clone(),
@@ -570,7 +580,7 @@ pub fn save_recent(list: &[Recent], all: bool) {
     let list = if all {
         list
     } else {
-        merged = merge_recent(list, &read_recent(), seen);
+        merged = merge_recent(list, &read_recent(), seen, &FORGOTTEN.lock().unwrap());
         &merged[..]
     };
     let mut t = String::new();
@@ -628,9 +638,12 @@ mod tests {
         // this window saw the list at 100; another window played b to 40 s at 150 and added c
         let mine = vec![r("a", 120, 10.0), r("b", 90, 5.0)];
         let disk = vec![r("c", 160, 0.0), r("b", 150, 40.0), r("old", 50, 0.0)];
-        let out = super::merge_recent(&mine, &disk, 100);
+        let out = super::merge_recent(&mine, &disk, 100, &[]);
         let got: Vec<(&str, f64)> = out.iter().map(|x| (x.path.as_str(), x.pos)).collect();
         assert_eq!(got, vec![("c", 0.0), ("b", 40.0), ("a", 10.0)]);
+        // b taken off the list here stays off, though the other window played it later
+        let out = super::merge_recent(&mine[..1], &disk, 100, &["B".into()]);
+        assert_eq!(out.iter().map(|x| x.path.as_str()).collect::<Vec<_>>(), vec!["c", "a"]);
     }
 
     #[test]

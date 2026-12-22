@@ -58,8 +58,7 @@ pub fn boost_db(v: f64) -> f64 {
 
 /// The first four characters of a date tag ("2019-05-01" → "2019"); by characters, as a byte
 /// cut through "Été 2019" or "１９９８" would end the program.
-/// Size of a song's cover (not a multiple of 64, so never one of the overview's thumbnails).
-const COVER_PX: u32 = 600;
+use crate::thumbs::COVER_PX;
 
 pub fn year4(s: &str) -> String {
     s.chars().take(4).collect()
@@ -601,8 +600,8 @@ pub struct App {
     pub cover: Option<Cover>,
     /// the song whose cover the thumbnail thread is making
     cover_want: Option<PathBuf>,
-    /// a file was handed to mpv and has not started yet: an error until then is the old file's
-    mpv_starting: bool,
+    /// files handed to mpv that have not started yet: an error until then is an older file's
+    mpv_starting: u32,
     // window
     pub ui: Ui,
     pub fullscreen: bool,
@@ -777,7 +776,7 @@ impl App {
             thumb_used: Default::default(),
             cover: None,
             cover_want: None,
-            mpv_starting: false,
+            mpv_starting: 0,
             ui: Ui {
                 mx: -1.0,
                 my: -1.0,
@@ -2847,6 +2846,8 @@ impl App {
         let keep_vol = (self.play.volume, self.play.muted);
         self.play = Play { volume: keep_vol.0, muted: keep_vol.1, speed: 1.0, still, ..Default::default() };
         self.cover = None;
+        // the song before may still have its cover on the way: not for this one
+        self.cover_want = None;
         let start = if !still && self.s.resume && self.s.history { settings::resume_pos(&self.recent, &url).unwrap_or(0.0) } else { 0.0 };
         self.ensure_mpv();
         match &self.mpv_state {
@@ -2879,7 +2880,7 @@ impl App {
         m.set_str("ab-loop-a", "no");
         m.set_str("ab-loop-b", "no");
         m.set_flag("pause", false);
-        self.mpv_starting = true;
+        self.mpv_starting += 1;
         // a DVD or Blu-ray (image or folder) plays through its own protocol
         if let Some((proto, dev)) = media::disc(Path::new(url)) {
             m.set_str(if proto == "dvd" { "dvd-device" } else { "bluray-device" }, &dev.to_string_lossy());
@@ -3012,7 +3013,7 @@ impl App {
             Event::StartFile => {
                 p.loaded = false;
                 p.error = None;
-                self.mpv_starting = false;
+                self.mpv_starting = self.mpv_starting.saturating_sub(1);
             }
             Event::FileLoaded => {
                 p.loaded = true;
@@ -3024,7 +3025,7 @@ impl App {
                 }
             }
             Event::EndFile { reason, error } => {
-                if reason == mpv::END_ERROR && self.mpv_starting {
+                if reason == mpv::END_ERROR && self.mpv_starting > 0 {
                     // the file before failed just as the next one was asked for
                     util::trace(&format!("mpv Fehler {error} der vorigen Datei"));
                 } else if reason == mpv::END_ERROR && self.mode == Mode::Player {
@@ -3047,6 +3048,7 @@ impl App {
             Event::Seek => {}
             Event::Shutdown => {
                 self.mpv = None;
+                self.mpv_starting = 0;
                 self.boost = 0.0;
                 self.mpv_state = MpvState::Off;
             }
@@ -3501,9 +3503,15 @@ impl App {
             return t.clone();
         }
         if self.thumb_wanted.borrow_mut().insert(key.clone()) {
-            // a job the full queue gave up is forgotten, so the next frame asks for it again
-            if let Some(gone) = self.thumbs.request(key.0, size) {
-                self.thumb_wanted.borrow_mut().remove(&gone);
+            // a job the full queue gave up is forgotten, so the next frame asks for it again; the
+            // song's cover is asked for again at once (nothing else would)
+            let mut gone = self.thumbs.request(key.0, size);
+            while let Some(g) = gone.take() {
+                if g.1 == COVER_PX && self.cover_want.as_ref() == Some(&g.0) {
+                    gone = self.thumbs.request(g.0, COVER_PX);
+                } else {
+                    self.thumb_wanted.borrow_mut().remove(&g);
+                }
             }
         }
         None
@@ -4183,12 +4191,18 @@ impl App {
         self.ui.confirm = None;
         // another tile of the overview: what plays or shows now stays as it is
         let is_cur = self.cur.as_ref().is_none_or(|c| c.path == path);
-        // release the file: the player may hold it open
-        if is_cur && self.mode == Mode::Player {
+        // release the file: the player may hold it open (its place is kept, should Windows refuse)
+        let stopped = is_cur && self.mode == Mode::Player;
+        if stopped {
+            self.leave_current();
             self.stop_player();
         }
         if !win::recycle(path) {
-            self.osd(tx("Löschen fehlgeschlagen", "Could not delete"), '\u{E783}');
+            self.osd(tx("Nicht gelöscht", "Not deleted"), '\u{E783}');
+            // declined (no recycle bin there) or failed: the file plays on where it was
+            if stopped {
+                self.go_to(self.idx);
+            }
             return;
         }
         self.pics.retain(|p| p.path != path);

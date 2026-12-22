@@ -1139,7 +1139,7 @@ impl App {
         } else if self.s.grid_group {
             // sorting and local months for every file each frame stutters with 10,000 files:
             // made again only when a file's place or time changed
-            let key = month_key(self.list.iter().map(|e| e.mtime));
+            let key = month_key(self.list.iter().map(|e| e.mtime)) ^ util::german() as u64;
             match &gr.months {
                 Some((k, m)) if *k == key => groups = m.clone(),
                 _ => {
@@ -3943,7 +3943,7 @@ impl App {
             }
             Hit::RecentRemove(i) => {
                 if i < self.recent.len() {
-                    self.recent.remove(i);
+                    crate::settings::forget_recent(&mut self.recent, i);
                     crate::settings::save_recent(&self.recent, false);
                 }
             }

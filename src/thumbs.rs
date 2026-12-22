@@ -61,6 +61,9 @@ impl Thumbs {
     }
 }
 
+/// Size of a song's cover (not a multiple of 64, so never one of the overview's thumbnails).
+pub const COVER_PX: u32 = 600;
+
 fn push_job(j: &mut Vec<(PathBuf, u32)>, path: PathBuf, size: u32) -> Option<(PathBuf, u32)> {
     j.retain(|(p, s)| !(p == &path && *s == size));
     j.push((path, size));
@@ -84,7 +87,8 @@ fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
         };
         // songs without an embedded cover: the folder's cover picture
         let t = load(&path, size, false)
-            .or_else(|| (crate::media::kind_of(&path) == crate::media::Kind::Audio).then(|| folder_cover(&path).and_then(|c| load(&c, size, false))).flatten())
+            // (and a song's cover, also from a video file that holds only sound)
+            .or_else(|| (size == COVER_PX || crate::media::kind_of(&path) == crate::media::Kind::Audio).then(|| folder_cover(&path).and_then(|c| load(&c, size, false))).flatten())
             // a RAW Windows has no codec for: the camera's own preview inside
             .or_else(|| raw_thumb(&path, size))
             // answered for the file asked about, also when the picture is its folder's cover

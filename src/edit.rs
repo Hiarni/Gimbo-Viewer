@@ -166,6 +166,10 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8
         conv.Initialize(&source, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
         let (mut cw, mut ch) = (0, 0);
         conv.GetSize(&mut cw, &mut ch).ok()?;
+        // a clipboard picture holds at most 2 GB (and a larger one could not be allocated)
+        if (cw as u64) * (ch as u64) * 4 > i32::MAX as u64 {
+            return None;
+        }
         let mut buf = vec![0u8; (cw as usize) * (ch as usize) * 4];
         conv.CopyPixels(std::ptr::null(), cw * 4, &mut buf).ok()?;
         Some((cw, ch, buf))

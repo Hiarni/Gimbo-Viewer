@@ -6275,11 +6275,20 @@ pub fn canonical(arg: &str) -> PathBuf {
 /// under two names has two places to go on from and two cards on the start page.
 fn keep_drive(asked: &Path, full: PathBuf) -> PathBuf {
     let letter = asked.to_string_lossy().as_bytes().get(1) == Some(&b':');
-    if letter && full.to_string_lossy().starts_with(r"\\") {
-        std::path::absolute(asked).unwrap_or(full)
-    } else {
-        full
+    if !letter || !full.to_string_lossy().starts_with(r"\\") {
+        return full;
     }
+    let Ok(own) = std::path::absolute(asked) else { return full };
+    // below the letter each name is written as it is on the disk (typed z:\fotos, the folder is
+    // Fotos): the list of the folder is compared with it
+    let real: Vec<_> = full.components().rev().map(|c| c.as_os_str()).collect();
+    let mut names: Vec<_> = own.components().rev().map(|c| c.as_os_str()).collect();
+    for (n, r) in names.iter_mut().zip(&real) {
+        if n.to_string_lossy().to_lowercase() == r.to_string_lossy().to_lowercase() {
+            *n = r;
+        }
+    }
+    names.iter().rev().collect()
 }
 
 pub fn strip_verbatim(p: &Path) -> PathBuf {
@@ -6343,6 +6352,8 @@ mod path_tests {
     fn a_network_drive_keeps_its_letter() {
         let unc = PathBuf::from(r"\\nas\fotos\2026\bild.jpg");
         assert_eq!(keep_drive(Path::new(r"Z:\2026\bild.jpg"), unc.clone()), PathBuf::from(r"Z:\2026\bild.jpg"));
+        assert_eq!(keep_drive(Path::new(r"z:\2026\BILD.JPG"), unc.clone()), PathBuf::from(r"z:\2026\bild.jpg"));
+        assert_eq!(keep_drive(Path::new(r"Z:\FOTOS\2026\bild.jpg"), unc.clone()), PathBuf::from(r"Z:\fotos\2026\bild.jpg"));
         // opened by its server name, it stays so; a local file gets the spelling Windows gives
         assert_eq!(keep_drive(&unc, unc.clone()), unc);
         let full = PathBuf::from(r"C:\Bilder 2026\a.jpg");

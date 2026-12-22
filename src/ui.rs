@@ -559,9 +559,27 @@ impl App {
         let scale = win::dpi_scale(self.hwnd);
         self.gfx = None;
         self.gfx = Gfx::new(self.hwnd, pw, ph, scale).ok();
+        if self.gfx.is_none() {
+            // (a driver being updated, a graphics card waking up): tried again in a second,
+            // or the window would stay empty for good
+            util::trace("Grafikgerät nicht wieder aufgebaut, neuer Versuch in 1 s");
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), crate::app::TIMER_GFX, 1000, None);
+            }
+            return;
+        }
         self.sync_size();
         self.device_lost();
         self.redraw();
+    }
+
+    pub fn on_gfx_timer(&mut self) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(self.hwnd), crate::app::TIMER_GFX);
+        }
+        if self.gfx.is_none() {
+            self.rebuild_gfx();
+        }
     }
 
     /// Caption drag stays possible while the controls are hidden.

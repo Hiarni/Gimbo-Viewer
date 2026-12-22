@@ -59,6 +59,8 @@ pub const TIMER_SLEEP: usize = 3;
 pub const TIMER_SLIDE: usize = 4;
 pub const TIMER_TIP: usize = 5;
 pub const TIMER_LISTING: usize = 6;
+/// the graphics device could not be made again: another try
+pub const TIMER_GFX: usize = 7;
 
 /// mpv audio filter for "Lautstärke angleichen": evens out quiet and loud passages as it plays
 pub const NORMALIZE: &str = "lavfi=[dynaudnorm=f=250:g=15:p=0.9]";

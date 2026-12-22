@@ -488,8 +488,10 @@ pub fn write_atomic(p: &Path, data: &[u8]) {
         let _ = std::fs::create_dir_all(d);
     }
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, data).is_ok() {
+    if crate::util::write_synced(&tmp, data).is_ok() {
         let _ = std::fs::rename(&tmp, p);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

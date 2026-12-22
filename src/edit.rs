@@ -49,7 +49,10 @@ fn jpeg_orientation(data: &[u8]) -> u16 {
 /// Writes next to the target first, then replaces it: a failure leaves the old file whole.
 fn replace_with(target: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = target.with_extension("gimbo-tmp");
-    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    if let Err(e) = util::write_synced(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     std::fs::rename(&tmp, target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
@@ -148,7 +151,9 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
     // written beside the target first (the extension decides the format): a failure half way
     // leaves an existing file whole and no half one; `dest` may also be `src` itself
     let tmp = dest.with_extension(format!("gimbo-tmp.{ext}"));
-    let r = encode(src, &tmp, container, crop, rot, flip).and_then(|()| std::fs::rename(&tmp, dest).map_err(|e| e.to_string()));
+    let r = encode(src, &tmp, container, crop, rot, flip)
+        .and_then(|()| util::sync_file(&tmp).map_err(|e| e.to_string()))
+        .and_then(|()| std::fs::rename(&tmp, dest).map_err(|e| e.to_string()));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -297,6 +302,19 @@ mod tests {
         let mut long = plain.clone();
         long[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(!super::png_plain(&long));
+    }
+
+    #[test]
+    fn replace_writes_through_and_leaves_no_temp() {
+        let d = std::env::temp_dir().join("gimbo-replace-test");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("bild.jpg");
+        std::fs::write(&p, b"alt").unwrap();
+        super::replace_with(&p, b"neu").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"neu");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

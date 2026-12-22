@@ -282,3 +282,17 @@ pub fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
+
+/// Writes `data` and waits until it is on the disk: a rename over an original right after
+/// must never keep the new name with data the disk has not got yet (power cut, crash).
+pub fn write_synced(p: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(p)?;
+    f.write_all(data)?;
+    f.sync_all()
+}
+
+/// Waits until a file written by someone else (a codec) is on the disk.
+pub fn sync_file(p: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open(p)?.sync_all()
+}

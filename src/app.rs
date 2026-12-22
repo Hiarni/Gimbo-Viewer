@@ -240,7 +240,9 @@ pub struct Pic {
 /// The picture pinned for comparing, shown on the right half.
 pub struct Compare {
     pub name: String,
-    pub bmp: ID2D1Bitmap1,
+    pub path: PathBuf,
+    /// gone after a graphics device change until the picture is read again
+    pub bmp: Option<ID2D1Bitmap1>,
     pub w: u32,
     pub h: u32,
 }
@@ -1752,7 +1754,7 @@ impl App {
         let Some(c) = self.cur.clone() else { return };
         let Some(p) = self.cur_pic() else { return };
         let Some(bmp) = p.bmp.clone() else { return };
-        self.compare = Some(Compare { name: c.name.clone(), bmp, w: p.full_w, h: p.full_h });
+        self.compare = Some(Compare { name: c.name.clone(), path: c.path.clone(), bmp: Some(bmp), w: p.full_w, h: p.full_h });
         self.reset_view(true);
         self.osd(tx("Vergleich: Pfeiltasten wählen das andere Bild · K beendet", "Compare: arrows pick the other picture · K ends"), '\u{E89F}');
         // straight to the next picture, so there are two to see
@@ -2107,7 +2109,7 @@ impl App {
         self.gfx.as_ref().map(|g| unsafe { g.ctx.GetMaximumBitmapSize() }).unwrap_or(16384)
     }
 
-    fn request(&mut self, path: &Path, urgent: bool, meta: bool) {
+    pub fn request(&mut self, path: &Path, urgent: bool, meta: bool) {
         let mut id = self.next_job;
         if self.early.as_deref() == Some(path) {
             // decoding since the program started
@@ -2190,6 +2192,9 @@ impl App {
                     p.pending = None;
                 }
             }
+        }
+        if let Some(c) = self.compare.as_ref().filter(|c| c.bmp.is_none()) {
+            keep.push(c.path.clone());
         }
         for p in keep.iter().skip(1) {
             let have = self.pics.iter().any(|x| &x.path == p && (x.bmp.is_some() || x.pending.is_some()));
@@ -4131,7 +4136,10 @@ impl App {
         if let Some(p) = &mut self.seek_prev {
             p.asked = None;
         }
-        self.compare = None;
+        // the pinned picture stays: it is read again (prefetch keeps it) and drawn once there
+        if let Some(c) = &mut self.compare {
+            c.bmp = None;
+        }
     }
 
     pub fn device_lost(&mut self) {

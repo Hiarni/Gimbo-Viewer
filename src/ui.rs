@@ -641,7 +641,17 @@ impl App {
         if self.mode != Mode::Picture {
             return;
         }
+        if let Some(path) = self.compare.as_ref().filter(|c| c.bmp.is_none()).map(|c| c.path.clone()) {
+            let pic = self.pics.iter().find(|p| p.path == path);
+            let (bmp, asked) = (pic.and_then(|p| p.bmp.clone()), pic.is_some_and(|p| p.pending.is_some()));
+            match (self.compare.as_mut(), bmp) {
+                (Some(c), Some(b)) => c.bmp = Some(b),
+                _ if !asked => self.request(&path, false, true),
+                _ => {}
+            }
+        }
         let Some(c) = &self.compare else { return };
+        let Some(cbmp) = &c.bmp else { return };
         let full = self.full_view_area();
         let left = self.view_area();
         let right = rect(left.right + 2.0, full.top, full.right - left.right - 2.0, gfx::rh(&full));
@@ -661,7 +671,7 @@ impl App {
         g.push_clip(right);
         g.set_transform(&m);
         let mag = scale * g.scale;
-        g.draw_bitmap(&c.bmp, rect(0.0, 0.0, cw, ch), 1.0, interp(mag));
+        g.draw_bitmap(cbmp, rect(0.0, 0.0, cw, ch), 1.0, interp(mag));
         g.reset_transform();
         g.pop_clip();
         // which is which

@@ -643,6 +643,8 @@ pub struct App {
     pub pics: Vec<Pic>,
     pub svg: Option<SvgPic>,
     pub fail_msg: String,
+    /// the failure is a picture the graphics card could not take (asked again with a new device)
+    pub fail_gpu: bool,
     // view
     pub scale: f32,
     pub cx: f32,
@@ -887,6 +889,7 @@ impl App {
             pics: Vec::new(),
             svg: None,
             fail_msg: String::new(),
+            fail_gpu: false,
             scale: 1.0,
             cx: 0.0,
             cy: 0.0,
@@ -1228,6 +1231,16 @@ impl App {
                             self.open_path(c);
                             if self.opening_dir.is_some() {
                                 self.later = waiting;
+                            } else {
+                                // the file was in the folder shown: a change there that waited
+                                // for it is listed now
+                                for l in waiting {
+                                    if let Later::Relist(d) = l {
+                                        if self.cur.as_ref().and_then(|c| c.path.parent()) == Some(d.as_path()) {
+                                            self.list_in_background(d, true);
+                                        }
+                                    }
+                                }
                             }
                         }
                         // asked again here, the window would wait as long once more; what
@@ -2008,8 +2021,16 @@ impl App {
 
     /// Keys of text and font views; false: not handled here.
     fn doc_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
-        // still being read: the keys go on as everywhere (next file), nothing to scroll yet
-        if self.mode != Mode::Doc || matches!(self.doc, Some(Doc::Preview(_) | Doc::Busy(_)) | None) {
+        // still being read: paging goes on to the next file; keys that mean something else in
+        // the text (start, end, up, down, copy, mark all) do nothing yet instead of leaving it
+        if self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) {
+            return match k {
+                VK_HOME | VK_END | VK_UP | VK_DOWN => true,
+                VK_C | VK_A => ctrl,
+                _ => false,
+            };
+        }
+        if self.mode != Mode::Doc || matches!(self.doc, Some(Doc::Preview(_)) | None) {
             return false;
         }
         if matches!(self.doc, Some(Doc::Model(_))) {
@@ -2840,7 +2861,9 @@ impl App {
             if d.full_job {
                 p.is_full = true;
             } else if first && is_cur {
+                // (also a graphics card that went away: `device_lost` asks again)
                 self.fail(tx("Zu wenig Grafikspeicher für dieses Bild", "Not enough graphics memory for this picture").into());
+                self.fail_gpu = true;
             }
             return;
         }
@@ -2908,6 +2931,7 @@ impl App {
         self.stop_player();
         self.mode = Mode::Failed;
         self.fail_msg = msg;
+        self.fail_gpu = false;
         self.redraw();
     }
 
@@ -5107,6 +5131,10 @@ impl App {
         self.cover = None;
         self.svg = None;
         if let Some(c) = self.cur.clone() {
+            if self.mode == Mode::Failed && self.fail_gpu && c.kind == Kind::Image {
+                self.mode = Mode::Picture;
+                self.fail_gpu = false;
+            }
             match c.kind {
                 Kind::Image if self.mode == Mode::Picture => self.request(&c.path, true, true),
                 Kind::Svg => self.redo_svg(),

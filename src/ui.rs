@@ -3753,6 +3753,8 @@ impl App {
                 self.ui.drag = Drag::Thumb { which: w, y, start: self.scroll_of(w) };
             }
             Hit::ScrollTrack(w) => self.scroll_page(w, y),
+            // between the tiles of the overview: it is moved, not the hidden picture or text
+            Hit::None if self.grid.is_some() => self.ui.drag = Drag::Pan { x, y, moved: false },
             Hit::None if self.crop_mode && self.mode == Mode::Picture => {
                 self.ui.drag = Drag::Crop { x, y };
                 self.crop = None;
@@ -3879,6 +3881,10 @@ impl App {
         if util::now() - self.ui.view_click < unsafe { GetDoubleClickTime() }.clamp(200, 900) as f64 / 1000.0 {
             return;
         }
+        // between the tiles of the overview nothing behind it is meant
+        if h == Hit::None && self.grid.is_some() {
+            return;
+        }
         // in text: the word
         if h == Hit::None && self.mode == Mode::Doc && self.sel_starts_at(x, y) {
             if let Some(p) = self.text_pos_at(x, y) {
@@ -3968,6 +3974,12 @@ impl App {
         if self.ui.confirm.is_some() {
             return;
         }
+        // over the info panel the wheel scrolls it (also with the overview open)
+        if self.info_open() && x >= self.info_left() {
+            self.ui.info_scroll = (self.ui.info_scroll - notches * 60.0).clamp(0.0, self.ui.info_max_scroll);
+            self.redraw();
+            return;
+        }
         if self.grid.is_some() {
             if ctrl {
                 let s = step(self);
@@ -3978,12 +3990,6 @@ impl App {
                 gr.scroll = (gr.scroll - notches * 140.0).clamp(0.0, gr.max);
                 self.redraw();
             }
-            return;
-        }
-        // over the info panel the wheel scrolls it
-        if self.info_open() && x >= self.info_left() {
-            self.ui.info_scroll = (self.ui.info_scroll - notches * 60.0).clamp(0.0, self.ui.info_max_scroll);
-            self.redraw();
             return;
         }
         let h = self.hit_at(x, y);

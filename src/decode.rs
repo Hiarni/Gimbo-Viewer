@@ -382,6 +382,24 @@ pub(crate) fn icc_name(icc: &[u8]) -> Option<String> {
 
 /// Colour transform to sRGB when the picture carries an ICC profile that is not sRGB.
 fn to_srgb(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, src: &IWICBitmapSource, profile: &mut String) -> Option<IWICBitmapSource> {
+    let ctx = srgb_source_ctx(f, frame, profile)?;
+    srgb_transform(f, src, &ctx)
+}
+
+/// `src` (the frame, or a smaller copy of it) from the profile `ctx` to sRGB, as BGRA.
+fn srgb_transform(f: &IWICImagingFactory, src: &IWICBitmapSource, ctx: &IWICColorContext) -> Option<IWICBitmapSource> {
+    unsafe {
+        let dst = f.CreateColorContext().ok()?;
+        dst.InitializeFromExifColorSpace(1).ok()?;
+        let t = f.CreateColorTransformer().ok()?;
+        t.Initialize(src, ctx, &dst, &GUID_WICPixelFormat32bppBGRA).ok()?;
+        t.cast().ok()
+    }
+}
+
+/// The frame's own colour profile when it needs turning into sRGB (none for sRGB and for
+/// files without one); its name goes to `profile` either way.
+fn srgb_source_ctx(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, profile: &mut String) -> Option<IWICColorContext> {
     unsafe {
         let mut n = 0u32;
         frame.GetColorContexts(&mut [], &mut n).ok()?;
@@ -409,11 +427,7 @@ fn to_srgb(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, src: &IWICBitm
         if name.to_ascii_lowercase().contains("srgb") || name.is_empty() && len < 600 {
             return None;
         }
-        let dst = f.CreateColorContext().ok()?;
-        dst.InitializeFromExifColorSpace(1).ok()?;
-        let t = f.CreateColorTransformer().ok()?;
-        t.Initialize(src, &src_ctx, &dst, &GUID_WICPixelFormat32bppBGRA).ok()?;
-        t.cast().ok()
+        Some(src_ctx)
     }
 }
 
@@ -616,8 +630,17 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
         let mut src: IWICBitmapSource = frame.cast()?;
         let mut profile = String::new();
         let mut converted = false;
+        // an ordinary JPEG with its own profile (every iPhone photo, Display P3) is made smaller
+        // first and turned to sRGB after: the scaler on the frame lets the decoder shrink inside
+        // the DCT, on the colour transform it would decode and convert every pixel of a 48 MP
+        // photo for a 1920 px window. Anything else (CMYK, 16 bit) is converted first, as before.
+        let scale_first = container == GUID_ContainerFormatJpeg && pf == GUID_WICPixelFormat24bppBGR;
+        let mut later_ctx = None;
         if job.color {
-            if let Some(c) = to_srgb(f, &frame, &src, &mut profile) {
+            if scale_first {
+                later_ctx = srgb_source_ctx(f, &frame, &mut profile);
+                converted = later_ctx.is_some();
+            } else if let Some(c) = to_srgb(f, &frame, &src, &mut profile) {
                 src = c;
                 converted = true;
             }
@@ -669,6 +692,9 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
             let scaler = f.CreateBitmapScaler()?;
             scaler.Initialize(&src, tw, th, WICBitmapInterpolationModeFant)?;
             src = scaler.cast()?;
+        }
+        if let Some(c) = later_ctx.and_then(|ctx| srgb_transform(f, &src, &ctx)) {
+            src = c;
         }
         if orient != 1 {
             // the rotator asks for the source row by row across the whole picture: decoded (and

@@ -171,7 +171,6 @@ pub fn list_folder_whole(dir: &Path, sort: Sort) -> Result<Vec<Entry>, Vec<Entry
     // a folder of 2000 stream pieces would take seconds) and not for a file only in the cloud
     // (opening it downloads it); at most 200 per folder
     let mut peeks = if util::on_network(&dir.to_string_lossy()) { 0 } else { 200 };
-    const CLOUD: u32 = 0x1000 | 0x40000 | 0x400000; // offline, recall on open, recall on data access
     loop {
         let attr = data.dwFileAttributes;
         let skip = attr & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0;
@@ -229,18 +228,27 @@ pub fn entry_for(path: &Path) -> Entry {
     Entry::new(path.to_path_buf(), looked_at(path, kind_of(path), size, true), size, mtime)
 }
 
-/// Two extensions mean two things: `.ts` is a TV recording or TypeScript, `go.mod` a Go module
-/// list and not a tracker song. A small `.ts` without the recording's sync byte every 188
-/// bytes is text (a recording of a few MB is still looked at quickly; larger ones are video).
 /// The kind of one file, looked at only where the extension says two things (.ts, go.mod).
+/// (Asked before the window shows: nothing on a network drive or only in the cloud is opened,
+/// a sleeping NAS would keep the window from showing.)
 pub fn kind_looked(path: &Path) -> Kind {
-    let kind = kind_of(path);
-    match kind {
-        Kind::Video | Kind::Audio if looked_at(path, kind, 0, false) != kind || util::ext_lower(path) == "ts" => entry_for(path).kind,
+    use std::os::windows::fs::MetadataExt;
+    let kind = looked_at(path, kind_of(path), 0, false);
+    if kind != Kind::Video || util::ext_lower(path) != "ts" || util::on_network(&path.to_string_lossy()) {
+        return kind;
+    }
+    match std::fs::metadata(path) {
+        Ok(m) if m.file_attributes() & CLOUD == 0 => looked_at(path, kind, m.len(), true),
         _ => kind,
     }
 }
 
+/// offline, recall on open, recall on data access: a file only in the cloud
+const CLOUD: u32 = 0x1000 | 0x40000 | 0x400000;
+
+/// Two extensions mean two things: `.ts` is a TV recording or TypeScript, `go.mod` a Go module
+/// list and not a tracker song. A small `.ts` without the recording's sync byte every 188
+/// bytes is text (a recording of a few MB is still looked at quickly; larger ones are video).
 fn looked_at(path: &Path, kind: Kind, size: u64, peek: bool) -> Kind {
     if kind == Kind::Audio && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("go.mod")) {
         return Kind::Text;

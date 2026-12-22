@@ -47,34 +47,34 @@ fn unreadable() -> String {
 /// What an archive unpacks to, from its own list. Every archive is listed, whatever its first
 /// bytes look like: a few KB can unpack to many GB (a zip can carry "ustar" where a tar has it,
 /// a tar can hold sparse entries); a plain tar lists quickly, header to header.
-fn unpacked_size(archive: &Path) -> Result<u64, String> {
+/// The size unpacked, and whether the whole archive could be listed (else it is cut off or
+/// damaged after what was listed).
+fn unpacked_size(archive: &Path) -> Result<(u64, bool), String> {
     // a broken archive unpacks what comes before the damage: count that; one that lists
     // nothing at all is not unpacked blind (it could be any size)
     let Some((list, whole)) = util::tar_list(archive) else { return Err(unreadable()) };
     if !whole && list.trim().is_empty() {
         return Err(unreadable());
     }
-    Ok(listed_size(&list))
+    Ok((listed_size(&list), whole))
 }
 
 /// All archives in the cache together: the oldest give way past this.
 const MAX_CACHE: u64 = 8 << 30;
 
-/// Why this archive is not unpacked, when it is too large for the cache or the drive. Older
-/// archives in the cache make room first (`keep` is this one's own folder).
-fn too_large(archive: &Path, keep: &Path) -> Option<String> {
-    let size = match unpacked_size(archive) {
-        Ok(n) => n,
-        Err(e) => return Some(e),
-    };
+/// Whether the archive may be unpacked (and was listed whole), or why not: too large for the
+/// cache or the drive. Older archives in the cache make room first (`keep` is this one's own
+/// folder).
+fn may_unpack(archive: &Path, keep: &Path) -> Result<bool, String> {
+    let (size, whole) = unpacked_size(archive)?;
     if size <= MAX_UNPACKED {
         make_room(&util::cache_dir().join("archive"), size, keep, MAX_CACHE);
     }
     let free = util::free_bytes(&util::cache_dir()).unwrap_or(u64::MAX);
     if size <= MAX_UNPACKED && size.saturating_add(KEEP_FREE) <= free {
-        return None;
+        return Ok(whole);
     }
-    Some(format!(
+    Err(format!(
         "{} ({} {}, {} {})",
         util::tx("Das Archiv ist zu groß zum Durchblättern", "The archive is too large to browse"),
         util::fmt_bytes(size),
@@ -94,8 +94,11 @@ fn make_room(root: &Path, need: u64, keep: &Path, cap: u64) {
         .map(|e| e.path())
         .filter(|p| p != keep)
         .filter_map(|p| {
-            let used = std::fs::metadata(p.join(".gimbo-done")).and_then(|m| m.modified()).ok()?;
-            Some((used, dir_size(&p), p))
+            let mark = [DONE, PARTIAL].iter().map(|m| p.join(m)).find(|m| m.exists())?;
+            let used = std::fs::metadata(&mark).and_then(|m| m.modified()).ok()?;
+            // the size noted when it was unpacked (walking every archive would take seconds)
+            let size = std::fs::read_to_string(&mark).ok().and_then(|t| t.trim().parse().ok()).unwrap_or_else(|| dir_size(&p));
+            Some((used, size, p))
         })
         .collect();
     let mut total: u64 = done.iter().map(|d| d.1).sum();
@@ -166,14 +169,16 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
         .name("archive".into())
         .spawn(move || {
             let dir = cache_for(&archive);
-            let mark = dir.join(".gimbo-done");
+            let mark = dir.join(DONE);
+            let listed_whole = if mark.exists() { Ok(true) } else { may_unpack(&archive, &dir) };
             let r = if mark.exists() {
                 // used now: the cleanup at the start (running at the same moment) leaves it
                 touch(&dir);
                 Ok(dir)
-            } else if let Some(why) = too_large(&archive, &dir) {
+            } else if let Err(why) = listed_whole {
                 Err(why)
             } else {
+                let listed_whole = listed_whole == Ok(true);
                 // into a folder of this unpacking's own, which takes the shared name only when
                 // complete: another window, or this one opening the archive again meanwhile
                 // (→ and back), never sees or removes a half
@@ -187,17 +192,24 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                     util::trace("Archiv: Entpacken abgebrochen, ein anderes wird gezeigt");
                     return;
                 };
-                if !untarred && walk(&work, &archive).first().is_some() {
-                    // damaged or cut off (a network drive dropped out): its first pictures are
-                    // shown this once, in a folder of their own without the mark, so the next
-                    // opening unpacks it again instead of taking the part for the whole
-                    let partial = dir.with_extension("partial");
+                // tar also fails for single entries it cannot write (a link, one entry with a
+                // password): listed whole, the archive itself is complete
+                let got = walk(&work, &archive).first().is_some();
+                let complete = untarred || (listed_whole && got);
+                // this window's own: another one may be showing its own part of the archive
+                let partial = dir.with_extension(format!("partial{}", std::process::id()));
+                if !complete && got {
+                    // cut off (a network drive dropped out): its first pictures are shown this
+                    // once, in a folder without the mark, so the next opening unpacks it again
+                    // instead of taking the part for the whole
                     let _ = std::fs::remove_dir_all(&partial);
+                    let _ = std::fs::write(work.join(PARTIAL), dir_size(&work).to_string());
                     let shown = if std::fs::rename(&work, &partial).is_ok() { partial } else { work };
                     util::trace("Archiv nur teilweise entpackt");
                     Ok(shown)
-                } else if untarred {
-                    let _ = std::fs::write(work.join(".gimbo-done"), b"");
+                } else if complete {
+                    let _ = std::fs::remove_dir_all(&partial);
+                    let _ = std::fs::write(work.join(DONE), dir_size(&work).to_string());
                     if !mark.exists() {
                         let _ = std::fs::remove_dir_all(&dir);
                         let _ = std::fs::rename(&work, &dir);
@@ -276,12 +288,20 @@ pub fn cleanup() {
 /// unpacks, or after a crash in the middle) by the folder's own last change.
 fn stale(dir: &Path, old: std::time::SystemTime) -> bool {
     let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    changed(&dir.join(".gimbo-done")).or_else(|| changed(dir)).is_none_or(|t| t < old)
+    changed(&dir.join(DONE)).or_else(|| changed(&dir.join(PARTIAL))).or_else(|| changed(dir)).is_none_or(|t| t < old)
 }
 
-/// Opening counts as use (for the cleanup).
+/// The mark of a whole unpacked archive (it holds the size unpacked), and of a part of one.
+const DONE: &str = ".gimbo-done";
+const PARTIAL: &str = ".gimbo-partial";
+
+/// Opening or reading counts as use (for the cleanup and for making room).
 pub fn touch(dir: &Path) {
-    let _ = std::fs::write(dir.join(".gimbo-done"), b"");
+    for m in [DONE, PARTIAL] {
+        if let Ok(f) = std::fs::File::options().write(true).open(dir.join(m)) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -296,6 +316,7 @@ mod tests {
         // just begun (no mark yet): stays
         assert!(!stale(&d, old));
         // done and used: stays; and everything counts as old against a later day
+        std::fs::write(d.join(DONE), b"1").unwrap();
         touch(&d);
         assert!(!stale(&d, old));
         assert!(stale(&d, std::time::SystemTime::now() + std::time::Duration::from_secs(60)));
@@ -335,7 +356,7 @@ mod tests {
         // nothing readable at all: not unpacked
         let junk = d.join("muell.zip");
         std::fs::write(&junk, [0x13u8; 2048]).unwrap();
-        assert!(too_large(&junk, &d).is_some());
+        assert!(may_unpack(&junk, &d).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -360,12 +381,13 @@ mod tests {
         for name in ["packed.tar", "t.cbz"] {
             let p = d.join(name);
             let own = std::fs::metadata(&p).unwrap().len();
-            let n = unpacked_size(&p).unwrap();
+            let (n, whole) = unpacked_size(&p).unwrap();
+            assert!(whole);
             assert!(own < 100_000 && n >= 3_000_000, "{name}: {own} -> {n}");
         }
-        assert_eq!(unpacked_size(&d.join("plain.tar")).unwrap(), 1490);
+        assert_eq!(unpacked_size(&d.join("plain.tar")).unwrap(), (1490, true));
         // a packed one that lists fine and is small enough is unpacked
-        assert!(too_large(&d.join("packed.tar"), &d).is_none());
+        assert!(may_unpack(&d.join("packed.tar"), &d).is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
@@ -457,7 +479,57 @@ mod tests {
             assert!((1..10).contains(&n), "{n}");
             assert!(!dir.exists());
         }
-        let _ = std::fs::remove_dir_all(dir.with_extension("partial"));
+        let _ = std::fs::remove_dir_all(dir.with_extension(format!("partial{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A tar entry (ustar) named `name` holding `data`, or (`link`) a hard link to that name.
+    fn tar_entry(name: &str, data: &[u8], link: Option<&str>) -> Vec<u8> {
+        let mut head = [0u8; 512];
+        head[..name.len()].copy_from_slice(name.as_bytes());
+        head[100..108].copy_from_slice(b"0000644\0");
+        head[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        head[136..148].copy_from_slice(b"00000000000\0");
+        head[156] = if link.is_some() { b'1' } else { b'0' };
+        if let Some(l) = link {
+            head[157..157 + l.len()].copy_from_slice(l.as_bytes());
+        }
+        head[257..263].copy_from_slice(b"ustar\0");
+        head[263..265].copy_from_slice(b"00");
+        head[148..156].copy_from_slice(b"        ");
+        let sum: u32 = head.iter().map(|&b| b as u32).sum();
+        head[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        let mut v = head.to_vec();
+        v.extend_from_slice(data);
+        v.resize(v.len().div_ceil(512) * 512, 0);
+        v
+    }
+
+    #[test]
+    fn one_entry_tar_cannot_write_keeps_the_archive_whole() {
+        let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join("gimbo-bad-name");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // a link to a file that is not there: tar fails for it, the pages are all there
+        let mut t = Vec::new();
+        t.extend(tar_entry("01.jpg", &[b'j'; 3000], None));
+        t.extend(tar_entry("link.jpg", &[], Some("fehlt.jpg")));
+        t.extend(tar_entry("02.jpg", &[b'j'; 3000], None));
+        t.extend([0u8; 1024]);
+        let arc = d.join("comic.cbt");
+        std::fs::write(&arc, &t).unwrap();
+        let dir = cache_for(&arc);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (tx, rx) = std::sync::mpsc::channel();
+        unpack(arc.clone(), tx, HWND(std::ptr::null_mut()), 0);
+        let (_, r) = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        // kept as the archive (not unpacked again at every opening), with its size noted
+        assert_eq!(r.unwrap(), dir);
+        assert!(walk(&dir, &arc).len() >= 2);
+        let noted: u64 = std::fs::read_to_string(dir.join(DONE)).unwrap().trim().parse().unwrap();
+        assert!(noted >= 6000, "{noted}");
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&d);
     }
 

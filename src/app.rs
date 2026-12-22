@@ -1748,6 +1748,7 @@ impl App {
 
     pub fn open_url(&mut self, url: String) {
         self.archive = None;
+        self.opening_dir = None;
         self.leave_current();
         self.list = Vec::new();
         self.list_dir = None;
@@ -1956,6 +1957,8 @@ impl App {
         self.leave_current();
         let name = util::file_name(&e.path);
         self.cur = Some(Cur { path: e.path.clone(), url: None, kind: e.kind, name, size: e.size, mtime: e.mtime, opened: util::now() });
+        // something else is shown: a folder still being read no longer takes over
+        self.opening_dir = None;
         self.rot = 0;
         self.flip = false;
         self.fit = true;

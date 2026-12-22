@@ -53,7 +53,7 @@ fn args() -> Args {
                 a.updated = it.next().and_then(|p| p.to_string_lossy().parse().ok());
                 a.new_window = true;
             }
-            "--shot" => a.shot = it.next().map(Into::into),
+            "--shot" => a.shot = it.next().map(|p| std::path::absolute(&p).unwrap_or_else(|_| p.into())),
             "--keys" => a.keys = it.next().map(|k| k.to_string_lossy().to_string()).unwrap_or_default(),
             _ if a.open.is_none() => a.open = Some(s),
             _ => {}
@@ -104,6 +104,11 @@ fn main() {
     // a picture decodes from the start on, while window and graphics are made; its size is
     // known first, so the window opens at the right size
     let open = a.open.as_deref().map(absolute);
+    // from here on nothing is looked up in the folder the program was started from (a double
+    // click in Downloads makes that the working folder; mpv's helpers start programs by name)
+    if let Some(sys) = std::env::var_os("SystemRoot") {
+        let _ = std::env::set_current_dir(std::path::PathBuf::from(sys).join("System32"));
+    }
     // (only a picture is asked for here: a film or a folder on a sleeping NAS would keep the
     // window from showing until it answers)
     let early = open.as_ref().filter(|p| !media::is_url(p) && media::kind_of(std::path::Path::new(p)) == media::Kind::Image).map(|p| app::canonical(p)).filter(|p| media::kind_of(p) == media::Kind::Image).map(|p| {

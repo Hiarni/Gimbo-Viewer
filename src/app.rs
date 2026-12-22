@@ -3431,6 +3431,7 @@ impl App {
         let vol = self.start_volume();
         // compiled shaders are kept: gpu-next builds them only once instead of on every start
         let cache = util::cache_dir().join("mpv");
+        let ytdl = util::ytdlp_path();
         let mut v = vec![
             ("config", "no".into()),
             ("load-scripts", "no".into()),
@@ -3471,7 +3472,7 @@ impl App {
             ("background-color", "#0B0C10".into()),
             ("screenshot-directory", "~~desktop/".into()),
             // web pages (YouTube …) need yt-dlp; without it the hook only costs time
-            ("ytdl", if util::ytdlp_installed() { "yes".into() } else { "no".into() }),
+            ("ytdl", if ytdl.is_some() { "yes".into() } else { "no".into() }),
             ("hr-seek", "yes".into()),
             // HDR videos in full brightness on an HDR screen, tone-mapped on all others
             ("target-colorspace-hint", "auto".into()),
@@ -3492,6 +3493,12 @@ impl App {
             v.push(("audio-format", "float".into()));
             v.push(("audio-channels", "stereo".into()));
             v.push(("audio-samplerate", "48000".into()));
+        }
+        // started by its full path, never looked up by name
+        // (with its length in front, mpv's way to keep a comma in the path from splitting it)
+        if let Some(p) = ytdl {
+            let p = p.to_string_lossy();
+            v.push(("script-opts", format!("ytdl_hook-ytdl_path=%{}%{p}", p.len())));
         }
         if std::env::var_os("GIMBO_VIEWER_MPVLOG").is_some() {
             v.push(("log-file", std::env::temp_dir().join("GimboViewer-mpv.log").to_string_lossy().into_owned()));
@@ -4654,6 +4661,11 @@ impl App {
         // the same folder still watched (not gone and back since, like a stick pulled and put in again)
         let alive = self.watch_gone.load(Ordering::Relaxed) != self.watch_gen.load(Ordering::Relaxed);
         if !self.s.watch_folder || self.shot.is_some() || (self.watched.as_deref() == Some(dir) && alive) {
+            return;
+        }
+        // let go of for a drive about to be removed: watched again only once it stays (a list
+        // that was on its way meanwhile would hold the drive again)
+        if self.watch_paused.as_ref().is_some_and(|(d, _)| d == dir) {
             return;
         }
         // the folder before lets go at once

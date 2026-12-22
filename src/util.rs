@@ -197,14 +197,15 @@ pub fn cache_dir() -> PathBuf {
     p
 }
 
-/// yt-dlp (or youtube-dl) on the PATH or next to the program.
-pub fn ytdlp_installed() -> bool {
+/// yt-dlp (or youtube-dl) next to the program or on the PATH, with its full path: started by
+/// name, Windows would look in the working folder first (Downloads, after a double click there).
+pub fn ytdlp_path() -> Option<PathBuf> {
     let names = ["yt-dlp.exe", "youtube-dl.exe"];
     let mut dirs: Vec<PathBuf> = vec![exe_dir()];
     if let Some(p) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&p));
+        dirs.extend(std::env::split_paths(&p).filter(|d| d.is_absolute()));
     }
-    dirs.iter().any(|d| names.iter().any(|n| d.join(n).is_file()))
+    dirs.iter().find_map(|d| names.iter().map(|n| d.join(n)).find(|p| p.is_file()))
 }
 
 /// Unpacks an archive with Windows' own tar (bsdtar: ZIP, and on Windows 11 also 7z and RAR).

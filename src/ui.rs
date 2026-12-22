@@ -3916,7 +3916,8 @@ impl App {
     }
 
     pub fn on_xbutton(&mut self, back: bool) {
-        if self.s.side_buttons == 1 {
+        // over the overview, the settings, a menu or a question the file behind stays as it is
+        if self.s.side_buttons == 1 || self.grid.is_some() || self.ui.settings || self.ui.menu.is_some() || self.ui.confirm.is_some() {
             return;
         }
         self.go(if back { -1 } else { 1 });

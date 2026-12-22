@@ -32,6 +32,8 @@ pub struct Preview {
     pub done: Arc<Mutex<Option<Frame>>>,
     /// the last wish, so the same spot is not asked for twice
     pub asked: Option<(PathBuf, i64)>,
+    /// a file was asked for since the last letting go (also when `asked` was cleared since)
+    holding: bool,
 }
 
 impl Preview {
@@ -44,7 +46,7 @@ impl Preview {
             .name("seek-preview".into())
             .spawn(move || worker(rx, out, h, msg))
             .ok();
-        Preview { tx, done, asked: None }
+        Preview { tx, done, asked: None, holding: false }
     }
 
     /// Asks for the frame at `t`; `bucket` keeps nearby positions from asking again.
@@ -54,12 +56,14 @@ impl Preview {
             return;
         }
         self.asked = Some(key);
+        self.holding = true;
         let _ = self.tx.send(Req { path: path.to_path_buf(), t, w, h });
     }
 
     /// Lets go of the video: it can be deleted, a USB stick ejected.
     pub fn release(&mut self) {
-        if self.asked.take().is_some() {
+        self.asked = None;
+        if std::mem::take(&mut self.holding) {
             let _ = self.tx.send(Req { path: PathBuf::new(), t: 0.0, w: 0, h: 0 });
         }
     }
@@ -100,8 +104,11 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
     let mut player: Option<(Mpv, SwRender)> = None;
     let mut loaded: Option<PathBuf> = None;
     while let Ok(mut req) = rx.recv() {
-        // the newest wish wins
+        // the newest wish wins; letting go in between still closes the file first, or its end
+        // would be read as the next file's
+        let mut let_go = req.path.as_os_str().is_empty();
         while let Ok(r) = rx.try_recv() {
+            let_go |= r.path.as_os_str().is_empty();
             req = r;
         }
         if player.is_none() {
@@ -110,7 +117,7 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
             player = Some((m, sw));
         }
         let Some((m, sw)) = player.as_ref() else { return };
-        if req.path.as_os_str().is_empty() {
+        if let_go {
             if loaded.take().is_some() {
                 m.command_wait(&["stop"]);
                 // take the end of the file off the queue, or the next load would read it as its own
@@ -121,7 +128,9 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
                     }
                 }
             }
-            continue;
+            if req.path.as_os_str().is_empty() {
+                continue;
+            }
         }
         let t0 = util::now();
         if loaded.as_ref() != Some(&req.path) {

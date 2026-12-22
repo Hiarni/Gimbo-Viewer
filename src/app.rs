@@ -3205,6 +3205,9 @@ impl App {
         m.set_str("sid", &pick(sid));
         m.set_str("ab-loop-a", "no");
         m.set_str("ab-loop-b", "no");
+        // turn and speed are mpv's for all files: each file starts as `play` says (0°, 1×)
+        m.set_str("video-rotate", "0");
+        m.set_f64("speed", 1.0);
         m.set_flag("pause", false);
         // errors count from the entry this load makes on (its id comes with the answer)
         self.mpv_loads += 1;

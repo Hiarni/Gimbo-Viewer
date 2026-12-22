@@ -4221,7 +4221,10 @@ impl App {
             self.osd(tx("Es wird noch gespeichert, gleich noch einmal versuchen", "Still saving, try again in a moment"), '\u{E783}');
             return;
         }
+        // what the user sees now: the dialog's own message loop may show the next picture meanwhile
+        // (slideshow, a file handed over from Explorer)
         let crop = self.crop_px();
+        let (rot, flip) = (self.rot, self.flip);
         // from an archive: next to the archive, not in the cache (that goes after a few days)
         let src = match &self.archive {
             Some((arc, d)) if c.path.starts_with(d) => arc.with_file_name(&c.name),
@@ -4230,7 +4233,6 @@ impl App {
         let Some(dest) = win::save_dialog(self.hwnd, &crate::edit::suggest_name(&src)) else { return };
         // written on a worker: a big PNG or TIFF on a network drive takes seconds
         self.saving_as = Some(dest.clone());
-        let (rot, flip) = (self.rot, self.flip);
         self.read_in_background(&c.path, move |p| {
             unsafe {
                 let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);

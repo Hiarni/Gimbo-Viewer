@@ -1151,7 +1151,7 @@ impl App {
                     None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
                 },
                 Read::Turned(r) => self.turned(path, r),
-                Read::SavedAs(dest, r) => self.saved_as(dest, r),
+                Read::SavedAs(dest, r) => self.saved_as(dest, r, is_cur),
                 Read::Copied(dib, frame, seq) => {
                     if frame {
                         self.frame_copy = None;
@@ -4187,12 +4187,15 @@ impl App {
         });
     }
 
-    fn saved_as(&mut self, dest: PathBuf, r: Result<(), String>) {
+    /// `shown`: the saved picture is still the one on screen (else its crop is a new one).
+    fn saved_as(&mut self, dest: PathBuf, r: Result<(), String>, shown: bool) {
         self.saving_as = None;
         match r {
             Ok(()) => {
-                self.crop_mode = false;
-                self.crop = None;
+                if shown {
+                    self.crop_mode = false;
+                    self.crop = None;
+                }
                 self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), util::file_name(&dest)), '\u{E74E}');
                 self.redraw();
             }

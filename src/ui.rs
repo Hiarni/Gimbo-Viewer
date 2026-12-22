@@ -69,6 +69,8 @@ pub const CARD: Color = hex(0x1A1D24);
 
 pub const TOP_H: f32 = 40.0;
 const ISLAND_H: f32 = 74.0;
+/// the tab column of the settings with symbols only
+const NAV_SMALL: f32 = 56.0;
 pub const STRIP_H: f32 = 76.0;
 /// space between PDF pages
 pub const PDF_GAP: f32 = 14.0;
@@ -2879,6 +2881,7 @@ impl App {
             Hit::SizeField(_) => t("Höhe in Pixeln (bei 100 %)", "Height in pixels (at 100 %)", "", ""),
             Hit::SizeTake => t("Jetzige Größe des Fensters übernehmen", "Use the window's present size", "", ""),
             Hit::SettingsSearch => t("Einstellung suchen", "Find a setting", "Strg+F", "Ctrl+F"),
+            Hit::SettingsTab(i) if self.ui.cut.contains(&h) => Some((pick(TABS[i].0).to_string(), String::new(), String::new())),
             Hit::SettingRow(i) | Hit::Setting(i) if self.ui.cut.contains(&h) => {
                 let r = rows();
                 let row = r.get(if matches!(h, Hit::Setting(_)) { i / 16 } else { i })?;
@@ -3041,8 +3044,11 @@ impl App {
         rect((w - cw) / 2.0, (h - ch) / 2.0 + 8.0, cw, ch)
     }
 
-    /// Width of the tab column for a dialog this wide.
+    /// Width of the tab column for a dialog this wide; in a narrow one only the symbols are left.
     fn settings_nav_w(fw: f32) -> f32 {
+        if fw < 560.0 {
+            return NAV_SMALL;
+        }
         (fw * 0.24).clamp(150.0, 214.0)
     }
 
@@ -3101,13 +3107,17 @@ impl App {
                 g.fill_round(tr, 7.0, HOVER);
             }
             g.icon(*glyph, Font::IconSmall, tr.left + 20.0, tr.top + th / 2.0, if on { T1 } else { T2 });
+            reg.push((tr, Hit::SettingsTab(i)));
+            ty += step;
+            if nav_w == NAV_SMALL {
+                self.ui.cut.push(Hit::SettingsTab(i));
+                continue;
+            }
             let n = rows.iter().filter(|r| r.tab == i).count();
             g.text(pick(*name), Font::Ui, rect(tr.left + 38.0, tr.top, gfx::rw(&tr) - 38.0 - if n > 0 { 24.0 } else { 6.0 }, th), if on { T1 } else { T2 }, Align::Left);
             if n > 0 {
                 g.text(&n.to_string(), Font::Small, rect(tr.right - 28.0, tr.top, 20.0, th), T3, Align::Right);
             }
-            reg.push((tr, Hit::SettingsTab(i)));
-            ty += step;
         }
         g.fill(rect(fr.left + nav_w, top + 1.0, 1.0, fr.bottom - top - 2.0), STROKE);
         // the page
@@ -3217,9 +3227,16 @@ impl App {
             reg.push((rr, Hit::SettingRow(i)));
         }
         // the control on the right first: the texts get what is left
+        let room = rr.right - 18.0 - 16.0 - tx0;
+        // too little room for all the choices: only the one set, a click takes the next
+        let mut one = false;
         let ctrl_w = match &row.kind {
             SKind::Toggle(..) => 40.0,
-            SKind::Choice(opts, ..) => opts.iter().map(|o| g.measure(pick(*o), Font::Small) + 18.0).sum::<f32>() + 4.0,
+            SKind::Choice(opts, get, _) => {
+                let all = opts.iter().map(|o| g.measure(pick(*o), Font::Small) + 18.0).sum::<f32>() + 4.0;
+                one = opts.len() > 2 && all > room - 130.0;
+                if one { g.measure(pick(opts[get(&s).min(opts.len() - 1)]), Font::SmallSemi) + 44.0 } else { all }
+            }
             SKind::Button(de, en, _) => g.measure(tx(de, en), Font::Ui) + 28.0,
             SKind::Keys(ci) => self.key_caps(g, *ci).iter().map(|c| c.1 + 6.0).sum::<f32>() + 40.0 + 14.0,
             SKind::Size => 64.0 * 2.0 + 20.0 + 10.0 + g.measure(tx("Aktuelle Größe", "Current size"), Font::Small) + 24.0,
@@ -3266,6 +3283,18 @@ impl App {
                 toggle(g, rr.right - 58.0, cy, get(&s), enabled);
                 if visible && enabled {
                     reg.push((rr, Hit::Setting(i * 16)));
+                }
+            }
+            SKind::Choice(opts, get, _) if one => {
+                let cur = get(&s).min(opts.len() - 1);
+                let hit = Hit::Setting(i * 16 + (cur + 1) % opts.len());
+                let r = rect(rr.right - 18.0 - ctrl_w, cy - 14.0, ctrl_w, 28.0);
+                g.fill_round(r, 7.0, hexa(0xFFFFFF, if enabled && hv == hit { 0.12 } else { 0.05 } * a));
+                g.stroke_round(r, 7.0, STROKE, 1.0);
+                g.text(pick(opts[cur]), Font::SmallSemi, rect(r.left + 12.0, r.top, ctrl_w - 34.0, 28.0), T1.with_a(a), Align::Left);
+                g.icon('\u{E76C}', Font::IconSmall, r.right - 14.0, cy, T2.with_a(a));
+                if visible && enabled {
+                    reg.push((r, hit));
                 }
             }
             SKind::Choice(opts, get, _) => {

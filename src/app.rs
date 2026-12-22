@@ -2571,8 +2571,10 @@ impl App {
             // the watcher lists in the order of its start: the order chosen since counts
             crate::media::sort_entries(&mut list, self.s.sort);
             if !self.s.browse_docs {
-                // texts, PDFs and fonts only among their own kind
-                list.retain(|e| e.kind.is_media() || e.path == cur_path || (!ck.is_media() && e.kind == ck));
+                // texts, PDFs and fonts only among their own kind; a folder of documents opened as
+                // such shows all of them, and goes on to
+                let all_docs = !ck.is_media() && self.list.iter().any(|e| !e.kind.is_media() && e.kind != ck);
+                list.retain(|e| e.kind.is_media() || e.path == cur_path || (!ck.is_media() && (all_docs || e.kind == ck)));
             }
             let mut found = list.iter().position(|e| e.path == cur_path);
             let mut gone = false;

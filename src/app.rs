@@ -2297,7 +2297,7 @@ impl App {
                 // network that does not answer is said here (asked again, the window would wait
                 // as long once more)
                 let r = match std::fs::canonicalize(p) {
-                    Ok(c) => Some(strip_verbatim(&c)),
+                    Ok(c) => Some(keep_drive(p, strip_verbatim(&c))),
                     Err(e) if e.raw_os_error().is_some_and(|e| matches!(e, 51 | 53 | 55 | 59 | 64 | 67 | 121 | 1201 | 1222 | 1231 | 1232 | 2250)) => None,
                     Err(_) => Some(p.to_path_buf()),
                 };
@@ -6148,7 +6148,19 @@ fn from_cache(p: &Path) -> bool {
 
 pub fn canonical(arg: &str) -> PathBuf {
     let p = PathBuf::from(arg);
-    std::fs::canonicalize(&p).map(|c| strip_verbatim(&c)).unwrap_or(p)
+    std::fs::canonicalize(&p).map(|c| keep_drive(&p, strip_verbatim(&c))).unwrap_or(p)
+}
+
+/// A file on a connected network drive keeps its letter: Windows names it \\server\share\… when
+/// asked for the full path, but the Open dialog and a file dropped here say Z:\…, and one file
+/// under two names has two places to go on from and two cards on the start page.
+fn keep_drive(asked: &Path, full: PathBuf) -> PathBuf {
+    let letter = asked.to_string_lossy().as_bytes().get(1) == Some(&b':');
+    if letter && full.to_string_lossy().starts_with(r"\\") {
+        std::path::absolute(asked).unwrap_or(full)
+    } else {
+        full
+    }
 }
 
 pub fn strip_verbatim(p: &Path) -> PathBuf {

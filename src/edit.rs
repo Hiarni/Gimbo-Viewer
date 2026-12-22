@@ -49,6 +49,14 @@ fn replace_with(target: &Path, data: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
+    // Windows' own replace keeps what belongs to the file and not to its data: the mark of a
+    // download (Zone.Identifier), hidden or read-only, its rights and when it was made; where
+    // that fails (some NAS) the new data still takes the old name
+    let (t, n) = (util::WStr::new(target), util::WStr::new(&tmp));
+    use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
+    if unsafe { ReplaceFileW(t.p(), n.p(), None, REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }.is_ok() {
+        return Ok(());
+    }
     std::fs::rename(&tmp, target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
@@ -386,6 +394,22 @@ mod tests {
         let mut long = plain.clone();
         long[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(!super::png_plain(&long));
+    }
+
+    #[test]
+    fn saving_keeps_the_mark_of_a_download() {
+        let d = std::env::temp_dir().join("gimbo-replace-test");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("foto.jpg");
+        std::fs::write(&f, b"alt").unwrap();
+        let zone = d.join("foto.jpg:Zone.Identifier");
+        std::fs::write(&zone, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        super::replace_with(&f, b"neu").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"neu");
+        assert_eq!(std::fs::read(&zone).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert!(!d.join("foto.gimbo-tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A 2 × 2 BMP with a V5 header: with an alpha mask (transparent) or without.

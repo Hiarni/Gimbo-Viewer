@@ -1279,20 +1279,25 @@ impl App {
         self.svg = None;
         self.mode = Mode::Doc;
         self.pdf_next += 1;
-        let t = util::now();
+        // the worker opens it: the window goes on, the pages come with `opened`
         match crate::pdf::open(path.to_path_buf(), self.pdf_next, self.pdf_tx.clone(), self.hwnd, WM_PDF) {
             Ok(pdf) => {
-                util::trace(&format!("PDF geöffnet: {} Seiten in {:.0} ms", pdf.pages, (util::now() - t) * 1000.0));
                 self.ui.tsel = None;
                 self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false }));
                 self.redraw();
             }
-            // Windows' preview may still manage (a protected PDF it cannot)
-            Err(e) if self.s.preview_handlers && crate::docs::preview_handler("pdf").is_some() && !e.contains("Kennwort") && !e.contains("password") => {
-                util::trace(&format!("PDF: {e}, weiter mit der Windows-Vorschau"));
-                self.show_preview(path)
-            }
-            Err(e) => self.fail(e),
+            Err(e) => self.pdf_failed(path, e),
+        }
+    }
+
+    fn pdf_failed(&mut self, path: &Path, e: String) {
+        // Windows' preview may still manage (a protected PDF it cannot)
+        if self.s.preview_handlers && crate::docs::preview_handler("pdf").is_some() && !e.contains("Kennwort") && !e.contains("password") {
+            util::trace(&format!("PDF: {e}, weiter mit der Windows-Vorschau"));
+            self.doc = None;
+            self.show_preview(path)
+        } else {
+            self.fail(e);
         }
     }
 
@@ -1300,10 +1305,27 @@ impl App {
     pub fn on_pdf_page(&mut self) {
         let mut any = false;
         let mut told = false;
-        while let Ok(p) = self.pdf_rx.try_recv() {
+        let mut failed = None;
+        while let Ok(mut p) = self.pdf_rx.try_recv() {
             let Some(Doc::Pdf(v)) = &mut self.doc else { continue };
             if v.pdf.id != p.doc {
                 continue;
+            }
+            match p.opened.take() {
+                Some(Ok((pages, sizes))) => {
+                    if v.pdf.pages == 0 {
+                        util::trace(&format!("PDF geöffnet: {pages} Seiten"));
+                    }
+                    v.pdf.pages = pages;
+                    v.pdf.sizes = sizes;
+                    any = true;
+                    continue;
+                }
+                Some(Err(e)) => {
+                    failed = Some(e);
+                    continue;
+                }
+                None => {}
             }
             if p.skipped {
                 // the worker had newer wishes: the next frame asks again if the page is still in view
@@ -1339,6 +1361,12 @@ impl App {
                     v.bmps.remove(&k);
                 }
             }
+        }
+        if let Some(e) = failed {
+            if let Some(c) = self.cur.clone() {
+                self.pdf_failed(&c.path, e);
+            }
+            return;
         }
         if told {
             self.osd(tx("Text erkannt: ziehen markiert, Strg+C kopiert", "Text found: drag to mark, Ctrl+C copies"), '\u{E8E9}');

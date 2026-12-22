@@ -14,6 +14,7 @@ use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{GUID, HSTRING};
 
+#[derive(Default)]
 pub struct Page {
     pub doc: u64,
     pub index: u32,
@@ -24,6 +25,9 @@ pub struct Page {
     pub ocr: Option<Vec<crate::ocr::Line>>,
     /// the wish was dropped for newer ones (no pixels, no text): ask again if still wanted
     pub skipped: bool,
+    /// instead of a page: the document is open (pages and their sizes in points) or cannot be.
+    /// Sent once with every page the size of the first, again once all sizes are read.
+    pub opened: Option<Result<(u32, Vec<(f32, f32)>), String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -61,17 +65,16 @@ pub struct Pdf {
     tx: Sender<Ask>,
 }
 
-/// Opens the PDF on a worker; `Err` holds a message for the person.
+/// Opens the PDF on a worker without waiting for it: the pages come as a Page with `opened`
+/// (no pages until then). `Err` only when no worker could start.
 pub fn open(path: PathBuf, id: u64, out: Sender<Page>, hwnd: HWND, msg: u32) -> Result<Pdf, String> {
     let (tx, rx) = channel::<Ask>();
-    let (ready_tx, ready_rx) = channel::<Result<(u32, Vec<(f32, f32)>), String>>();
     let h = hwnd.0 as isize;
     std::thread::Builder::new()
         .name("pdf".into())
-        .spawn(move || worker(path, rx, ready_tx, out, h, msg))
+        .spawn(move || worker(path, id, rx, out, h, msg))
         .map_err(|e| e.to_string())?;
-    let (pages, sizes) = ready_rx.recv().map_err(|e| e.to_string())??;
-    Ok(Pdf { id, pages, sizes, tx })
+    Ok(Pdf { id, pages: 0, sizes: Vec::new(), tx })
 }
 
 impl Pdf {
@@ -85,39 +88,10 @@ impl Pdf {
     }
 }
 
-fn worker(path: PathBuf, rx: Receiver<Ask>, ready: Sender<Result<(u32, Vec<(f32, f32)>), String>>, out: Sender<Page>, hwnd: isize, msg: u32) {
+fn worker(path: PathBuf, id: u64, rx: Receiver<Ask>, out: Sender<Page>, hwnd: isize, msg: u32) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let doc = (|| -> windows::core::Result<PdfDocument> {
-        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
-        PdfDocument::LoadFromFileAsync(&file)?.join()
-    })();
-    let doc = match doc {
-        Ok(d) => d,
-        Err(e) => {
-            let protected = e.code().0 as u32 == 0x8007_052B;
-            let _ = ready.send(Err(if protected {
-                crate::util::tx("Das PDF ist mit einem Kennwort geschützt", "The PDF is protected by a password").into()
-            } else {
-                format!("{} ({})", crate::util::tx("Windows kann dieses PDF nicht öffnen", "Windows cannot open this PDF"), e.message())
-            }));
-            return;
-        }
-    };
-    let pages = doc.PageCount().unwrap_or(0);
-    let sizes: Vec<(f32, f32)> = (0..pages)
-        .map(|i| doc.GetPage(i).and_then(|p| p.Size()).map(|s| (s.Width, s.Height)).unwrap_or((612.0, 792.0)))
-        .collect();
-    if pages == 0 {
-        let _ = ready.send(Err(crate::util::tx("Das PDF hat keine Seiten", "The PDF has no pages").into()));
-        return;
-    }
-    let _ = ready.send(Ok((pages, sizes)));
-    let wic: Option<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() };
-    let Some(wic) = wic else { return };
-    // the recogniser is made with the first page that wants it
-    let mut engine: Option<Option<windows::Media::Ocr::OcrEngine>> = None;
     let send = |p: Page| -> bool {
         if out.send(p).is_err() {
             return false;
@@ -127,7 +101,63 @@ fn worker(path: PathBuf, rx: Receiver<Ask>, ready: Sender<Result<(u32, Vec<(f32,
         }
         true
     };
-    while let Ok(first) = rx.recv() {
+    let ready = |r: Result<(u32, Vec<(f32, f32)>), String>| send(Page { doc: id, opened: Some(r), ..Default::default() });
+    let doc = (|| -> windows::core::Result<PdfDocument> {
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
+        PdfDocument::LoadFromFileAsync(&file)?.join()
+    })();
+    let doc = match doc {
+        Ok(d) => d,
+        Err(e) => {
+            let protected = e.code().0 as u32 == 0x8007_052B;
+            ready(Err(if protected {
+                crate::util::tx("Das PDF ist mit einem Kennwort geschützt", "The PDF is protected by a password").into()
+            } else {
+                format!("{} ({})", crate::util::tx("Windows kann dieses PDF nicht öffnen", "Windows cannot open this PDF"), e.message())
+            }));
+            return;
+        }
+    };
+    let pages = doc.PageCount().unwrap_or(0);
+    if pages == 0 {
+        ready(Err(crate::util::tx("Das PDF hat keine Seiten", "The PDF has no pages").into()));
+        return;
+    }
+    let size = |i: u32| doc.GetPage(i).and_then(|p| p.Size()).map(|s| (s.Width, s.Height)).unwrap_or((612.0, 792.0));
+    // the first page at once; the others are read between the pages asked for (a thousand pages
+    // take seconds), and sent when there is one of another size
+    let mut sizes = vec![size(0); pages as usize];
+    let mut sized = 1u32;
+    if !ready(Ok((pages, sizes.clone()))) {
+        return;
+    }
+    let wic: Option<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() };
+    let Some(wic) = wic else { return };
+    // the recogniser is made with the first page that wants it
+    let mut engine: Option<Option<windows::Media::Ocr::OcrEngine>> = None;
+    loop {
+        let first = if sized < pages {
+            match rx.try_recv() {
+                Ok(a) => a,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    let end = (sized + 32).min(pages);
+                    for i in sized..end {
+                        sizes[i as usize] = size(i);
+                    }
+                    sized = end;
+                    if sized == pages && sizes.iter().any(|s| *s != sizes[0]) && !ready(Ok((pages, sizes.clone()))) {
+                        return;
+                    }
+                    continue;
+                }
+                Err(_) => return,
+            }
+        } else {
+            match rx.recv() {
+                Ok(a) => a,
+                Err(_) => return,
+            }
+        };
         // only the newest wishes count: scrolling fast asks for many pages
         let mut asks = vec![first];
         while let Ok(a) = rx.try_recv() {
@@ -142,8 +172,8 @@ fn worker(path: PathBuf, rx: Receiver<Ask>, ready: Sender<Result<(u32, Vec<(f32,
         }
         for a in dropped {
             let p = match a {
-                Ask::Render { doc, index, width } => Page { doc, index, width, h: 0, pixels: Vec::new(), ocr: None, skipped: true },
-                Ask::Ocr { doc, index } => Page { doc, index, width: 0, h: 0, pixels: Vec::new(), ocr: Some(Vec::new()), skipped: true },
+                Ask::Render { doc, index, width } => Page { doc, index, width, skipped: true, ..Default::default() },
+                Ask::Ocr { doc, index } => Page { doc, index, ocr: Some(Vec::new()), skipped: true, ..Default::default() },
             };
             if out.send(p).is_err() {
                 return;
@@ -152,7 +182,7 @@ fn worker(path: PathBuf, rx: Receiver<Ask>, ready: Sender<Result<(u32, Vec<(f32,
         for a in now {
             let page = match a {
                 Ask::Render { doc: id, index, width } => match render(&doc, &wic, index, width) {
-                    Some((h, pixels)) => Page { doc: id, index, width, h, pixels, ocr: None, skipped: false },
+                    Some((h, pixels)) => Page { doc: id, index, width, h, pixels, ..Default::default() },
                     None => continue,
                 },
                 Ask::Ocr { doc: id, index } => {
@@ -161,7 +191,7 @@ fn worker(path: PathBuf, rx: Receiver<Ask>, ready: Sender<Result<(u32, Vec<(f32,
                         Some(e) => read_page(&doc, e, index),
                         None => Vec::new(),
                     };
-                    Page { doc: id, index, width: 0, h: 0, pixels: Vec::new(), ocr: Some(lines), skipped: false }
+                    Page { doc: id, index, ocr: Some(lines), ..Default::default() }
                 }
             };
             if !send(page) {

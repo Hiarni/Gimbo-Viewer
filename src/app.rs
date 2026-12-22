@@ -2270,6 +2270,11 @@ impl App {
         if util::ext_lower(&path) == "lnk" {
             if let Some(t) = crate::docs::resolve_link(&path) {
                 // one step only: two shortcuts pointing at each other must not go round forever
+                // (a target on the network is reached by a worker: asked here, a sleeping NAS
+                // would hold up the window)
+                if t != path && util::ext_lower(&t) != "lnk" && util::on_network(&t.to_string_lossy()) {
+                    return self.open_arg(&t.to_string_lossy());
+                }
                 if t != path && t.exists() && util::ext_lower(&t) != "lnk" {
                     return self.open_path(t);
                 }

@@ -294,6 +294,9 @@ pub struct Track {
 #[derive(Default)]
 pub struct Play {
     pub loaded: bool,
+    /// a playlist entry failed and no next one started yet: mpv going idle now means the list
+    /// ran out without anything that plays
+    pub entry_failed: bool,
     pub time: f64,
     pub duration: f64,
     pub paused: bool,
@@ -745,6 +748,8 @@ pub struct App {
     saving_as: Option<PathBuf>,
     /// the newest Ctrl+C: an older copy that finishes later must not replace it
     copy_seq: u64,
+    /// the number of the video still being written
+    frame_seq: u64,
     /// where the stills being written by mpv go: for the clipboard, to keep
     frame_copy: Option<PathBuf>,
     frame_save: Option<PathBuf>,
@@ -977,6 +982,7 @@ impl App {
             turning: None,
             saving_as: None,
             copy_seq: 0,
+            frame_seq: 0,
             frame_copy: None,
             frame_save: None,
             ocr_rx,
@@ -3421,7 +3427,7 @@ impl App {
                 PROP_BUFFERING => p.buffering = v.flag(),
                 PROP_SEEKABLE => p.seekable = v.flag(),
                 // a playlist ran out without one entry that plays (the last failed too)
-                PROP_IDLE if v.flag() && self.mode == Mode::Player && !p.loaded && self.mpv_loads == 0 && self.mpv_entry > 0 => {
+                PROP_IDLE if v.flag() && p.entry_failed && self.mode == Mode::Player && !p.loaded && self.mpv_loads == 0 => {
                     util::trace("mpv Liste ohne abspielbaren Eintrag zu Ende");
                     self.fail(tx("Diese Datei kann nicht abgespielt werden", "This file cannot be played").into());
                     return;
@@ -3437,6 +3443,7 @@ impl App {
             Event::StartFile => {
                 p.loaded = false;
                 p.error = None;
+                p.entry_failed = false;
             }
             Event::CommandReply { id, error, result } => {
                 if id == FRAME_COPY_REPLY || id == FRAME_SAVE_REPLY {
@@ -3468,6 +3475,7 @@ impl App {
                     // an entry of a playlist (they come after the list file): mpv goes on with the next;
                     // after the last one it goes idle (PROP_IDLE)
                     util::trace(&format!("mpv Fehler {error} in Eintrag {entry}"));
+                    p.entry_failed = true;
                     self.osd(tx("Eintrag nicht abspielbar, weiter mit dem nächsten", "Entry cannot be played, on to the next"), '\u{E783}');
                 } else if reason == mpv::END_ERROR && self.mode == Mode::Player {
                     util::trace(&format!("mpv Fehler {error}"));
@@ -3864,8 +3872,7 @@ impl App {
         } else if id == FRAME_COPY_REPLY {
             // read on a worker; the next Ctrl+C waits until it is on the clipboard
             self.frame_copy = Some(path.clone());
-            self.copy_seq += 1;
-            let seq = self.copy_seq;
+            let seq = self.frame_seq;
             self.read_in_background(&path, move |p| {
                 unsafe {
                     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -4589,10 +4596,12 @@ impl App {
     pub fn save_all(&mut self, swap: bool) {
         // the place in the video first, then silence: waiting for a save must not play on unseen
         self.leave_current();
-        if let Some(m) = &self.mpv {
-            m.set_flag("pause", true);
+        if self.turning.is_some() || self.saving_as.is_some() {
+            if let Some(m) = &self.mpv {
+                m.set_flag("pause", true);
+            }
+            self.finish_writing();
         }
-        self.finish_writing();
         if swap {
             crate::update::apply_staged(&self.upd);
         }
@@ -4771,6 +4780,9 @@ impl App {
                 let _ = std::fs::remove_file(&tmp);
                 m.command_reply(FRAME_COPY_REPLY, &["screenshot-to-file", &tmp.to_string_lossy(), "video"]);
                 self.frame_copy = Some(tmp);
+                // numbered now: a picture copied while mpv writes is the newer one
+                self.copy_seq += 1;
+                self.frame_seq = self.copy_seq;
             }
         } else {
             self.do_action(Action::CopyPath);

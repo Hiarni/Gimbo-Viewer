@@ -736,7 +736,7 @@ mod tests {
 
     #[test]
     fn failed_write_says_so() {
-        let d = std::env::temp_dir().join("gimbo-write-atomic");
+        let d = crate::util::test_dir("gimbo-write-atomic");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("settings.ini");

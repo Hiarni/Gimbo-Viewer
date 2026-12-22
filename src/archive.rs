@@ -500,7 +500,7 @@ mod tests {
     use super::*;
     #[test]
     fn unpacking_now_is_not_stale() {
-        let d = std::env::temp_dir().join("gimbo-stale-test");
+        let d = crate::util::test_dir("gimbo-stale-test");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 3600);
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn broken_archive_keeps_its_limit() {
         // a big file first, then garbage: tar fails, but the list still names the big file
-        let d = std::env::temp_dir().join("gimbo-broken-archive");
+        let d = crate::util::test_dir("gimbo-broken-archive");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let mut t = Vec::new();
@@ -571,7 +571,7 @@ mod tests {
     fn packed_tar_is_listed_not_guessed() {
         // no archive stands in with its own size: a packed one (whatever its name) or a zip that
         // carries "ustar" where a tar has it is listed; a few KB can unpack to many GB
-        let d = std::env::temp_dir().join("gimbo-packed-tar");
+        let d = crate::util::test_dir("gimbo-packed-tar");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let text: String = (0..400).map(|i| format!("{i} ")).collect();
@@ -606,7 +606,7 @@ mod tests {
     fn opened_twice_at_once_unpacks_whole() {
         // → and back while it unpacks: two unpackings of the same archive in one window
         let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join("gimbo-twice");
+        let d = crate::util::test_dir("gimbo-twice");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         for i in 0..40 {
@@ -652,7 +652,7 @@ mod tests {
     #[test]
     fn moving_on_stops_the_unpacking() {
         let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join("gimbo-stop-unpack");
+        let d = crate::util::test_dir("gimbo-stop-unpack");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("in")).unwrap();
         // many small files: tar takes seconds for them
@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn cut_off_archive_is_not_kept_as_whole() {
         let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join("gimbo-cut-off");
+        let d = crate::util::test_dir("gimbo-cut-off");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("in")).unwrap();
         for i in 0..10 {
@@ -738,7 +738,7 @@ mod tests {
     #[test]
     fn one_entry_tar_cannot_write_keeps_the_archive_whole() {
         let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join("gimbo-bad-name");
+        let d = crate::util::test_dir("gimbo-bad-name");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         // a link to a file that is not there: tar fails for it, the pages are all there
@@ -766,7 +766,7 @@ mod tests {
 
     #[test]
     fn oldest_archives_make_room() {
-        let root = std::env::temp_dir().join("gimbo-make-room");
+        let root = crate::util::test_dir("gimbo-make-room");
         let _ = std::fs::remove_dir_all(&root);
         let day = std::time::Duration::from_secs(24 * 3600);
         let now = std::time::SystemTime::now();
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn work_folders_of_closed_windows_go() {
-        let root = std::env::temp_dir().join("gimbo-orphan-test");
+        let root = crate::util::test_dir("gimbo-orphan-test");
         let _ = std::fs::remove_dir_all(&root);
         // a number no process has (Windows hands out multiples of 4)
         let gone = 4_000_000_001u32;
@@ -801,7 +801,7 @@ mod tests {
 
     #[test]
     fn same_archive_same_place() {
-        let p = std::env::temp_dir().join("gimbo-test-archive.zip");
+        let p = crate::util::test_dir("gimbo-test-archive.zip");
         std::fs::write(&p, b"x").unwrap();
         assert_eq!(cache_for(&p), cache_for(&p));
         let _ = std::fs::remove_file(&p);

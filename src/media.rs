@@ -385,7 +385,7 @@ mod tests {
     /// from these lists: after a change, run make_iss.py again).
     #[test]
     fn a_folder_lists_whole_or_says_so() {
-        let d = std::env::temp_dir().join("gimbo-list-whole");
+        let d = crate::util::test_dir("gimbo-list-whole");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         for n in ["a.jpg", "b.mp4", "c.txt"] {
@@ -442,7 +442,7 @@ mod tests {
         assert_eq!(kind_of(Path::new("a.xyz")), Kind::Other);
         assert_eq!(kind_of(Path::new("a.iso")), Kind::Disc);
         // an image that cannot be read is not taken for files (it would be unpacked on a guess)
-        let d = std::env::temp_dir().join("gimbo-iso-test");
+        let d = crate::util::test_dir("gimbo-iso-test");
         let _ = std::fs::create_dir_all(&d);
         assert_eq!(iso_read(&d.join("fehlt.iso")), None);
         std::fs::write(d.join("film.iso"), b"....VIDEO_TS....").unwrap();
@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn typescript_is_text_and_recordings_stay_video() {
-        let d = std::env::temp_dir().join("gimbo-ts-kind");
+        let d = crate::util::test_dir("gimbo-ts-kind");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("index.ts"), "export const a = 1;\n").unwrap();

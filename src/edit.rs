@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn saving_keeps_the_mark_of_a_download() {
-        let d = std::env::temp_dir().join("gimbo-zone-test");
+        let d = crate::util::test_dir("gimbo-zone-test");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("foto.jpg");
@@ -452,7 +452,7 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }
-        let d = std::env::temp_dir().join("gimbo-bmp-alpha");
+        let d = crate::util::test_dir("gimbo-bmp-alpha");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let clear = d.join("clear.bmp");
@@ -509,7 +509,7 @@ mod tests {
     #[test]
     fn save_as_keeps_exif_upright() {
         use super::*;
-        let d = std::env::temp_dir().join("gimbo-save-exif");
+        let d = crate::util::test_dir("gimbo-save-exif");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let (src, dest) = (d.join("quer.jpg"), d.join("kopie.jpg"));
@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn replace_writes_through_and_leaves_no_temp() {
-        let d = std::env::temp_dir().join("gimbo-replace-test");
+        let d = crate::util::test_dir("gimbo-replace-test");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("bild.jpg");
@@ -575,7 +575,7 @@ mod tests {
         }
         // a TIFF whose pixel data lies past the end of the file: Windows notices only while
         // writing the new file
-        let d = std::env::temp_dir().join("gimbo-turn-test");
+        let d = crate::util::test_dir("gimbo-turn-test");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let mut t = b"II*\0\x08\0\0\0".to_vec();
@@ -607,7 +607,7 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }
-        let d = std::env::temp_dir().join("gimbo-turn-deep");
+        let d = crate::util::test_dir("gimbo-turn-deep");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         // a 16 bit grey PNG and an 8 bit one, written by Windows itself

@@ -356,6 +356,13 @@ pub fn on_network(p: &str) -> bool {
     false
 }
 
+/// A place for a test's files, this run's own: two runs at the same time (or one that was cut
+/// off) would otherwise get in each other's way.
+#[cfg(test)]
+pub fn test_dir(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("{}-{name}", std::process::id()))
+}
+
 pub fn free_bytes(dir: &Path) -> Option<u64> {
     let w = wide(dir);
     let mut free = 0u64;

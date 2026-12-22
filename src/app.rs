@@ -3295,6 +3295,10 @@ impl App {
 
     pub fn play_av(&mut self, url: String, still: bool) {
         self.svg = None;
+        // a cut-out begun on a picture (that turned out to be animated, or a link pasted) ends:
+        // Esc and Enter belong to the player again
+        self.crop_mode = false;
+        self.crop = None;
         if let Some(p) = &mut self.seek_prev {
             p.release();
         }
@@ -4156,6 +4160,8 @@ impl App {
     /// C: draw a cut-out with the mouse; Enter saves it as a new file.
     pub fn toggle_crop(&mut self) {
         if self.mode != Mode::Picture {
+            self.crop_mode = false;
+            self.crop = None;
             return;
         }
         self.crop_mode = !self.crop_mode;

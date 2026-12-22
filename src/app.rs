@@ -4066,6 +4066,10 @@ impl App {
             self.osd(tx("Eine Drehung wird noch gespeichert, gleich noch einmal versuchen", "A turn is still being saved, try again in a moment"), '\u{E783}');
             return;
         }
+        if self.in_archive(&c.path) {
+            self.osd(tx("Im Archiv lässt sich die Drehung nicht speichern, „Speichern unter“ geht", "A turn cannot be saved inside an archive, “Save as” can"), '\u{E783}');
+            return;
+        }
         // read, turned and written on a worker: a big PNG on a network drive takes seconds
         self.turning = Some(c.path.clone());
         let (rot, flip) = (self.rot, self.flip);
@@ -4181,7 +4185,12 @@ impl App {
             return;
         }
         let crop = self.crop_px();
-        let Some(dest) = win::save_dialog(self.hwnd, &crate::edit::suggest_name(&c.path)) else { return };
+        // from an archive: next to the archive, not in the cache (that goes after a few days)
+        let src = match &self.archive {
+            Some((arc, d)) if c.path.starts_with(d) => arc.with_file_name(&c.name),
+            _ => c.path.clone(),
+        };
+        let Some(dest) = win::save_dialog(self.hwnd, &crate::edit::suggest_name(&src)) else { return };
         // written on a worker: a big PNG or TIFF on a network drive takes seconds
         self.saving_as = Some(dest.clone());
         let (rot, flip) = (self.rot, self.flip);
@@ -4789,11 +4798,28 @@ impl App {
         }
     }
 
+    /// A file unpacked from an archive into the cache: turning or deleting it would only change
+    /// the copy (and claim success), the archive stays as it is.
+    fn in_archive(&self, p: &Path) -> bool {
+        self.archive.as_ref().is_some_and(|(_, d)| p.starts_with(d))
+    }
+
+    /// Whether `p` may go to the recycle bin now (else says why not).
+    fn may_delete(&mut self, p: &Path) -> bool {
+        if self.in_archive(p) {
+            self.osd(tx("Dateien in einem Archiv lassen sich hier nicht löschen", "Files inside an archive cannot be deleted here"), '\u{E783}');
+            return false;
+        }
+        true
+    }
+
     fn ask_delete(&mut self) {
         if self.grid.is_some() {
             if let Some(p) = self.grid_target().filter(|_| !self.key_repeat) {
                 if self.s.confirm_delete {
-                    self.ui.confirm = Some(p);
+                    if self.may_delete(&p) {
+                        self.ui.confirm = Some(p);
+                    }
                 } else {
                     self.delete_now(&p);
                 }
@@ -4806,10 +4832,13 @@ impl App {
         if c.url.is_some() || self.mode == Mode::Start || self.key_repeat {
             return;
         }
+        let p = c.path.clone();
+        if !self.may_delete(&p) {
+            return;
+        }
         if self.s.confirm_delete {
-            self.ui.confirm = Some(c.path.clone());
+            self.ui.confirm = Some(p);
         } else {
-            let p = c.path.clone();
             self.delete_now(&p);
         }
         self.redraw();
@@ -4817,6 +4846,9 @@ impl App {
 
     pub fn delete_now(&mut self, path: &Path) {
         self.ui.confirm = None;
+        if !self.may_delete(path) {
+            return;
+        }
         // another tile of the overview: what plays or shows now stays as it is
         let is_cur = self.cur.as_ref().is_none_or(|c| c.path == path);
         // release the file: the player may hold it open (its place is kept, should Windows refuse)

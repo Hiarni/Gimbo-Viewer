@@ -870,7 +870,8 @@ pub fn svg_size(data: &[u8]) -> (f32, f32) {
     let attr = |name: &str| -> Option<String> {
         let i = tag.find(&format!(" {name}="))? + name.len() + 2;
         let q = tag[i..].chars().next()?;
-        let rest = &tag[i + 1..];
+        // the quote may be more than one byte (” from a word processor)
+        let rest = &tag[i + q.len_utf8()..];
         Some(rest[..rest.find(q)?].to_string())
     };
     let num = |v: &str| -> Option<f32> {
@@ -905,4 +906,16 @@ pub fn char_of_u16(s: &str, pos: usize) -> usize {
 
 pub fn u16_of_char(s: &str, ch: usize) -> usize {
     s.chars().take(ch).map(char::len_utf16).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn svg_size_with_odd_quotes() {
+        assert_eq!(svg_size(b"<svg width=\"40\" height='30'>"), (40.0, 30.0));
+        assert_eq!(svg_size("<svg width=\u{201d}40\u{201d} height=\u{201d}30\u{201d}>".as_bytes()), (40.0, 30.0));
+        // a broken byte after = becomes a three byte stand-in
+        let _ = svg_size(b"<svg width=\xff100\xff height=\xff50\xff>");
+    }
 }

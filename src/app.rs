@@ -788,6 +788,7 @@ const PROP_VBITRATE: u64 = 23;
 const PROP_ABITRATE: u64 = 24;
 const PROP_AOUT: u64 = 25;
 const PROP_ENTRIES: u64 = 26;
+const PROP_IDLE: u64 = 27;
 
 pub const INFO_W: f32 = 300.0;
 
@@ -3198,6 +3199,7 @@ impl App {
                     (PROP_LOOP, "loop-file", S),
                     (PROP_GAMMA, "video-params/gamma", S),
                     (PROP_ENTRIES, "playlist-count", I),
+                    (PROP_IDLE, "idle-active", F),
                 ] {
                     m.observe(id, name, f);
                 }
@@ -3394,6 +3396,12 @@ impl App {
                 }
                 PROP_BUFFERING => p.buffering = v.flag(),
                 PROP_SEEKABLE => p.seekable = v.flag(),
+                // a playlist ran out without one entry that plays (the last failed too)
+                PROP_IDLE if v.flag() && self.mode == Mode::Player && !p.loaded && self.mpv_loads == 0 && self.mpv_entry > 0 => {
+                    util::trace("mpv Liste ohne abspielbaren Eintrag zu Ende");
+                    self.fail(tx("Diese Datei kann nicht abgespielt werden", "This file cannot be played").into());
+                    return;
+                }
                 PROP_HWDEC => p.hwdec = if let Val::Str(s) = v { s } else { String::new() },
                 PROP_FPS => p.fps = v.f64().unwrap_or(0.0),
                 PROP_CHAPTER => p.chapter = if let Val::I64(v) = v { v } else { -1 },
@@ -3433,7 +3441,8 @@ impl App {
                     // a file before failed just as the next one was asked for
                     util::trace(&format!("mpv Fehler {error} der vorigen Datei"));
                 } else if reason == mpv::END_ERROR && self.mpv_entry > 0 && entry > self.mpv_entry && self.mode == Mode::Player {
-                    // an entry of a playlist (they come after the list file): mpv goes on with the next
+                    // an entry of a playlist (they come after the list file): mpv goes on with the next;
+                    // after the last one it goes idle (PROP_IDLE)
                     util::trace(&format!("mpv Fehler {error} in Eintrag {entry}"));
                     self.osd(tx("Eintrag nicht abspielbar, weiter mit dem nächsten", "Entry cannot be played, on to the next"), '\u{E783}');
                 } else if reason == mpv::END_ERROR && self.mode == Mode::Player {

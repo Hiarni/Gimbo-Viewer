@@ -172,8 +172,21 @@ pub fn decode_text(data: &[u8], cut: bool) -> (String, &'static str) {
         Ok(s) => (s.to_string(), "UTF-8"),
         // a cut in the middle of a character at the 16 MB border is still UTF-8
         Err(e) if cut && e.valid_up_to() + 4 >= data.len() => (String::from_utf8_lossy(data).into_owned(), "UTF-8"),
+        // a UTF-8 text with a few stray bytes (one ANSI line in a log) stays UTF-8: one wrong
+        // byte must not turn every ä of it into Ã¤
+        Err(_) if mostly_utf8(data) => (String::from_utf8_lossy(data).into_owned(), "UTF-8"),
         Err(_) => (data.iter().map(|&b| cp1252(b)).collect(), "Windows-1252"),
     }
+}
+
+/// More real UTF-8 characters beyond ASCII than broken bytes (ANSI text has next to none of them).
+fn mostly_utf8(data: &[u8]) -> bool {
+    let (mut good, mut bad) = (0usize, 0usize);
+    for c in data.utf8_chunks() {
+        good += c.valid().chars().filter(|ch| !ch.is_ascii()).count();
+        bad += c.invalid().len();
+    }
+    good > 0 && bad <= good / 4
 }
 
 fn cp1252(b: u8) -> char {
@@ -543,6 +556,10 @@ mod tests {
         assert_eq!(decode_text(b"Viele Gr\xFC\xDFe", false), ("Viele Grüße".to_string(), "Windows-1252"));
         // cut at the limit inside a UTF-8 character: still UTF-8
         assert_eq!(decode_text(b"Gr\xC3\xBC\xC3", true).1, "UTF-8");
+        // a UTF-8 log with one stray ANSI byte stays UTF-8
+        let (s, e) = decode_text("Größe ä ö ü ß é Grüße Maß\n".repeat(3).as_bytes().iter().chain(b"M\xFCller\n").copied().collect::<Vec<_>>().as_slice(), false);
+        assert_eq!(e, "UTF-8");
+        assert!(s.starts_with("Größe ä") && s.ends_with("M\u{FFFD}ller\n"), "{s}");
     }
     #[test]
     fn json_pretty() {

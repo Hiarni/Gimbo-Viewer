@@ -221,6 +221,8 @@ pub struct PdfView {
     pub zoom: f32,
     /// page in the middle of the window (for the title)
     pub current: u32,
+    /// pages kept rendered around it (more when many small pages are on screen at once)
+    pub keep: usize,
     /// text recognised per page, and the pages asked for
     pub ocr: HashMap<u32, Vec<crate::ocr::Line>>,
     pub ocr_asked: std::collections::HashSet<u32>,
@@ -1489,7 +1491,7 @@ impl App {
         match crate::pdf::open(path.to_path_buf(), self.pdf_next, self.pdf_tx.clone(), self.hwnd, WM_PDF) {
             Ok(pdf) => {
                 self.ui.tsel = None;
-                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false }));
+                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, keep: 24, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false }));
                 self.redraw();
             }
             Err(e) => self.pdf_failed(path, e),
@@ -1559,11 +1561,11 @@ impl App {
                 any = true;
             }
             // far pages make room (about 24 pages at a time)
-            if v.bmps.len() > 24 {
+            if v.bmps.len() > v.keep {
                 let cur = v.current as i64;
                 let mut keys: Vec<u32> = v.bmps.keys().copied().collect();
                 keys.sort_by_key(|k| -(*k as i64 - cur).abs());
-                for k in keys.into_iter().take(v.bmps.len() - 24) {
+                for k in keys.into_iter().take(v.bmps.len() - v.keep) {
                     v.bmps.remove(&k);
                 }
             }

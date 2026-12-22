@@ -1134,6 +1134,7 @@ impl App {
         self.ui.pdf_rects = rects;
         let read = self.s.pdf_ocr;
         let on_screen: Vec<u32> = self.ui.pdf_rects.iter().map(|r| r.0).collect();
+        let shown = on_screen.len();
         if let Some(Doc::Pdf(v)) = &mut self.doc {
             v.current = current;
             // the text of the pages on screen, read once
@@ -1144,6 +1145,11 @@ impl App {
                     }
                 }
             }
+            // only what the cache keeps: a page asked for beyond it would push out another one
+            // still asked for, round and round (many small pages zoomed out)
+            v.keep = (2 * shown + 8).max(24);
+            let reach = (v.keep as i64 - 1) / 2;
+            ask.retain(|(i, _)| (*i as i64 - current as i64).abs() <= reach);
             // the page in the middle first
             ask.sort_by_key(|(i, _)| (*i as i64 - current as i64).abs());
             for (i, w) in ask {

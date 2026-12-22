@@ -140,21 +140,6 @@ fn png_plain(data: &[u8]) -> bool {
     false
 }
 
-/// WIC transform for an EXIF orientation (WIC turns first, then mirrors).
-fn wic_transform(o: u16) -> WICBitmapTransformOptions {
-    let (r, f) = match o {
-        2 => (WICBitmapTransformRotate0, true),
-        3 => (WICBitmapTransformRotate180, false),
-        4 => (WICBitmapTransformRotate180, true),
-        5 => (WICBitmapTransformRotate90, true),
-        6 => (WICBitmapTransformRotate90, false),
-        7 => (WICBitmapTransformRotate270, true),
-        8 => (WICBitmapTransformRotate270, false),
-        _ => (WICBitmapTransformRotate0, false),
-    };
-    if f { WICBitmapTransformOptions(r.0 | WICBitmapTransformFlipHorizontal.0) } else { r }
-}
-
 /// The picture as it is on screen (EXIF orientation, turn, mirror), optionally cut to
 /// `crop` (x, y, w, h in those on-screen picture pixels), written as the type of `dest`.
 pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool) -> Result<(), String> {
@@ -184,7 +169,7 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8
         let mut source: IWICBitmapSource = frame.into();
         if o != 1 {
             let fr = f.CreateBitmapFlipRotator().ok()?;
-            fr.Initialize(&source, wic_transform(o)).ok()?;
+            fr.Initialize(&source, crate::decode::transform_for(o)).ok()?;
             source = fr.into();
         }
         let conv = f.CreateFormatConverter().ok()?;
@@ -213,7 +198,7 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let mut source: IWICBitmapSource = frame.into();
         if o != 1 {
             let fr = f.CreateBitmapFlipRotator().map_err(e)?;
-            fr.Initialize(&source, wic_transform(o)).map_err(e)?;
+            fr.Initialize(&source, crate::decode::transform_for(o)).map_err(e)?;
             source = fr.into();
         }
         if let Some((x, y, cw, ch)) = crop {

@@ -230,7 +230,9 @@ pub fn probe_size(factory: &IWICImagingFactory, path: &Path) -> Option<(u32, u32
     }
 }
 
-fn transform_for(o: u16) -> WICBitmapTransformOptions {
+/// WIC transform for an EXIF orientation (WIC mirrors first, then turns); the one mapping
+/// for showing, copying and saving.
+pub fn transform_for(o: u16) -> WICBitmapTransformOptions {
     match o {
         2 => WICBitmapTransformFlipHorizontal,
         3 => WICBitmapTransformRotate180,
@@ -819,6 +821,27 @@ mod tests {
         for (o, ow, v) in want {
             let (r, w, _) = rotate(&px, 3, 2, o);
             assert_eq!((w, get(&r)), (ow, v), "orientation {o}");
+        }
+    }
+
+    #[test]
+    fn wic_turns_like_rotate() {
+        // showing, copying and saving all go through transform_for: it must match rotate
+        let px: Vec<u8> = (0u8..6).flat_map(|i| [i, 0, 0, 255]).collect();
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+            for o in 2..=8u16 {
+                let bmp = f.CreateBitmapFromMemory(3, 2, &GUID_WICPixelFormat32bppBGRA, 12, &px).unwrap();
+                let fr = f.CreateBitmapFlipRotator().unwrap();
+                fr.Initialize(&bmp, transform_for(o)).unwrap();
+                let (mut w, mut h) = (0u32, 0u32);
+                fr.GetSize(&mut w, &mut h).unwrap();
+                let mut out = vec![0u8; (w * h * 4) as usize];
+                fr.CopyPixels(std::ptr::null(), w * 4, &mut out).unwrap();
+                let (want, ww, _) = rotate(&px, 3, 2, o);
+                assert_eq!((w, out), (ww, want), "orientation {o}");
+            }
         }
     }
 

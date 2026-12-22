@@ -100,9 +100,13 @@ fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
         let r = match t {
             Some(t) => ThumbResult::Done(t),
             None => {
-                let svg = (crate::media::kind_of(&path) == crate::media::Kind::Svg)
+                // drawn in the window's thread: a large one (a map of many MB) would hold it up
+                // for seconds, it gets its symbol instead
+                const SVG_MAX: u64 = 2 << 20;
+                let svg = (crate::media::kind_of(&path) == crate::media::Kind::Svg && std::fs::metadata(&path).is_ok_and(|m| m.len() <= SVG_MAX))
                     .then(|| std::fs::read(&path).ok().map(|d| crate::docs::gunzip(&d).unwrap_or(d)))
-                    .flatten();
+                    .flatten()
+                    .filter(|d| d.len() as u64 <= 4 * SVG_MAX);
                 ThumbResult::Failed(path, size, svg)
             }
         };

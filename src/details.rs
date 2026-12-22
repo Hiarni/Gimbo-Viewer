@@ -154,8 +154,11 @@ pub fn read(path: &Path) -> Vec<Prop> {
                 continue;
             }
             let Some(name) = take(desc.GetDisplayName().ok()) else { continue };
-            let Ok(v) = store.GetValue(&key) else { continue };
-            let Some(mut value) = take(PSFormatForDisplayAlloc(&key, &v, PDFF_DEFAULT).ok()) else { continue };
+            let Ok(mut v) = store.GetValue(&key) else { continue };
+            let shown = take(PSFormatForDisplayAlloc(&key, &v, PDFF_DEFAULT).ok());
+            // (the value's strings and lists are the caller's to free)
+            let _ = windows::Win32::System::Com::StructuredStorage::PropVariantClear(&mut v);
+            let Some(mut value) = shown else { continue };
             // Windows puts direction marks into numbers and dates
             value.retain(|c| !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'));
             let value = value.trim().to_string();

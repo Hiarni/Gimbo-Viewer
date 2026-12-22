@@ -4259,6 +4259,22 @@ impl App {
                 2 => false,
                 _ => util::system_is_german(),
             });
+            // the changelog comes in the language chosen
+            if !self.changelog.is_empty() {
+                self.changelog = crate::update::changelog();
+            }
+        }
+        // a running slideshow takes the new pace at once
+        if s.slide_secs != before.slide_secs && self.slideshow.is_some() {
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), crate::app::TIMER_SLIDE, (s.slide_secs * 1000.0) as u32, None);
+            }
+        }
+        // documents in or out of the list: the folder is read again and filtered anew
+        if s.browse_docs != before.browse_docs {
+            if let Some(dir) = self.list_dir.clone() {
+                self.list_in_background(dir);
+            }
         }
         if s.vol_max != before.vol_max {
             if self.play.volume > s.vol_max as f64 {

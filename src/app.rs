@@ -1839,7 +1839,7 @@ impl App {
         }
     }
 
-    fn list_in_background(&mut self, dir: PathBuf) {
+    pub fn list_in_background(&mut self, dir: PathBuf) {
         let tx = self.list_tx.clone();
         let sort = self.s.sort;
         let hwnd = self.hwnd.0 as isize;

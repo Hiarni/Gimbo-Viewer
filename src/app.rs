@@ -1604,8 +1604,10 @@ impl App {
                 any = true;
                 continue;
             }
-            v.asked.remove(&(p.index, p.width));
+            // a page the graphics card has no room for stays asked for at this width: asked again
+            // it would be rendered again every frame, round and round
             if let Some(b) = self.gfx.as_ref().and_then(|g| g.bitmap(p.width, p.h, p.width * 4, &p.pixels, true)) {
+                v.asked.remove(&(p.index, p.width));
                 v.bmps.insert(p.index, (p.width, b));
                 any = true;
             }

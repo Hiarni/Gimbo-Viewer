@@ -76,6 +76,9 @@ pub const PDF_GAP: f32 = 14.0;
 const PDF_MAX_SIDE: f32 = 16000.0;
 
 /// The width a PDF page renders in: a page far taller than wide renders narrower.
+/// What the rendered PDF pages kept for scrolling may take of graphics memory together.
+const PDF_CACHE_BYTES: u64 = 512 << 20;
+
 fn page_width(want: u32, w: f32, h: f32) -> u32 {
     want.min(((PDF_MAX_SIDE * w / h.max(1.0)) as u32).max(16))
 }
@@ -1164,8 +1167,13 @@ impl App {
                 }
             }
             // only what the cache keeps: a page asked for beyond it would push out another one
-            // still asked for, round and round (many small pages zoomed out)
-            v.keep = (2 * shown + 8).max(24);
+            // still asked for, round and round (many small pages zoomed out). Zoomed in, a page
+            // is up to 6144 px wide and 200 MB: 24 of them would be 5 GB, so pages count by size
+            let (sw, sh) = v.pdf.sizes.get(current as usize).copied().unwrap_or((1.0, 1.0));
+            let pw_px = page_width(want_w, sw, sh) as u64;
+            let page_bytes = (pw_px * ((pw_px as f32 * sh / sw.max(1.0)) as u64) * 4).max(1);
+            let fit = (PDF_CACHE_BYTES / page_bytes) as usize;
+            v.keep = (2 * shown + 8).max(24).min(fit.max(shown + 2));
             let reach = (v.keep as i64 - 1) / 2;
             ask.retain(|(i, _)| (*i as i64 - current as i64).abs() <= reach);
             // the page in the middle first

@@ -64,7 +64,10 @@ pub struct Decoded {
     pub stride: u32,
     pub pixels: Vec<u8>,
     pub opaque: bool,
+    /// the best there is: every pixel, or as many as the graphics card takes
     pub is_full: bool,
+    /// asked for at full size (not to fit the window)
+    pub full_job: bool,
     /// 64 bins each: luma, red, green, blue
     pub hist: Option<Box<[[u32; 64]; 4]>>,
     pub ms: f32,
@@ -649,7 +652,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
                     (t_px - t_open) * 1000.0,
                     (util::now() - t_px) * 1000.0
                 ));
-                emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride: w * 4, pixels, opaque: true, is_full, hist, ms }));
+                emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride: w * 4, pixels, opaque: true, is_full: is_full || job.fit.is_none(), full_job: job.fit.is_none(), hist, ms }));
                 if job.meta {
                     emit(Outcome::Meta(job.path.clone(), Meta { live: LIVE_PHOTOS.load(std::sync::atomic::Ordering::Relaxed).then(|| crate::media::live_video(&job.path)).flatten(), ..read_meta(f, &dec, &frame, &container, &pf, profile) }));
                 }
@@ -694,7 +697,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
             (t_px - t_open) * 1000.0,
             (util::now() - t_px) * 1000.0
         ));
-        emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride, pixels, opaque, is_full, hist, ms }));
+        emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride, pixels, opaque, is_full: is_full || job.fit.is_none(), full_job: job.fit.is_none(), hist, ms }));
 
         if job.meta {
             emit(Outcome::Meta(job.path.clone(), Meta { live: LIVE_PHOTOS.load(std::sync::atomic::Ordering::Relaxed).then(|| crate::media::live_video(&job.path)).flatten(), ..read_meta(f, &dec, &frame, &container, &pf, profile) }));

@@ -2268,12 +2268,18 @@ impl App {
         let is_cur = self.cur.as_ref().is_some_and(|c| c.path == d.path);
         let Some(p) = self.pics.iter_mut().find(|p| p.path == d.path) else { return };
         let first = p.bmp.is_none();
-        if d.is_full {
+        // by what was asked, not by the size that came: a picture over the graphics card's
+        // limit comes back smaller from a full job, a PNG at full size from a fitting one
+        if d.full_job {
             p.full_pending = false;
         } else if p.pending != Some(d.id) {
             return;
         } else {
             p.pending = None;
+            // a fitting picture coming after the full one would only make it blurry again
+            if p.is_full && p.bmp.is_some() {
+                return;
+            }
         }
         if bmp.is_none() {
             return;

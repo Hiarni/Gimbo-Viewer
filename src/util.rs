@@ -21,11 +21,31 @@ pub fn wstr(s: &str) -> Vec<u16> {
 /// Keeps the buffer alive for the duration of the call.
 pub struct WStr(pub Vec<u16>);
 impl WStr {
+    /// A full path of 248 characters or more gets the `\\?\` form: without the long path
+    /// setting of Windows (off unless someone turned it on) the file calls would fail for it.
+    /// (Not for the shell's own calls: they take no such path, see `show_in_folder`.)
     pub fn new(s: impl AsRef<OsStr>) -> Self {
-        WStr(wide(s))
+        WStr(long_path(wide(s)))
     }
     pub fn p(&self) -> PCWSTR {
         PCWSTR(self.0.as_ptr())
+    }
+}
+
+fn long_path(w: Vec<u16>) -> Vec<u16> {
+    let len = w.len().saturating_sub(1);
+    let b = |i: usize| w.get(i).copied().unwrap_or(0);
+    let slash = |c: u16| c == b'\\' as u16 || c == b'/' as u16;
+    let drive = len >= 3 && (b(0) as u8 as char).is_ascii_alphabetic() && b(0) < 128 && b(1) == b':' as u16 && slash(b(2));
+    let unc = slash(b(0)) && slash(b(1)) && !(b(2) == b'?' as u16 || b(2) == b'.' as u16) && len > 2;
+    if len < 248 || !(drive || unc) {
+        return w;
+    }
+    let fixed = w.iter().map(|&c| if c == b'/' as u16 { b'\\' as u16 } else { c });
+    if drive {
+        r"\\?\".encode_utf16().chain(fixed).collect()
+    } else {
+        r"\\?\UNC".encode_utf16().chain(fixed.skip(1)).collect()
     }
 }
 
@@ -465,6 +485,20 @@ mod tests {
         let d = |e: &str| unsafe { AssocIsDangerous(windows::core::PCWSTR(wide(e).as_ptr())).as_bool() };
         assert!(d(".bat") && d(".cmd") && d(".js") && d(".vbs") && d(".reg") && d(".url"));
         assert!(!d(".txt") && !d(".jpg") && !d(".pdf"));
+    }
+
+    #[test]
+    fn long_paths_get_their_long_form() {
+        use super::WStr;
+        let s = |w: WStr| String::from_utf16_lossy(&w.0[..w.0.len() - 1]);
+        let deep = format!("C:\\{}\\bild.jpg", "ordner\\".repeat(40));
+        assert_eq!(s(WStr::new(&deep)), format!("\\\\?\\{deep}"));
+        let unc = format!("\\\\nas\\fotos\\{}a.jpg", "x/".repeat(130));
+        assert_eq!(s(WStr::new(&unc)), format!("\\\\?\\UNC\\nas\\fotos\\{}a.jpg", "x\\".repeat(130)));
+        // short, already long, a name alone: as they are
+        for same in ["C:\\a.jpg".to_string(), format!("\\\\?\\{deep}"), "x".repeat(300)] {
+            assert_eq!(s(WStr::new(&same)), same);
+        }
     }
 
     #[test]

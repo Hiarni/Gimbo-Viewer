@@ -1085,8 +1085,9 @@ pub fn save_dialog(hwnd: HWND, suggest: &Path) -> Option<PathBuf> {
 
 pub fn show_in_folder(path: &Path) {
     unsafe {
-        let w = WStr::new(path);
-        let pidl = ILCreateFromPathW(w.p());
+        // (the shell takes no \\?\ path: plain, whatever its length)
+        let w = crate::util::wide(path);
+        let pidl = ILCreateFromPathW(PCWSTR(w.as_ptr()));
         if !pidl.is_null() {
             let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
             ILFree(Some(pidl));

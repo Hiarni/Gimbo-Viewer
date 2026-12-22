@@ -5120,8 +5120,16 @@ impl App {
             self.redraw();
             return true;
         }
-        if self.grid.is_some() && !self.ui.settings && self.ui.menu.is_none() && self.grid_key(k, ctrl) {
-            return true;
+        if self.grid.is_some() && !self.ui.settings && self.ui.menu.is_none() {
+            if self.grid_key(k, ctrl) {
+                return true;
+            }
+            // what acts on the shown file (turn, crop, copy, save, slideshow, playback) has no
+            // file to act on: the overview hides it. Settings, full screen, panels, opening pass.
+            let passes = matches!(k, VK_F11 | VK_I | VK_T) || (ctrl && matches!(k, VK_OEM_COMMA | VK_O | VK_V | VK_E)) || (ctrl && shift && k == VK_C);
+            if !passes {
+                return true;
+            }
         }
         if self.ui.menu.is_some() && k == VK_ESCAPE {
             self.ui.menu = None;

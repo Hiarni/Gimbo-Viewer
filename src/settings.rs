@@ -10,10 +10,15 @@ use crate::util;
 pub const MIN_W: u32 = 480;
 pub const MIN_H: u32 = 320;
 
+/// Sizes of the interface to choose from, in percent (0 = by the screen).
+pub const UI_SIZES: [u32; 6] = [0, 100, 115, 130, 150, 175];
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// 0 system, 1 German, 2 English
     pub lang: u8,
+    /// size of the interface in percent (one of UI_SIZES), 0 = by the screen
+    pub ui_size: u32,
     /// 0 dark, 1 black, 2 grey
     pub background: u8,
     pub filmstrip: bool,
@@ -134,6 +139,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             lang: 0,
+            ui_size: 0,
             background: 0,
             filmstrip: true,
             info_panel: false,
@@ -247,6 +253,7 @@ impl Settings {
             let (k, v) = (k.trim(), v.trim());
             match k {
                 "lang" => s.lang = v.parse().unwrap_or(0).min(2),
+                "ui_size" => s.ui_size = v.parse().ok().filter(|p| UI_SIZES.contains(p)).unwrap_or(0),
                 "background" => s.background = v.parse().unwrap_or(0).min(2),
                 "filmstrip" => s.filmstrip = b(v),
                 "info_panel" => s.info_panel = b(v),
@@ -377,6 +384,7 @@ impl Settings {
             t.push('\n');
         };
         kv("lang", self.lang.to_string());
+        kv("ui_size", self.ui_size.to_string());
         kv("background", self.background.to_string());
         kv("filmstrip", o(self.filmstrip).into());
         kv("info_panel", o(self.info_panel).into());
@@ -818,6 +826,17 @@ mod tests {
         assert_eq!(Settings::parse("fit_window=1\n").start_size, 1);
         // the new key wins, wherever it stands
         assert_eq!(Settings::parse("start_size=2\nfit_window=1\n").start_size, 2);
+    }
+
+    #[test]
+    fn interface_size_is_kept() {
+        assert_eq!(Settings::parse("lang=1\n").ui_size, 0);
+        for p in super::UI_SIZES {
+            let s = Settings { ui_size: p, ..Settings::default() };
+            assert_eq!(Settings::parse(&s.to_text()).ui_size, p);
+        }
+        // a size the settings do not offer (typed into the file) could make it unusable
+        assert_eq!(Settings::parse("ui_size=900\n").ui_size, 0);
     }
 
     #[test]

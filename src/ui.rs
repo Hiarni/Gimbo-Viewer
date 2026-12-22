@@ -15,7 +15,7 @@ use crate::app::*;
 use crate::gfx::{self, Align, Color, Font, Gfx, Rect, hex, hexa, rect};
 use crate::media::Kind;
 use crate::mpv;
-use crate::settings::Settings;
+use crate::settings::{Settings, UI_SIZES};
 use crate::util::{self, tx};
 use crate::win;
 
@@ -152,6 +152,12 @@ pub fn rows() -> Vec<SRow> {
         // ---- general
         row(0, ui, ("Sprache", "Language"), ("Sprache der Oberfläche", "Language of the interface"), NOKEY,
             Choice(&[("System", "System"), ("Deutsch", "Deutsch"), ("English", "English")], |s| s.lang as usize, |s, v| s.lang = v as u8)),
+        row(0, ui, ("Größe der Oberfläche", "Interface size"), ("Schrift, Knöpfe und Leisten; hier auch mit Strg + Mausrad", "Text, buttons and bars; here also with Ctrl + wheel"), NOKEY,
+            Choice(
+                &[("Auto", "Auto"), ("100 %", "100 %"), ("115 %", "115 %"), ("130 %", "130 %"), ("150 %", "150 %"), ("175 %", "175 %")],
+                |s| UI_SIZES.iter().position(|p| *p == s.ui_size).unwrap_or(0),
+                |s, v| s.ui_size = UI_SIZES[v],
+            )),
         row(0, ui, ("Hintergrund", "Background"), ("Fläche hinter Bildern und Videos", "Surface behind pictures and videos"), NOKEY,
             Choice(&[("Dunkel", "Dark"), ("Schwarz", "Black"), ("Grau", "Grey")], |s| s.background as usize, |s, v| s.background = v as u8)),
         row(0, ui, ("Steuerung ausblenden nach", "Hide controls after"), ("Ohne Mausbewegung verschwinden Leisten und Mauszeiger", "Without mouse movement, bars and pointer disappear"), NOKEY,
@@ -322,6 +328,15 @@ fn key_rows(out: &mut Vec<SRow>) {
 }
 
 /// Height of a row: rows under another are lower, key rows lower still.
+fn next_ui_size(now: u32, dir: i32) -> Option<u32> {
+    let sizes = UI_SIZES.iter().copied().filter(|p| *p > 0);
+    match dir {
+        1 => sizes.filter(|p| *p > now).min(),
+        -1 => sizes.filter(|p| *p < now).max(),
+        _ => None,
+    }
+}
+
 pub fn row_h(r: &SRow) -> f32 {
     if matches!(r.kind, SKind::Keys(_)) {
         44.0
@@ -2985,8 +3000,8 @@ impl App {
     }
 
     fn settings_frame(w: f32, h: f32) -> Rect {
-        let cw = (w - 48.0).min(940.0);
-        let ch = (h - 72.0).min(700.0);
+        let cw = (w - 48.0).min(1080.0);
+        let ch = (h - 72.0).min(860.0);
         rect((w - cw) / 2.0, (h - ch) / 2.0 + 8.0, cw, ch)
     }
 
@@ -4091,6 +4106,11 @@ impl App {
         // one step back (turned up) or on per whole notch, none for a part of one
         let step = |a: &mut Self| -> i32 { -a.wheel_steps(delta).signum() };
         if self.ui.settings {
+            if ctrl {
+                let n = self.wheel_steps(delta).signum();
+                self.step_ui_size(n);
+                return;
+            }
             self.ui.settings_scroll = (self.ui.settings_scroll - notches * 72.0).clamp(0.0, self.ui.settings_max_scroll);
             self.redraw();
             return;
@@ -4526,6 +4546,15 @@ impl App {
         self.apply_settings(&before);
     }
 
+    /// The next larger (1) or smaller (-1) size of the interface, starting from the one in use.
+    fn step_ui_size(&mut self, dir: i32) {
+        let Some(p) = next_ui_size(win::ui_percent(), dir) else { return };
+        let before = self.s.clone();
+        self.s.ui_size = p;
+        self.apply_settings(&before);
+        self.osd_text(format!("{} {p} %", tx("Größe der Oberfläche:", "Interface size:")), '\u{E8E9}');
+    }
+
     pub fn apply_settings(&mut self, before: &Settings) {
         let s = self.s.clone();
         if s.lang != before.lang {
@@ -4538,6 +4567,9 @@ impl App {
             if !self.changelog.is_empty() {
                 self.changelog = crate::update::changelog();
             }
+        }
+        if s.ui_size != before.ui_size {
+            win::update_ui_size(self);
         }
         if s.live_photos != before.live_photos {
             crate::decode::LIVE_PHOTOS.store(s.live_photos, std::sync::atomic::Ordering::Relaxed);
@@ -4889,6 +4921,17 @@ fn month_name((y, m): (u16, u16)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interface_size_steps() {
+        use super::next_ui_size;
+        assert_eq!(next_ui_size(130, 1), Some(150));
+        assert_eq!(next_ui_size(130, -1), Some(115));
+        // the ends stay, and part of a notch does nothing
+        assert_eq!(next_ui_size(175, 1), None);
+        assert_eq!(next_ui_size(100, -1), None);
+        assert_eq!(next_ui_size(130, 0), None);
+    }
+
     #[test]
     fn tall_pdf_pages_render_narrower() {
         assert_eq!(page_width(1024, 612.0, 792.0), 1024);

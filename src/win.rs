@@ -45,9 +45,48 @@ fn app<'a>() -> Option<&'a mut App> {
     if p.is_null() { None } else { Some(unsafe { &mut *p }) }
 }
 
+/// The interface's own size in percent, on top of Windows' scaling.
+static UI_PERCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+/// Pixels per DIP of everything drawn: Windows' scaling times the interface's own size.
 pub fn dpi_scale(hwnd: HWND) -> f32 {
+    window_scale(hwnd) * UI_PERCENT.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0
+}
+
+/// Windows' scaling alone: what a window size the person typed is measured in.
+fn window_scale(hwnd: HWND) -> f32 {
     let d = unsafe { GetDpiForWindow(hwnd) };
     if d == 0 { 1.0 } else { d as f32 / 96.0 }
+}
+
+/// "Auto": the more room a screen has at Windows' scaling, the larger the interface (a
+/// 2560 × 1440 screen at 100 % shows everything tiny, a laptop at 150 % does not).
+fn auto_percent(work_h: f32) -> u32 {
+    if work_h >= 1300.0 {
+        130
+    } else if work_h >= 1000.0 {
+        115
+    } else {
+        100
+    }
+}
+
+/// Takes over the interface's size (`choice` in percent, 0 = Auto) for the screen the window is
+/// on. Returns old ÷ new when it changed.
+pub fn set_ui_size(hwnd: HWND, choice: u32) -> Option<f32> {
+    let p = if choice > 0 {
+        choice
+    } else {
+        let wa = monitor_info(hwnd).rcWork;
+        auto_percent((wa.bottom - wa.top) as f32 / window_scale(hwnd))
+    };
+    let old = UI_PERCENT.swap(p, std::sync::atomic::Ordering::Relaxed);
+    (old != p).then_some(old as f32 / p as f32)
+}
+
+/// The size in use now, in percent.
+pub fn ui_percent() -> u32 {
+    UI_PERCENT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn lo(l: LPARAM) -> i32 {
@@ -226,7 +265,7 @@ pub fn reset_window(a: &mut App) {
         }
     }
     let wa = monitor_info(hwnd).rcWork;
-    let s = dpi_scale(hwnd);
+    let s = window_scale(hwnd);
     let (aw, ah) = (wa.right - wa.left, wa.bottom - wa.top);
     // the own start size, if one is set
     let (dw, dh) = if a.s.start_size == 2 { (a.s.own_w as f32, a.s.own_h as f32) } else { (1280.0, 760.0) };
@@ -262,7 +301,7 @@ pub fn window_dip_size(hwnd: HWND) -> (u32, u32) {
     unsafe {
         let _ = GetWindowRect(hwnd, &mut r);
     }
-    let s = dpi_scale(hwnd);
+    let s = window_scale(hwnd);
     (((r.right - r.left) as f32 / s).round() as u32, ((r.bottom - r.top) as f32 / s).round() as u32)
 }
 
@@ -342,6 +381,51 @@ pub fn layout_children(a: &mut App) {
         let _ = MoveWindow(a.video_hwnd, 0, 0, (gfx::rw(&area) * s).round() as i32, (gfx::rh(&area) * s).round() as i32, true);
     }
 }
+
+/// The window has a new size, or the interface has: canvas, video window and view follow.
+fn resized(a: &mut App) {
+    let (pw, ph) = Gfx::client_px(a.hwnd);
+    let s = dpi_scale(a.hwnd);
+    if let Some(g) = a.gfx.as_mut() {
+        g.resize(pw, ph, s);
+    }
+    a.sync_size();
+    layout_children(a);
+    if a.content_size().is_some() {
+        if a.fit {
+            a.reset_view(true);
+        } else {
+            a.after_layout_change();
+        }
+    }
+}
+
+/// The interface in the size set, for the screen the window is on now. A zoomed picture keeps
+/// its size on the screen; a window too small for the larger interface grows to its minimum.
+pub fn update_ui_size(a: &mut App) {
+    let Some(k) = set_ui_size(a.hwnd, a.s.ui_size) else { return };
+    a.keep_zoom(k);
+    resized(a);
+    if !a.fullscreen && a.pip.is_none() && !unsafe { IsZoomed(a.hwnd).as_bool() } {
+        let s = dpi_scale(a.hwnd);
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(a.hwnd, &mut r);
+        }
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let (nw, nh) = (w.max((MIN_DIP.0 * s) as i32), h.max((MIN_DIP.1 * s) as i32));
+        if (nw, nh) != (w, h) {
+            let (x, y, nw, nh) = fit_into(monitor_info(a.hwnd).rcWork, (r.left, r.top, nw, nh));
+            unsafe {
+                let _ = SetWindowPos(a.hwnd, None, x, y, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+    a.redraw();
+}
+
+/// The smallest window the interface fits in.
+const MIN_DIP: (f32, f32) = (480.0, 300.0);
 
 pub fn toggle_maximize(hwnd: HWND) {
     unsafe {
@@ -524,20 +608,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_SIZE => {
                 if let Some(a) = app() {
-                    let (pw, ph) = Gfx::client_px(hwnd);
-                    let s = dpi_scale(hwnd);
-                    if let Some(g) = a.gfx.as_mut() {
-                        g.resize(pw, ph, s);
-                    }
-                    a.sync_size();
-                    layout_children(a);
-                    if a.content_size().is_some() {
-                        if a.fit {
-                            a.reset_view(true);
-                        } else {
-                            a.after_layout_change();
-                        }
-                    }
+                    resized(a);
                     // draw right away: resizing stays smooth
                     if a.shown && wp.0 as u32 != SIZE_MINIMIZED {
                         a.paint();
@@ -551,7 +622,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // picture in picture goes down to its small size (320 × 200): the usual minimum
                 // would make it larger than set and push it past the screen edge
                 let pip = app().is_some_and(|a| a.pip.is_some());
-                let (mw, mh) = if pip { (200.0, 112.0) } else { (480.0, 300.0) };
+                let (mw, mh) = if pip { (200.0, 112.0) } else { MIN_DIP };
                 mmi.ptMinTrackSize = POINT { x: (mw * s) as i32, y: (mh * s) as i32 };
                 return LRESULT(0);
             }
@@ -565,6 +636,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
                 let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                if let Some(a) = app() {
+                    update_ui_size(a);
+                }
                 return LRESULT(0);
             }
             // the screen's resolution changed (or a screen went): full screen covers it again
@@ -573,11 +647,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let r = monitor_info(hwnd).rcMonitor;
                     let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
+                if let Some(a) = app() {
+                    update_ui_size(a);
+                }
             }
             WM_EXITSIZEMOVE => {
                 if let Some(a) = app() {
                     a.user_sized = true;
                     a.first_media = false;
+                    // moved to a screen with more or less room ("Auto")
+                    update_ui_size(a);
                 }
             }
             WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
@@ -1301,6 +1380,14 @@ pub fn save_window_shot(hwnd: HWND, path: &Path) {
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn interface_follows_the_screen() {
+        // work area in DIPs: 2560 × 1440 at 100 %, 1080p at 100 %, a laptop (1080p at 150 %)
+        assert_eq!(super::auto_percent(1392.0), 130);
+        assert_eq!(super::auto_percent(1032.0), 115);
+        assert_eq!(super::auto_percent(672.0), 100);
+    }
 
     #[test]
     fn saved_window_is_kept_on_its_screen() {

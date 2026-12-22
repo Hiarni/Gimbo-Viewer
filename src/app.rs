@@ -3176,6 +3176,14 @@ impl App {
         self.osd_text(t, '\u{E8A3}');
     }
 
+    /// The interface changed its size by 1 ÷ `k`: a picture zoomed by hand stays as large as it is.
+    pub fn keep_zoom(&mut self, k: f32) {
+        if !self.fit {
+            self.scale *= k;
+            self.t_scale *= k;
+        }
+    }
+
     pub fn actual_size(&mut self) {
         let s = 1.0 / self.dpi_scale();
         if (self.t_scale - s).abs() < 1e-5 {
@@ -3414,6 +3422,7 @@ impl App {
                     '°' => win::set_size_dip(self.hwnd, 420, 330),
                     '}' => self.open_context_menu(300.0, 120.0),
                     '|' => self.on_wheel(-120.0, 400.0, 200.0, false),
+                    '¬' => self.on_wheel(120.0, 400.0, 200.0, true),
                     // the wheel tilted right (a document wider than the window moves)
                     // (waits until a frame has measured how far it sticks out)
                     // picture in picture (waits for the video)

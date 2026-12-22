@@ -137,6 +137,7 @@ fn main() {
     // an own size is meant as it is, not maximised
     let maximized = s.maximized && own.is_none();
     let (hwnd, video) = win::create(x, y, w, h, on_top);
+    win::set_ui_size(hwnd, s.ui_size);
     util::trace("Fenster angelegt");
 
     let mut app = Box::new(app::App::new(hwnd, video, s));

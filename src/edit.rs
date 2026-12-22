@@ -117,20 +117,23 @@ fn plain_picture(path: &Path) -> bool {
 }
 
 /// Whether a PNG holds nothing that writing it again would drop: texts (also AI prompts and
-/// XMP), EXIF, colour space or gamma. Size, time and background may go.
+/// XMP), EXIF, or a gamma or colour space of its own. Size, time and background may go; gamma
+/// and primaries beside sRGB count for nothing (sRGB wins, and Windows writes both again).
 fn png_plain(data: &[u8]) -> bool {
     if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
         return false;
     }
+    let (mut srgb, mut own_colour) = (false, false);
     let mut i = 8usize;
     while i + 8 <= data.len() {
         let len = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
         let kind = &data[i + 4..i + 8];
-        if !matches!(kind, b"IHDR" | b"PLTE" | b"tRNS" | b"IDAT" | b"IEND" | b"sRGB" | b"pHYs" | b"tIME" | b"bKGD") {
-            return false;
-        }
-        if kind == b"IEND" {
-            return true;
+        match kind {
+            b"IHDR" | b"PLTE" | b"tRNS" | b"IDAT" | b"pHYs" | b"tIME" | b"bKGD" => {}
+            b"sRGB" => srgb = true,
+            b"gAMA" | b"cHRM" => own_colour = true,
+            b"IEND" => return srgb || !own_colour,
+            _ => return false,
         }
         i = i.saturating_add(12).saturating_add(len);
     }
@@ -297,6 +300,9 @@ mod tests {
     fn png_with_texts_or_colour_space_is_not_turned_in_place() {
         let plain = png_of(&[(b"IHDR", &[0; 13]), (b"pHYs", &[0; 9]), (b"IDAT", &[1, 2, 3]), (b"IEND", &[])]);
         assert!(super::png_plain(&plain));
+        // what Windows itself writes: kept
+        let windows = png_of(&[(b"IHDR", &[0; 13]), (b"sRGB", &[0]), (b"gAMA", &[0; 4]), (b"IDAT", &[1]), (b"IEND", &[])]);
+        assert!(super::png_plain(&windows));
         for extra in [b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"gAMA", b"cHRM", b"iCCP"] {
             let v = png_of(&[(b"IHDR", &[0; 13]), (extra, b"parameters\0x"), (b"IDAT", &[1]), (b"IEND", &[])]);
             assert!(!super::png_plain(&v), "{}", String::from_utf8_lossy(extra));

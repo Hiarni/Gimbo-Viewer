@@ -63,6 +63,11 @@ fn args() -> Args {
 }
 
 fn main() {
+    // every DLL loaded by name later (also by libmpv and its decoders) comes from System32,
+    // never from the program's folder, where anyone might have put one
+    unsafe {
+        let _ = windows::Win32::System::LibraryLoader::SetDefaultDllDirectories(windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
     util::mark_start();
     // (the manifest says the same; set here too so every size below is in real pixels)
     unsafe {

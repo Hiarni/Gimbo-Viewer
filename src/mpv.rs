@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::PCSTR;
 
@@ -204,8 +204,11 @@ pub fn dll_path() -> Option<PathBuf> {
 fn load() -> Result<Api, String> {
     let path = dll_path().ok_or_else(|| "libmpv-2.dll".to_string())?;
     let t = util::now();
+    // libmpv itself from its full path, the Windows libraries it needs only from System32
+    // (never a DLL someone put next to the program)
+    let path = std::path::absolute(&path).unwrap_or(path);
     let w = WStr::new(&path);
-    let module = unsafe { LoadLibraryExW(w.p(), None, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(|e| format!("{}: {e}", path.display()))?;
+    let module = unsafe { LoadLibraryExW(w.p(), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.map_err(|e| format!("{}: {e}", path.display()))?;
     macro_rules! f {
         ($name:literal) => {{
             let p = unsafe { GetProcAddress(module, PCSTR(concat!($name, "\0").as_ptr())) };

@@ -1465,6 +1465,8 @@ impl App {
                 continue;
             }
             match r {
+                // a folder opened meanwhile is being read: it takes the window, not this
+                _ if self.opening_dir.is_some() => {}
                 Ok(dir) => {
                     crate::archive::touch(&dir);
                     let list = crate::archive::walk(&dir, &arc);
@@ -2142,7 +2144,8 @@ impl App {
                 continue;
             }
             let Some(cur) = &self.cur else { continue };
-            if cur.path.parent() != Some(dir.as_path()) {
+            // (a folder opened meanwhile is being read: the old one is left as it is)
+            if cur.path.parent() != Some(dir.as_path()) || self.opening_dir.is_some() {
                 continue;
             }
             let (cur_path, ck) = (cur.path.clone(), cur.kind);
@@ -3656,7 +3659,8 @@ impl App {
             let key = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
             settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
         }
-        if next && !self.play.loop_file {
+        // (not while a folder opened meanwhile is being read: that one comes next)
+        if next && !self.play.loop_file && self.opening_dir.is_none() {
             // the next file of the same kind in the folder
             let n = self.list.len();
             for d in 1..n {
@@ -4096,6 +4100,10 @@ impl App {
             }
             return;
         }
+        // a folder opened meanwhile is being read: it takes the window, the slideshow waits
+        if self.opening_dir.is_some() {
+            return;
+        }
         let n = self.list.len();
         for step in 1..n {
             let i = self.idx + step;
@@ -4166,6 +4174,10 @@ impl App {
     /// Reads the current file again (after it was changed here or outside).
     pub fn reload_current(&mut self) {
         let Some(c) = self.cur.clone() else { return };
+        // a folder opened meanwhile is being read: it takes the window
+        if self.opening_dir.is_some() {
+            return;
+        }
         self.pics.retain(|p| p.path != c.path);
         self.thumb_cache.retain(|(p, _), _| p != &c.path);
         let e = media::entry_for(&c.path);

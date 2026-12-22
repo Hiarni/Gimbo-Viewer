@@ -2965,7 +2965,7 @@ impl App {
                     self.pics.retain(|p| p.path != path);
                     if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
                         // Windows has no codec for it: ffmpeg (inside mpv) might
-                        if mpv::available() {
+                        if mpv::available() && mpv::cpu_ok() {
                             util::trace(&format!("WIC kann {} nicht lesen ({msg}), versuche mpv", path.display()));
                             self.play_av(path.to_string_lossy().into_owned(), true);
                         } else {
@@ -3709,6 +3709,10 @@ impl App {
                 "libmpv-2.dll is missing next to GimboViewer.exe: videos and music cannot play",
             )
             .into());
+            return;
+        }
+        if !mpv::cpu_ok() {
+            self.mpv_state = MpvState::Failed(mpv::cpu_text().into());
             return;
         }
         self.mpv_state = MpvState::Loading;

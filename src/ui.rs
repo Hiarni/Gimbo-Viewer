@@ -3402,6 +3402,7 @@ impl App {
         let player = match &self.mpv_state {
             MpvState::Ready => tx("libmpv geladen", "libmpv loaded").to_string(),
             MpvState::Loading => tx("libmpv lädt …", "libmpv loading …").to_string(),
+            MpvState::Off if !mpv::cpu_ok() => mpv::cpu_text().to_string(),
             MpvState::Off if mpv::available() => tx("libmpv bereit (lädt beim ersten Video)", "libmpv ready (loads with the first video)").to_string(),
             MpvState::Off => tx("libmpv-2.dll fehlt", "libmpv-2.dll is missing").to_string(),
             MpvState::Failed(m) => m.clone(),

@@ -30,6 +30,8 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 3. Mit den Pfeiltasten blättern, mit **G** alle Dateien als Kacheln sehen, mit **F11** oder einem Doppelklick in den Vollbildmodus, mit **Rechtsklick** zu allem Weiteren.
 
 > Als Standardprogramm: Das Setup trägt Gimbo Viewer unter *Öffnen mit* und in den Windows-*Standard-Apps* ein und öffnet sie am Ende auf Wunsch. Bei einer SmartScreen-Warnung: *Weitere Informationen* → *Trotzdem ausführen*.
+>
+> Videos und Musik brauchen einen Prozessor mit AVX2 (Intel ab etwa 2013, AMD ab etwa 2015); Bilder, Dokumente und 3D-Modelle zeigt der Viewer auch ohne.
 
 ## Funktionen
 

@@ -201,7 +201,24 @@ pub fn dll_path() -> Option<PathBuf> {
     c.into_iter().find(|p| p.is_file())
 }
 
+/// The libmpv shipped is built for x86-64-v3: on an older processor (or a small Celeron) its first
+/// such instruction would end the whole program without a word.
+pub fn cpu_ok() -> bool {
+    use std::is_x86_feature_detected as has;
+    has!("avx2") && has!("fma") && has!("bmi1") && has!("bmi2") && has!("f16c") && has!("lzcnt") && has!("movbe")
+}
+
+pub fn cpu_text() -> &'static str {
+    util::tx(
+        "Videos und Musik brauchen einen Prozessor mit AVX2 (Intel ab etwa 2013, AMD ab etwa 2015)",
+        "Videos and music need a processor with AVX2 (Intel from about 2013, AMD from about 2015)",
+    )
+}
+
 fn load() -> Result<Api, String> {
+    if !cpu_ok() {
+        return Err(cpu_text().into());
+    }
     let path = dll_path().ok_or_else(|| "libmpv-2.dll".to_string())?;
     let t = util::now();
     // libmpv itself from its full path, the Windows libraries it needs only from System32
@@ -243,7 +260,7 @@ fn api() -> Result<&'static Api, String> {
 /// Loads libmpv on a background thread (after `delay_ms`), so the first video or song does
 /// not wait for the 100-MB library; whoever needs it first waits only for the rest.
 pub fn preload(delay_ms: u64) {
-    if !available() {
+    if !available() || !cpu_ok() {
         return;
     }
     let _ = std::thread::Builder::new().name("mpv-load".into()).spawn(move || {

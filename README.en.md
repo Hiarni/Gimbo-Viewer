@@ -30,6 +30,8 @@ Window in under 0.1 seconds · over 180 formats · PDF, comics, text and 3D mode
 3. Page with the arrow keys, see all files as tiles with **G**, go full screen with **F11** or a double click, find everything else with a **right click**.
 
 > As the default app: the setup adds Gimbo Viewer to *Open with* and to Windows' *Default apps* and opens them at the end if you like. On a SmartScreen warning: *More info* → *Run anyway*.
+>
+> Videos and music need a processor with AVX2 (Intel from about 2013, AMD from about 2015); pictures, documents and 3D models work without it.
 
 ## Features
 

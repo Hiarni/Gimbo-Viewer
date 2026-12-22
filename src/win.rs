@@ -536,7 +536,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 return LRESULT(0);
             }
             WM_DPICHANGED => {
-                let r = &*(lp.0 as *const RECT);
+                let mut r = *(lp.0 as *const RECT);
+                // in full screen the window covers the whole new screen, not Windows' scaled guess
+                if app().is_some_and(|a| a.fullscreen) {
+                    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    if GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+                        r = mi.rcMonitor;
+                    }
+                }
                 let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 return LRESULT(0);
             }
@@ -624,7 +631,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let Some(a) = app() {
                     let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                     let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                    let alt = msg == WM_SYSKEYDOWN;
+                    // bit 29: Alt is held (F10 alone also comes as a system key)
+                    let alt = msg == WM_SYSKEYDOWN && lp.0 & (1 << 29) != 0;
                     // Alt alone: the magnifier (and no window menu)
                     if wp.0 as u16 == VK_MENU.0 {
                         a.redraw();
@@ -654,6 +662,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return LRESULT(0);
             }
+            // F10 is a key like any other here, not the way into the window menu (Alt+Space still is)
+            WM_SYSKEYUP if wp.0 as u16 == VK_F10.0 => return LRESULT(0),
             WM_SYSKEYUP | WM_KEYUP if wp.0 as u16 == VK_MENU.0 => {
                 if let Some(a) = app() {
                     a.redraw();

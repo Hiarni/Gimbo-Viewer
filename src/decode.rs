@@ -49,6 +49,8 @@ pub struct Meta {
     pub taken: String,
     /// where the photo was taken (latitude, longitude in degrees)
     pub gps: Option<(f64, f64)>,
+    /// the short video of a live photo (beside it or inside it), read here off the window thread
+    pub live: Option<String>,
 }
 
 pub struct Decoded {
@@ -645,7 +647,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
                 ));
                 emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride: w * 4, pixels, opaque: true, is_full, hist, ms }));
                 if job.meta {
-                    emit(Outcome::Meta(job.path.clone(), read_meta(f, &dec, &frame, &container, &pf, profile)));
+                    emit(Outcome::Meta(job.path.clone(), Meta { live: crate::media::live_video(&job.path), ..read_meta(f, &dec, &frame, &container, &pf, profile) }));
                 }
                 return Ok(());
             }
@@ -691,7 +693,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
         emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride, pixels, opaque, is_full, hist, ms }));
 
         if job.meta {
-            emit(Outcome::Meta(job.path.clone(), read_meta(f, &dec, &frame, &container, &pf, profile)));
+            emit(Outcome::Meta(job.path.clone(), Meta { live: crate::media::live_video(&job.path), ..read_meta(f, &dec, &frame, &container, &pf, profile) }));
         }
         Ok(())
     }

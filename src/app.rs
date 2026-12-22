@@ -2074,8 +2074,9 @@ impl App {
         self.stop_player();
         self.svg = None;
         self.mode = Mode::Picture;
-        if self.s.live_photos && !self.live_playing {
-            self.live = media::live_video(path);
+        // known once the picture's details are read (in the background: a motion photo is read whole)
+        if !self.live_playing {
+            self.live = self.pics.iter().find(|p| p.path == path).and_then(|p| p.meta.as_ref()).and_then(|m| m.live.clone()).filter(|_| self.s.live_photos);
         }
         let now = util::now();
         if let Some(p) = self.pics.iter_mut().find(|p| p.path == path) {
@@ -2217,6 +2218,9 @@ impl App {
             match out {
                 Outcome::Done(d) => self.take_decoded(d),
                 Outcome::Meta(path, m) => {
+                    if self.s.live_photos && !self.live_playing && self.mode == Mode::Picture && self.cur.as_ref().is_some_and(|c| c.path == path) {
+                        self.live = m.live.clone();
+                    }
                     if let Some(p) = self.pics.iter_mut().find(|p| p.path == path) {
                         p.meta = Some(m);
                     }

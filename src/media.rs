@@ -225,20 +225,31 @@ pub fn disc(path: &Path) -> Option<(&'static str, PathBuf)> {
     if util::ext_lower(path) != "iso" {
         return None;
     }
-    // the folder names stand in the directory records near the start (ISO 9660 and UDF alike)
-    use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut buf = vec![0u8; 8 << 20];
-    let n = f.read(&mut buf).ok()?;
-    let b = &buf[..n];
-    let has = |w: &[u8]| b.windows(w.len()).any(|x| x == w);
-    if has(b"BDMV") && has(b"STREAM") {
-        Some(("bd", path.to_path_buf()))
-    } else if has(b"VIDEO_TS") {
-        Some(("dvd", path.to_path_buf()))
-    } else {
-        None
+    // opening an image asks twice (which way to open it, then how to play it): read once
+    static LAST: std::sync::Mutex<Option<(PathBuf, Option<&'static str>)>> = std::sync::Mutex::new(None);
+    if let Some((p, kind)) = LAST.lock().unwrap().as_ref() {
+        if p == path {
+            return kind.map(|k| (k, path.to_path_buf()));
+        }
     }
+    // the folder names stand in the directory records near the start (ISO 9660 and UDF alike)
+    let kind = (|| {
+        use std::io::Read;
+        let mut f = std::fs::File::open(path).ok()?;
+        let mut buf = vec![0u8; 8 << 20];
+        let n = f.read(&mut buf).ok()?;
+        let b = &buf[..n];
+        let has = |w: &[u8]| b.windows(w.len()).any(|x| x == w);
+        if has(b"BDMV") && has(b"STREAM") {
+            Some("bd")
+        } else if has(b"VIDEO_TS") {
+            Some("dvd")
+        } else {
+            None
+        }
+    })();
+    *LAST.lock().unwrap() = Some((path.to_path_buf(), kind));
+    kind.map(|k| (k, path.to_path_buf()))
 }
 
 /// The short video of a live or motion photo: a .mov or .mp4 of the same name next to it

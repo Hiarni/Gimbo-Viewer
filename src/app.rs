@@ -244,7 +244,8 @@ pub struct Pic {
     pub hist: Option<Box<[[u32; 64]; 4]>>,
     pub ms: f32,
     pub pending: Option<u64>,
-    pub full_pending: bool,
+    /// the full-size job on its way (only its answer counts: an older one may show an old turn)
+    pub full_pending: Option<u64>,
     pub used: f64,
     /// pixels kept while drawing on the processor, for the move to the GPU
     pub cpu: Option<(u32, Vec<u8>)>,
@@ -2286,7 +2287,7 @@ impl App {
                 hist: None,
                 ms: 0.0,
                 pending: Some(id),
-                full_pending: false,
+                full_pending: None,
                 used: now,
                 cpu: None,
             }),
@@ -2298,12 +2299,12 @@ impl App {
         let path = cur.path.clone();
         let max_side = self.max_side();
         let Some(p) = self.pics.iter_mut().find(|p| p.path == path) else { return };
-        if p.is_full || p.full_pending || p.bmp.is_none() {
+        if p.is_full || p.full_pending.is_some() || p.bmp.is_none() {
             return;
         }
-        p.full_pending = true;
         let id = self.next_job;
         self.next_job += 1;
+        p.full_pending = Some(id);
         self.pool.push(Job { id, path, fit: None, max_side, meta: false, color: self.s.color_manage, urgent: true });
     }
 
@@ -2333,7 +2334,7 @@ impl App {
         for j in self.pool.retain(|j| keep.contains(&j.path)) {
             if let Some(p) = self.pics.iter_mut().find(|p| p.path == j.path) {
                 if j.fit.is_none() {
-                    p.full_pending = false;
+                    p.full_pending = None;
                 } else if p.pending == Some(j.id) {
                     p.pending = None;
                 }
@@ -2409,7 +2410,11 @@ impl App {
         // by what was asked, not by the size that came: a picture over the graphics card's
         // limit comes back smaller from a full job, a PNG at full size from a fitting one
         if d.full_job {
-            p.full_pending = false;
+            // one asked for an earlier state of the file (before a saved turn): not shown
+            if p.full_pending != Some(d.id) {
+                return;
+            }
+            p.full_pending = None;
         } else if p.pending != Some(d.id) {
             return;
         } else {

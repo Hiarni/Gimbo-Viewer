@@ -682,6 +682,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_EXITSIZEMOVE => {
                 MOVING.store(false, std::sync::atomic::Ordering::Relaxed);
+                // (put back by key later, that is a change of screen again)
+                SCREEN.store(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize, std::sync::atomic::Ordering::Relaxed);
                 if let Some(a) = app() {
                     a.user_sized = true;
                     a.first_media = false;

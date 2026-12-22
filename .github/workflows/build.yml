@@ -120,7 +120,7 @@ jobs:
             fi
             # an earlier run failed or a draft is rebuilt: new packages, back to a draft, sign again
             gh release upload "$tag" "$setup" "$zip" --clobber
-            gh release edit "$tag" --notes-file notes.md --draft=true
+            gh release edit "$tag" --notes-file notes.md --draft=true --target "$GITHUB_SHA"
             exit 0
           fi
           gh release create "$tag" "$setup" "$zip" --draft --title "Gimbo Viewer v$VERSION" --notes-file notes.md --target "$GITHUB_SHA"

@@ -1307,6 +1307,9 @@ impl App {
                 Read::Disc(film, seq) if is_cur && seq == self.disc_seq && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) => {
                     // taken: an older read of the same image coming later starts nothing again
                     self.disc_seq += 1;
+                    if film == Some(false) && self.s.history && !self.in_archive(&path) {
+                        settings::touch_recent(&mut self.recent, &path.to_string_lossy(), 0.0, 0.0);
+                    }
                     match film {
                         Some(true) => {
                             self.doc = None;
@@ -2753,7 +2756,8 @@ impl App {
         if in_archive {
             self.keep_archive();
         }
-        if self.s.history && !in_archive && (e.kind.is_image() || !e.kind.is_av()) {
+        // (a disc image may be a film with a place to go on from: noted once that is known)
+        if self.s.history && !in_archive && e.kind != Kind::Disc && (e.kind.is_image() || !e.kind.is_av()) {
             settings::touch_recent(&mut self.recent, &e.path.to_string_lossy(), 0.0, 0.0);
         }
         self.keep_recent(30.0);

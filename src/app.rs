@@ -1685,7 +1685,14 @@ impl App {
         let bg = self.bg();
         let colorref = ((bg.b * 255.0) as u32) << 16 | ((bg.g * 255.0) as u32) << 8 | (bg.r * 255.0) as u32;
         let t = util::now();
-        match crate::docs::Preview::open(path, self.preview_host, inner, colorref) {
+        let r = crate::docs::Preview::open(path, self.preview_host, inner, colorref);
+        // the preview process is waited for in COM's own message loop: a file opened meanwhile
+        // (from Explorer, the keys) may already show; this one is then no longer wanted
+        if self.cur.as_ref().is_none_or(|c| c.path != path) || self.mode != Mode::Doc || self.doc.is_some() {
+            util::trace("Vorschau kam, als schon eine andere Datei gezeigt wurde: verworfen");
+            return;
+        }
+        match r {
             Ok(p) => {
                 util::trace(&format!("Windows-Vorschau in {:.0} ms", (util::now() - t) * 1000.0));
                 self.doc = Some(Doc::Preview(p));
@@ -2185,7 +2192,11 @@ impl App {
             drop(old);
             for p in &changed {
                 let busy = self.turning.as_ref() == Some(p) || self.saving_as.as_ref() == Some(p);
-                if *p == cur_path && (busy || !matches!(self.mode, Mode::Picture | Mode::Svg)) {
+                // a picture shown as an error (it was read while still being copied) or through mpv
+                // counts as well: complete now, it is read again
+                let picture = matches!(self.mode, Mode::Picture | Mode::Svg)
+                    || (self.cur.as_ref().is_some_and(|c| c.kind.is_image()) && (self.mode == Mode::Failed || (self.mode == Mode::Player && self.play.still)));
+                if *p == cur_path && (busy || !picture) {
                     continue;
                 }
                 self.pics.retain(|x| x.path != *p);
@@ -4523,7 +4534,9 @@ impl App {
 
     /// The GPU is ready: draw there from now on. Pictures move with their kept pixels.
     pub fn on_gpu(&mut self, p: gfx::Prepared) {
-        let Some(g) = self.gfx.as_mut() else { return };
+        // only from the CPU: a window rebuilt on the GPU meanwhile keeps its own device (its
+        // pictures have no CPU copy to move over)
+        let Some(g) = self.gfx.as_mut().filter(|g| g.warp) else { return };
         if g.adopt(p).is_err() {
             return;
         }

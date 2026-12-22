@@ -484,7 +484,18 @@ fn merge_text(base: &str, mine: &str, disk: &str) -> String {
     let mut t = String::from("# Gimbo Viewer\n");
     for k in keys {
         let mv = get(&mine, &k);
-        let v = if get(&base, &k) != mv { mv } else { get(&disk, &k) };
+        // the switched-off keys are a list in one line: each of them counts by itself
+        let v = if k == "keys_off" {
+            let set = |l: &[(String, String)]| -> BTreeSet<String> { get(l, &k).unwrap_or_default().split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect() };
+            let (b, m, mut d) = (set(&base), set(&mine), set(&disk));
+            d.retain(|x| m.contains(x) || !b.contains(x));
+            d.extend(m.difference(&b).cloned());
+            Some(d.into_iter().collect::<Vec<_>>().join(","))
+        } else if get(&base, &k) != mv {
+            mv
+        } else {
+            get(&disk, &k)
+        };
         if let Some(v) = v {
             t.push_str(&format!("{k}={v}\n"));
         }
@@ -826,6 +837,15 @@ mod tests {
         assert_eq!(Settings::parse("fit_window=1\n").start_size, 1);
         // the new key wins, wherever it stands
         assert_eq!(Settings::parse("start_size=2\nfit_window=1\n").start_size, 2);
+    }
+
+    #[test]
+    fn keys_switched_off_in_two_windows_stay_off() {
+        let off = |t: &str| super::merge_text("keys_off=alt\n", t, "keys_off=alt,delete\n").lines().find_map(|l| l.strip_prefix("keys_off=").map(String::from));
+        // the other window switched off delete, this one full screen
+        assert_eq!(off("keys_off=alt,fullscreen\n").as_deref(), Some("alt,delete,fullscreen"));
+        // switched on again here: off the list, the other window's stays
+        assert_eq!(off("keys_off=\n").as_deref(), Some("delete"));
     }
 
     #[test]

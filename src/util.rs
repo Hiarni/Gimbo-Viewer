@@ -245,7 +245,8 @@ pub fn ytdlp_path() -> Option<PathBuf> {
     // EXE started from there)
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&p).filter(|d| d.is_absolute()));
+        // (not a folder on the network: asleep or out of reach it would hold up the first video)
+        dirs.extend(std::env::split_paths(&p).filter(|d| d.is_absolute() && !on_network(&d.to_string_lossy())));
     }
     dirs.push(exe_dir());
     dirs.iter().find_map(|d| names.iter().map(|n| d.join(n)).find(|p| p.is_file()))

@@ -3592,7 +3592,6 @@ impl App {
         let vol = self.start_volume();
         // compiled shaders are kept: gpu-next builds them only once instead of on every start
         let cache = util::cache_dir().join("mpv");
-        let ytdl = util::ytdlp_path();
         let mut v = vec![
             ("config", "no".into()),
             ("load-scripts", "no".into()),
@@ -3632,8 +3631,6 @@ impl App {
             ("sub-shadow-offset", "1".into()),
             ("background-color", "#0B0C10".into()),
             ("screenshot-directory", "~~desktop/".into()),
-            // web pages (YouTube …) need yt-dlp; without it the hook only costs time
-            ("ytdl", if ytdl.is_some() { "yes".into() } else { "no".into() }),
             ("hr-seek", "yes".into()),
             // HDR videos in full brightness on an HDR screen, tone-mapped on all others
             ("target-colorspace-hint", "auto".into()),
@@ -3654,12 +3651,6 @@ impl App {
             v.push(("audio-format", "float".into()));
             v.push(("audio-channels", "stereo".into()));
             v.push(("audio-samplerate", "48000".into()));
-        }
-        // started by its full path, never looked up by name
-        // (with its length in front, mpv's way to keep a comma in the path from splitting it)
-        if let Some(p) = ytdl {
-            let p = p.to_string_lossy();
-            v.push(("script-opts", format!("ytdl_hook-ytdl_path=%{}%{p}", p.len())));
         }
         if std::env::var_os("GIMBO_VIEWER_MPVLOG").is_some() {
             v.push(("log-file", std::env::temp_dir().join("GimboViewer-mpv.log").to_string_lossy().into_owned()));
@@ -3682,7 +3673,7 @@ impl App {
         }
         self.mpv_state = MpvState::Loading;
         let wid = self.video_hwnd.0 as isize;
-        let opts = self.mpv_options();
+        let mut opts = self.mpv_options();
         let v = self.start_volume();
         self.boost = if v > 100.0 { v } else { 0.0 };
         let tx = self.mpv_tx.clone();
@@ -3690,6 +3681,7 @@ impl App {
         std::thread::Builder::new()
             .name("mpv-init".into())
             .spawn(move || {
+                opts.extend(ytdl_options());
                 let r = Mpv::create(wid, &opts);
                 let _ = tx.send(r);
                 unsafe {
@@ -6117,6 +6109,16 @@ pub fn lang_name(code: &str) -> String {
         _ => return code.to_string(),
     };
     n[if de { 0 } else { 1 }].to_string()
+}
+
+/// mpv's options for web pages (YouTube …): they need yt-dlp, without it the hook only costs
+/// time. Not on the window thread: the PATH may hold many folders, or one on a sleeping disk.
+fn ytdl_options() -> Vec<(&'static str, String)> {
+    let Some(p) = util::ytdlp_path() else { return vec![("ytdl", "no".into())] };
+    let p = p.to_string_lossy();
+    // started by its full path, never looked up by name
+    // (with its length in front, mpv's way to keep a comma in the path from splitting it)
+    vec![("ytdl", "yes".into()), ("script-opts", format!("ytdl_hook-ytdl_path=%{}%{p}", p.len()))]
 }
 
 /// `\\?\C:\…` → `C:\…` (canonicalize adds the prefix).

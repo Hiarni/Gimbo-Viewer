@@ -669,6 +669,9 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
             src = scaler.cast()?;
         }
         if orient != 1 {
+            // the rotator asks for the source row by row across the whole picture: decoded (and
+            // scaled) once into memory first (a turned 12 MP TIFF took 100 s, now under one)
+            src = f.CreateBitmapFromSource(&src, WICBitmapCacheOnLoad)?.cast()?;
             let rot = f.CreateBitmapFlipRotator()?;
             rot.Initialize(&src, transform_for(orient))?;
             src = rot.cast()?;

@@ -173,6 +173,9 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool) -> Option<(u32, u32, Vec<u8
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
         let mut source: IWICBitmapSource = frame.into();
         if o != 1 {
+            // the rotator asks the decoder row by row across the whole picture: once in memory
+            // (a 12 MP PNG took minutes, now well under a second)
+            source = f.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad).ok()?.into();
             let fr = f.CreateBitmapFlipRotator().ok()?;
             fr.Initialize(&source, crate::decode::transform_for(o)).ok()?;
             source = fr.into();
@@ -202,6 +205,9 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
         let mut source: IWICBitmapSource = frame.into();
         if o != 1 {
+            // the rotator asks the decoder row by row across the whole picture: once in memory
+            // (a 12 MP PNG took minutes, now well under a second)
+            source = f.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad).map_err(e)?.into();
             let fr = f.CreateBitmapFlipRotator().map_err(e)?;
             fr.Initialize(&source, crate::decode::transform_for(o)).map_err(e)?;
             source = fr.into();

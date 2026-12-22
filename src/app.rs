@@ -3760,7 +3760,7 @@ impl App {
     }
 
     /// Reads the current file again (after it was changed here or outside).
-    fn reload_current(&mut self) {
+    pub fn reload_current(&mut self) {
         let Some(c) = self.cur.clone() else { return };
         self.pics.retain(|p| p.path != c.path);
         self.thumb_cache.retain(|(p, _), _| p != &c.path);

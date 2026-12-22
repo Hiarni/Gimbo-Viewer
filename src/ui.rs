@@ -4276,6 +4276,18 @@ impl App {
                 self.changelog = crate::update::changelog();
             }
         }
+        if s.live_photos != before.live_photos {
+            crate::decode::LIVE_PHOTOS.store(s.live_photos, std::sync::atomic::Ordering::Relaxed);
+            if s.live_photos {
+                // the pictures read so far were not looked at: read them again
+                self.pics.clear();
+                if self.mode == Mode::Picture {
+                    self.reload_current();
+                }
+            } else if !self.live_playing() {
+                self.live = None;
+            }
+        }
         // a running slideshow takes the new pace at once
         if s.slide_secs != before.slide_secs && self.slideshow.is_some() {
             unsafe {

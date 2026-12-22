@@ -70,6 +70,10 @@ pub struct Decoded {
     pub ms: f32,
 }
 
+/// whether live photos are looked for (the setting): a picture checked costs a few file
+/// lookups, a motion photo one more read
+pub static LIVE_PHOTOS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 pub enum Outcome {
     Done(Decoded),
     /// format and camera details, sent after the pixels (they are not needed for the first frame)
@@ -647,7 +651,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
                 ));
                 emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride: w * 4, pixels, opaque: true, is_full, hist, ms }));
                 if job.meta {
-                    emit(Outcome::Meta(job.path.clone(), Meta { live: crate::media::live_video(&job.path), ..read_meta(f, &dec, &frame, &container, &pf, profile) }));
+                    emit(Outcome::Meta(job.path.clone(), Meta { live: LIVE_PHOTOS.load(std::sync::atomic::Ordering::Relaxed).then(|| crate::media::live_video(&job.path)).flatten(), ..read_meta(f, &dec, &frame, &container, &pf, profile) }));
                 }
                 return Ok(());
             }
@@ -693,7 +697,7 @@ fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)
         emit(Outcome::Done(Decoded { id: job.id, path: job.path.clone(), w, h, full_w, full_h, stride, pixels, opaque, is_full, hist, ms }));
 
         if job.meta {
-            emit(Outcome::Meta(job.path.clone(), Meta { live: crate::media::live_video(&job.path), ..read_meta(f, &dec, &frame, &container, &pf, profile) }));
+            emit(Outcome::Meta(job.path.clone(), Meta { live: LIVE_PHOTOS.load(std::sync::atomic::Ordering::Relaxed).then(|| crate::media::live_video(&job.path)).flatten(), ..read_meta(f, &dec, &frame, &container, &pf, profile) }));
         }
         Ok(())
     }

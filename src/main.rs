@@ -80,6 +80,7 @@ fn main() {
         wait_for_exit(pid);
     }
     let s = settings::Settings::load();
+    decode::LIVE_PHOTOS.store(s.live_photos, std::sync::atomic::Ordering::Relaxed);
     util::set_german(match s.lang {
         1 => true,
         2 => false,

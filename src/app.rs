@@ -254,6 +254,8 @@ pub struct Compare {
     pub path: PathBuf,
     /// gone after a graphics device change until the picture is read again
     pub bmp: Option<ID2D1Bitmap1>,
+    /// asked for again once; a second time it is not there, comparing ends
+    pub asked_again: bool,
     pub w: u32,
     pub h: u32,
 }
@@ -1825,7 +1827,7 @@ impl App {
         let Some(c) = self.cur.clone() else { return };
         let Some(p) = self.cur_pic() else { return };
         let Some(bmp) = p.bmp.clone() else { return };
-        self.compare = Some(Compare { name: c.name.clone(), path: c.path.clone(), bmp: Some(bmp), w: p.full_w, h: p.full_h });
+        self.compare = Some(Compare { name: c.name.clone(), path: c.path.clone(), bmp: Some(bmp), asked_again: false, w: p.full_w, h: p.full_h });
         self.reset_view(true);
         self.osd(tx("Vergleich: Pfeiltasten wählen das andere Bild · K beendet", "Compare: arrows pick the other picture · K ends"), '\u{E89F}');
         // straight to the next picture, so there are two to see

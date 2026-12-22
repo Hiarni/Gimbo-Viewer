@@ -647,8 +647,20 @@ impl App {
             let pic = self.pics.iter().find(|p| p.path == path);
             let (bmp, asked) = (pic.and_then(|p| p.bmp.clone()), pic.is_some_and(|p| p.pending.is_some()));
             match (self.compare.as_mut(), bmp) {
-                (Some(c), Some(b)) => c.bmp = Some(b),
-                _ if !asked => self.request(&path, false, true),
+                (Some(c), Some(b)) => {
+                    c.bmp = Some(b);
+                    c.asked_again = false;
+                }
+                // asked once and gone again (deleted, drive away): comparing ends
+                (Some(c), None) if !asked && c.asked_again => {
+                    self.compare = None;
+                    self.osd(tx("Vergleich beendet: das angeheftete Bild ist nicht mehr lesbar", "Comparison ended: the pinned picture cannot be read any more"), '\u{E89F}');
+                    return;
+                }
+                (Some(c), None) if !asked => {
+                    c.asked_again = true;
+                    self.request(&path, false, true);
+                }
                 _ => {}
             }
         }

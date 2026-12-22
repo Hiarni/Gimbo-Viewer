@@ -5643,6 +5643,8 @@ impl App {
         let closed = is_cur && self.mode == Mode::Doc;
         if closed {
             self.close_doc();
+            // an archive still being unpacked is held open by tar
+            crate::archive::stop_and_let_go();
         }
         if !win::recycle(path) {
             self.osd(tx("Nicht gelöscht", "Not deleted"), '\u{E783}');

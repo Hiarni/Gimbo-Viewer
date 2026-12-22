@@ -191,6 +191,34 @@ pub fn stop() {
     LATEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Unpackings whose tar may still run: it keeps its archive open, so nobody can delete it.
+static READING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+struct Reading;
+
+impl Reading {
+    fn new() -> Self {
+        READING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Stops the unpacking and waits until its tar has let go of the archive (it looks 20 times a
+/// second; two seconds at most, should Windows hold on to it).
+pub fn stop_and_let_go() {
+    stop();
+    let until = util::now() + 2.0;
+    while READING.load(std::sync::atomic::Ordering::SeqCst) > 0 && util::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// How unpacking ended.
 enum Untar {
     /// tar's verdict, whether its complaints were all harmless, and the first of them (to trace)
@@ -274,6 +302,7 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
     let h = hwnd.0 as isize;
     // the newest from now on: one still running stops (also the same archive, → and back)
     let run = LATEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let reading = Reading::new();
     std::thread::Builder::new()
         .name("archive".into())
         .spawn(move || {
@@ -286,6 +315,7 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
             }
             let listed_whole = listed.as_ref().is_ok_and(|(_, w)| *w);
             let r = if mark.exists() {
+                drop(reading);
                 // used now: the cleanup at the start (running at the same moment) leaves it
                 touch(&dir);
                 Ok(dir)
@@ -301,7 +331,9 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                 let t = util::now();
                 // stopped for a newer one: nobody waits for this result any more
                 let size = listed.as_ref().map(|(s, _)| *s).unwrap_or(0);
-                let (untarred, harmless, errors) = match untar_while_wanted(&archive, &work, run, size) {
+                let ended = untar_while_wanted(&archive, &work, run, size);
+                drop(reading);
+                let (untarred, harmless, errors) = match ended {
                     Untar::Done(ok, harmless, errors) => (ok, harmless, errors),
                     Untar::Stopped => {
                         // stopped for a newer one: nobody waits for this result any more
@@ -322,7 +354,7 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                 // tar also fails for entries it cannot write (a link to nothing): complete when
                 // that is all it says (not when it was cut off: the network dropped out while
                 // unpacking, after the list was read whole; tar fills such a file up with zeros)
-                let got = walk(&work, &archive).first().is_some();
+                let got = !untarred && walk(&work, &archive).first().is_some();
                 let complete = untarred || (got && listed_whole && harmless);
                 if !untarred {
                     util::trace(&format!("Archiv: tar meldet {}", errors.trim().replace('\n', " | ")));
@@ -634,8 +666,12 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         unpack(arc.clone(), tx, HWND(std::ptr::null_mut()), 0);
         std::thread::sleep(std::time::Duration::from_millis(400));
+        // deleting it now: tar has let go of it when this returns (a file it holds open cannot
+        // be renamed either)
+        stop_and_let_go();
+        let away = d.join("weg.cbz");
+        std::fs::rename(&arc, &away).unwrap();
         // something else is shown: nothing comes back, nothing is left behind
-        stop();
         assert!(rx.recv_timeout(std::time::Duration::from_secs(15)).is_err());
         let parent = dir.parent().unwrap();
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();

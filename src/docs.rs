@@ -49,11 +49,11 @@ pub struct TextDoc {
     pub widest: f32,
 }
 
-/// Up to 16 MB of a text file, in whatever encoding it has.
-/// Which text is wanted now: raised for every file shown, a read for an older one stops early
+/// Which text (or 3D model) is wanted now: raised for every file shown, a read for an older one stops early
 /// (holding → through a folder of big logs on a NAS would read every one of them whole).
 pub static TEXT_WANTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Up to 16 MB of a text file, in whatever encoding it has.
 pub fn load_text(path: &Path, wanted: u64) -> Option<TextDoc> {
     use std::io::Read;
     let still = || TEXT_WANTED.load(std::sync::atomic::Ordering::Relaxed) == wanted;

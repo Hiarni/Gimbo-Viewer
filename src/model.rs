@@ -36,11 +36,14 @@ pub type Loaded = (PathBuf, Result<Mesh, String>);
 
 pub fn load(path: PathBuf, out: Sender<Loaded>, hwnd: HWND, msg: u32) {
     let h = hwnd.0 as isize;
+    // wanted until something else is shown (or it is loaded again)
+    let wanted = crate::docs::TEXT_WANTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     std::thread::Builder::new()
         .name("model".into())
         .spawn(move || {
             let t = util::now();
-            let r = read(&path);
+            let still = || crate::docs::TEXT_WANTED.load(std::sync::atomic::Ordering::Relaxed) == wanted;
+            let Some(r) = read(&path, &still) else { return };
             if let Ok(m) = &r {
                 util::trace(&format!("3D-Modell: {} Dreiecke in {:.0} ms", m.tris(), (util::now() - t) * 1000.0));
             }
@@ -52,28 +55,68 @@ pub fn load(path: PathBuf, out: Sender<Loaded>, hwnd: HWND, msg: u32) {
         .ok();
 }
 
-fn read(path: &Path) -> Result<Mesh, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+/// The model, or None as soon as nobody waits for it any more: paging through a folder of large
+/// ones would otherwise read and hold every one of them at once.
+fn read(path: &Path, still: &dyn Fn() -> bool) -> Option<Result<Mesh, String>> {
+    let bytes = match read_while(path, still)? {
+        Ok(b) => b,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let parts = parse(&bytes, path);
+    drop(bytes);
+    if !still() {
+        return None;
+    }
+    Some(parts.and_then(|(format, pos, idx, z_up)| build(format, pos, idx, z_up)))
+}
+
+/// A file read in pieces of 4 MB, asked between them whether it is still wanted.
+fn read_while(path: &Path, still: &dyn Fn() -> bool) -> Option<std::io::Result<Vec<u8>>> {
+    use std::io::Read;
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(e)),
+    };
+    let mut data = Vec::with_capacity(f.metadata().map(|m| m.len()).unwrap_or(0) as usize);
+    loop {
+        if !still() {
+            return None;
+        }
+        match f.by_ref().take(4 << 20).read_to_end(&mut data) {
+            Ok(0) => return Some(Ok(data)),
+            Ok(_) => {}
+            Err(e) => return Some(Err(e)),
+        }
+    }
+}
+
+/// Format, points, triangles, and whether the model stands on Z.
+type Parts = (&'static str, Vec<[f32; 3]>, Vec<u32>, bool);
+
+fn parse(bytes: &[u8], path: &Path) -> Result<Parts, String> {
     let ext = util::ext_lower(path);
-    let (format, mut pos, mut idx, z_up) = match ext.as_str() {
+    Ok(match ext.as_str() {
         "stl" => {
-            let (p, i) = stl(&bytes).ok_or_else(bad)?;
+            let (p, i) = stl(bytes).ok_or_else(bad)?;
             ("STL", p, i, true)
         }
         "obj" => {
-            let (p, i) = obj(&String::from_utf8_lossy(&bytes)).ok_or_else(bad)?;
+            let (p, i) = obj(&String::from_utf8_lossy(bytes)).ok_or_else(bad)?;
             ("OBJ", p, i, false)
         }
         "ply" => {
-            let (p, i) = ply(&bytes).ok_or_else(bad)?;
+            let (p, i) = ply(bytes).ok_or_else(bad)?;
             ("PLY", p, i, false)
         }
         "glb" | "gltf" => {
-            let (p, i) = gltf(&bytes, path)?;
+            let (p, i) = gltf(bytes, path)?;
             (if ext == "glb" { "GLB" } else { "glTF" }, p, i, false)
         }
         _ => return Err(bad()),
-    };
+    })
+}
+
+fn build(format: &'static str, mut pos: Vec<[f32; 3]>, mut idx: Vec<u32>, z_up: bool) -> Result<Mesh, String> {
     idx.truncate(idx.len() / 3 * 3);
     if idx.len() < 3 || pos.is_empty() {
         return Err(util::tx("Das Modell enthält keine Flächen", "The model has no faces").into());
@@ -1016,6 +1059,22 @@ fn perspective(fov: f32, aspect: f32, near: f32, far: f32) -> M4 {
 mod tests {
     use super::*;
     #[test]
+    fn a_model_nobody_waits_for_is_not_read_on() {
+        let d = crate::util::test_dir("gimbo-model-stop");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("gross.stl");
+        std::fs::write(&f, vec![0u8; 20 << 20]).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let still = || {
+            asked.set(asked.get() + 1);
+            asked.get() < 3
+        };
+        assert!(super::read(&f, &still).is_none());
+        assert_eq!(asked.get(), 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn obj_quads_and_negative() {
         let (p, i) = obj("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf -4 -3 -2 -1\n").unwrap();
         assert_eq!(p.len(), 4);
@@ -1106,7 +1165,7 @@ mod tests {
 
     #[test]
     fn one_file_named_many_times_is_read_once() {
-        let d = std::env::temp_dir().join("gimbo-gltf-many");
+        let d = crate::util::test_dir("gimbo-gltf-many");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         // one triangle, then 16 MB of nothing

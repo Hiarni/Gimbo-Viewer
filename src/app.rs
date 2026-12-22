@@ -64,6 +64,10 @@ pub enum Read {
     Reached(Option<PathBuf>),
     /// what a disc image holds: a film (true), files (false), or unreadable (none)
     Disc(Option<bool>, u64),
+    /// whether Windows took the picture as desktop background
+    Wallpaper(bool),
+    /// a free name for "Save as", next to the picture
+    SaveName(PathBuf),
     /// a read given up because another file was shown meanwhile (nothing to say)
     Stale,
 }
@@ -799,6 +803,8 @@ pub struct App {
     turning: Option<PathBuf>,
     /// "Save as" still writing (the target)
     saving_as: Option<PathBuf>,
+    /// a name for "Save as" is looked for, or its dialog is open
+    save_asking: bool,
     /// the newest Ctrl+C: an older copy that finishes later must not replace it
     copy_seq: u64,
     /// the disc image read that is still wanted (an older one coming late opens nothing twice)
@@ -1049,6 +1055,7 @@ impl App {
             rows_asked: None,
             turning: None,
             saving_as: None,
+            save_asking: false,
             copy_seq: 0,
             disc_seq: 0,
             frame_seq: 0,
@@ -1302,6 +1309,15 @@ impl App {
                         // not read (a NAS that did not answer): never unpacked as files on a guess
                         None => self.fail(tx("Das Abbild ließ sich nicht lesen", "The disc image could not be read").into()),
                     }
+                }
+                Read::Wallpaper(true) => self.osd(tx("Als Hintergrundbild festgelegt", "Set as desktop background"), '\u{E7F9}'),
+                Read::Wallpaper(false) => self.osd(tx("Windows nimmt dieses Bild nicht als Hintergrund", "Windows does not take this picture as background"), '\u{E783}'),
+                Read::SaveName(name) => {
+                    // (not when something else is shown by now, or the window is closing)
+                    if is_cur && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool() } {
+                        self.save_as_named(&name);
+                    }
+                    self.save_asking = false;
                 }
                 Read::Rows(rows) if is_cur => {
                     self.file_rows = Some((path, util::now(), rows));
@@ -2171,8 +2187,20 @@ impl App {
     pub fn open_external(&mut self) {
         let target = if self.grid.is_some() { self.grid_target() } else { self.cur.as_ref().filter(|c| c.url.is_none()).map(|c| c.path.clone()) };
         if let Some(p) = target {
-            if util::open_file_safely(&p) == Err(true) {
-                self.osd(tx("Diese Datei würde ein Programm starten: nicht geöffnet", "This file would run a program: not opened"), '\u{E7BA}');
+            // a file from an archive is a copy in the cache: changed there, the work would be gone
+            // with it in a few days, so the other program cannot save over it
+            let copy = self.in_archive(&p);
+            if copy {
+                if let Ok(m) = std::fs::metadata(&p) {
+                    let mut r = m.permissions();
+                    r.set_readonly(true);
+                    let _ = std::fs::set_permissions(&p, r);
+                }
+            }
+            match util::open_file_safely(&p) {
+                Err(true) => self.osd(tx("Diese Datei würde ein Programm starten: nicht geöffnet", "This file would run a program: not opened"), '\u{E7BA}'),
+                Ok(()) if copy => self.osd(tx("Kopie aus dem Archiv, schreibgeschützt: Änderungen unter neuem Namen speichern", "A copy from the archive, read-only: save changes under a new name"), '\u{E72E}'),
+                _ => {}
             }
         }
     }
@@ -4726,31 +4754,48 @@ impl App {
 
     /// Ctrl+Shift+S (or Enter with a cut-out): the picture as seen, as a new file.
     pub fn save_as_dialog(&mut self) {
-        if self.mode != Mode::Picture {
+        if self.save_asking || !self.may_save_as() {
             return;
         }
-        let Some(c) = self.cur.clone() else { return };
-        if c.url.is_some() {
-            return;
-        }
-        if self.saving_as.is_some() {
-            self.osd(tx("Es wird noch gespeichert, gleich noch einmal versuchen", "Still saving, try again in a moment"), '\u{E783}');
-            return;
-        }
-        // its turn being written: read later, the picture would be turned twice
-        if self.still_saving(&c.path) {
-            return;
-        }
-        // what the user sees now: the dialog's own message loop may show the next picture meanwhile
-        // (slideshow, a file handed over from Explorer)
-        let crop = self.crop_px();
-        let (rot, flip) = (self.rot, self.flip);
+        let Some(c) = &self.cur else { return };
         // from an archive: next to the archive, not in the cache (that goes after a few days)
         let src = match &self.archive {
             Some((arc, d)) if c.path.starts_with(d) => arc.with_file_name(&c.name),
             _ => c.path.clone(),
         };
-        let Some(dest) = win::save_dialog(self.hwnd, &crate::edit::suggest_name(&src)) else { return };
+        // a free name is looked for by a worker: a NAS that fell asleep would hold up the window
+        self.save_asking = true;
+        self.read_in_background(&c.path, move |_| Read::SaveName(crate::edit::suggest_name(&src)));
+    }
+
+    /// Whether the picture shown can be saved as a file now (else says why not).
+    fn may_save_as(&mut self) -> bool {
+        if self.mode != Mode::Picture {
+            return false;
+        }
+        let Some(c) = self.cur.clone() else { return false };
+        if c.url.is_some() {
+            return false;
+        }
+        if self.saving_as.is_some() {
+            self.osd(tx("Es wird noch gespeichert, gleich noch einmal versuchen", "Still saving, try again in a moment"), '\u{E783}');
+            return false;
+        }
+        // its turn being written: read later, the picture would be turned twice
+        !self.still_saving(&c.path)
+    }
+
+    /// The dialog, starting from the free name found.
+    fn save_as_named(&mut self, name: &Path) {
+        if !self.may_save_as() {
+            return;
+        }
+        let Some(c) = self.cur.clone() else { return };
+        // what the user sees now: the dialog's own message loop may show the next picture meanwhile
+        // (slideshow, a file handed over from Explorer)
+        let crop = self.crop_px();
+        let (rot, flip) = (self.rot, self.flip);
+        let Some(dest) = win::save_dialog(self.hwnd, name) else { return };
         // a turn of another picture is still being written to the file chosen
         if self.still_saving(&dest) {
             return;
@@ -5439,11 +5484,10 @@ impl App {
             Action::OpenExternal => self.open_external(),
             Action::Wallpaper => {
                 if let Some(c) = self.cur.clone() {
-                    if crate::edit::set_wallpaper(&c.path) {
-                        self.osd(tx("Als Hintergrundbild festgelegt", "Set as desktop background"), '\u{E7F9}');
-                    } else {
-                        self.osd(tx("Windows nimmt dieses Bild nicht als Hintergrund", "Windows does not take this picture as background"), '\u{E783}');
-                    }
+                    // Windows reads the whole picture while it is asked: on a worker, as a NAS or a
+                    // large photo takes seconds
+                    let copy = self.in_archive(&c.path);
+                    self.read_in_background(&c.path, move |p| Read::Wallpaper(crate::edit::set_wallpaper(p, copy)));
                 }
             }
         }

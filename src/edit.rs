@@ -358,8 +358,19 @@ pub fn suggest_name(src: &Path) -> PathBuf {
     p
 }
 
-/// Sets a picture as the desktop background (all screens).
-pub fn set_wallpaper(path: &Path) -> bool {
+/// Sets a picture as the desktop background (all screens). `copy`: the file goes away one day
+/// (unpacked from an archive); Windows reads it again later, so it gets one that stays.
+pub fn set_wallpaper(path: &Path, copy: bool) -> bool {
+    let kept = util::cache_dir().with_file_name(format!("Hintergrund.{}", util::ext_lower(path)));
+    let path = if copy {
+        // (its bytes only: the copy in the cache may be read-only, this one is written again)
+        if std::fs::read(path).and_then(|b| std::fs::write(&kept, b)).is_err() {
+            return false;
+        }
+        &kept
+    } else {
+        path
+    };
     use windows::Win32::UI::WindowsAndMessaging::{SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW};
     let w = util::wide(path);
     unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(w.as_ptr() as *mut _), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE).is_ok() }

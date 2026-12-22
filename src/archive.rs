@@ -605,6 +605,19 @@ mod tests {
     static UNPACKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    fn read_only_pages_go_with_the_cache() {
+        // a page opened in another program is read-only: the cleanup still removes the folder
+        let d = std::env::temp_dir().join(format!("gimbo-readonly-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("seite.jpg");
+        std::fs::write(&f, b"x").unwrap();
+        let mut p = std::fs::metadata(&f).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&f, p).unwrap();
+        assert!(std::fs::remove_dir_all(&d).is_ok() && !d.exists());
+    }
+
+    #[test]
     fn moving_on_stops_the_unpacking() {
         let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join("gimbo-stop-unpack");

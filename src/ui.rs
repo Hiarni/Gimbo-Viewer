@@ -2855,6 +2855,7 @@ impl App {
         // the page
         let body = rect(fr.left + nav_w + 1.0, top + 1.0, fr.right - fr.left - nav_w - 2.0, fr.bottom - top - 2.0);
         g.push_clip(body);
+        let first_reg = reg.len();
         let x = body.left + 22.0;
         let cw = gfx::rw(&body) - 22.0 - 24.0;
         let mut y = body.top + 6.0 - self.ui.settings_scroll;
@@ -2902,6 +2903,19 @@ impl App {
             self.redraw();
         }
         g.pop_clip();
+        // a row scrolled half under the head or past the bottom is clickable only where it shows
+        // (else it catches the clicks meant for the close button, the search or the backdrop)
+        let mut k = first_reg;
+        while k < reg.len() {
+            let r = &mut reg[k].0;
+            r.top = r.top.max(body.top);
+            r.bottom = r.bottom.min(body.bottom);
+            if r.bottom <= r.top {
+                reg.remove(k);
+            } else {
+                k += 1;
+            }
+        }
         let scroll = self.ui.settings_scroll;
         self.scrollbar(g, reg, 0, body.right, body.top, view, content_h, scroll);
     }

@@ -59,6 +59,8 @@ pub enum Read {
     SavedAs(PathBuf, Result<(), String>),
     /// a font file was read once (from then on Windows has it at hand)
     FontRead(bool),
+    /// a file or folder on the network was reached (the NAS is awake): its full path
+    Reached(PathBuf),
 }
 
 pub const TIMER_TICK: usize = 1;
@@ -610,6 +612,8 @@ pub struct App {
     /// when the history last went to disk (it also goes every so often, not only on closing:
     /// a crash would lose the places in films otherwise)
     recent_saved: f64,
+    /// a path on the network being reached by a worker, to be opened then
+    reaching: Option<PathBuf>,
     pub mode: Mode,
     pub cur: Option<Cur>,
     pub list: Vec<Entry>,
@@ -846,6 +850,7 @@ impl App {
             gfx: None,
             recent: settings::load_recent(),
             recent_saved: util::now(),
+            reaching: None,
             s,
             mode: Mode::Start,
             cur: None,
@@ -1191,6 +1196,12 @@ impl App {
                 },
                 Read::Turned(r) => self.turned(path, r),
                 Read::SavedAs(dest, r) => self.saved_as(dest, r, is_cur),
+                // (something else was opened meanwhile: that stays)
+                Read::Reached(c) if self.reaching.as_ref() == Some(&path) => {
+                    self.reaching = None;
+                    self.ui.osd = None;
+                    self.open_path(c);
+                }
                 Read::Copied(dib, frame, seq) => {
                     if frame {
                         self.frame_copy = None;
@@ -2070,8 +2081,18 @@ impl App {
     // ============================================================ opening
 
     pub fn open_arg(&mut self, arg: &str) {
+        self.reaching = None;
         if media::is_url(arg) {
             self.open_url(arg.to_string());
+        } else if util::on_network(arg) {
+            // a sleeping NAS takes seconds to answer: woken by a worker, the window goes on
+            self.reaching = Some(PathBuf::from(arg));
+            self.osd(tx("Wird geöffnet …", "Opening …"), '\u{E8B7}');
+            self.read_in_background(Path::new(arg), |p| {
+                let c = canonical(&p.to_string_lossy());
+                let _ = std::fs::metadata(&c);
+                Read::Reached(c)
+            });
         } else {
             self.open_path(canonical(arg));
         }
@@ -2399,6 +2420,7 @@ impl App {
 
     pub fn show_entry(&mut self, e: Entry) {
         self.leave_current();
+        self.reaching = None;
         // an archive still being unpacked is not wanted any more (an archive shown now starts anew)
         crate::archive::stop();
         let name = util::file_name(&e.path);

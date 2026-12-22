@@ -249,6 +249,20 @@ pub fn tar_list(archive: &Path) -> Option<(String, bool)> {
 }
 
 /// Free bytes on the drive of `dir` (for the user, quotas included).
+/// On another computer (a NAS, a share, a mapped network drive): reaching it may take seconds
+/// while it wakes up. Asks nothing of the network itself.
+pub fn on_network(p: &str) -> bool {
+    if p.starts_with(r"\\") || p.starts_with("//") {
+        return true;
+    }
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let root = wide(Path::new(&format!("{}:\\", b[0] as char)));
+        return unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(PCWSTR(root.as_ptr())) } == 4; // DRIVE_REMOTE
+    }
+    false
+}
+
 pub fn free_bytes(dir: &Path) -> Option<u64> {
     let w = wide(dir);
     let mut free = 0u64;

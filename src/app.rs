@@ -1814,6 +1814,7 @@ impl App {
             return;
         }
         let path = c.path.clone();
+        let (rot, flip) = (self.rot, self.flip);
         let tx_ = self.ocr_tx.clone();
         let hwnd = self.hwnd.0 as isize;
         self.osd(tx("Text wird erkannt …", "Reading the text …"), '\u{E8E9}');
@@ -1821,7 +1822,7 @@ impl App {
             unsafe {
                 let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             }
-            let r = crate::ocr::file_text(&path);
+            let r = crate::ocr::file_text(&path, rot, flip);
             let _ = tx_.send((path, r));
             unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_OCR, WPARAM(0), LPARAM(0));
@@ -2744,6 +2745,10 @@ impl App {
     pub fn show_video(&mut self, on: bool) {
         if on != self.video_shown {
             self.video_shown = on;
+            if on {
+                // sized while two pictures were compared, it would fill only the left half
+                win::layout_children(self);
+            }
             unsafe {
                 let _ = ShowWindow(self.video_hwnd, if on { SW_SHOWNA } else { SW_HIDE });
             }

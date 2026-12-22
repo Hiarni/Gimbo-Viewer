@@ -215,7 +215,7 @@ fn read_page(doc: &PdfDocument, engine: &windows::Media::Ocr::OcrEngine, index: 
         page.RenderWithOptionsToStreamAsync(&stream, &opt).ok()?.join().ok()?;
         stream.Seek(0).ok()?;
         let s: windows::Storage::Streams::IRandomAccessStream = windows::core::Interface::cast(&stream).ok()?;
-        crate::ocr::bitmap(&s)
+        crate::ocr::bitmap(&s, 0, false)
     })();
     bmp.map(|b| crate::ocr::recognize(engine, &b)).unwrap_or_default()
 }

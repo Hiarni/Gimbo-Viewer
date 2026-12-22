@@ -698,6 +698,16 @@ impl Gfx {
         }
     }
 
+    /// How tall `s` is laid out at `width`.
+    pub fn text_height(&self, s: &str, fmt: &IDWriteTextFormat, width: f32, wrap: bool) -> f32 {
+        let Some(l) = self.layout(s, fmt, width, wrap) else { return 0.0 };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let _ = l.GetMetrics(&mut m);
+        }
+        m.height
+    }
+
     fn layout(&self, s: &str, fmt: &IDWriteTextFormat, width: f32, wrap: bool) -> Option<IDWriteTextLayout> {
         let w = util::wstr(s);
         unsafe {

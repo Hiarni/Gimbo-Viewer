@@ -562,6 +562,8 @@ pub struct Ui {
     /// lines of a text file as drawn, their left edge, width and wrapping, and the font
     pub trows: Vec<crate::textsel::TRow>,
     pub tlay: (f32, f32, bool),
+    /// the text's view from top to bottom, as drawn last
+    pub tview: (f32, f32),
     pub tfmt: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
     /// when the last double click came (a third click marks the line)
     pub last_dbl: f64,
@@ -913,6 +915,7 @@ impl App {
                 tsel: None,
                 trows: Vec::new(),
                 tlay: (0.0, 1.0, false),
+                tview: (0.0, 0.0),
                 tfmt: None,
                 last_dbl: 0.0,
                 recent_removed: 0.0,
@@ -1816,7 +1819,8 @@ impl App {
     /// Scrolls text by lines and a font sheet by pixels.
     pub fn doc_scroll_by(&mut self, d: f32) {
         let max = match &self.doc {
-            Some(Doc::Text(_)) => (self.doc_lines() - 1.0).max(0.0),
+            // paged into the last line (taller than the window when wrapped): nearly through it
+            Some(Doc::Text(_)) => (self.doc_lines() - 1.0).max(0.0) + if self.s.text_wrap && d.fract() != 0.0 { 0.95 } else { 0.0 },
             _ => self.doc_max,
         };
         self.doc_scroll = (self.doc_scroll + d).clamp(0.0, max);
@@ -1826,7 +1830,35 @@ impl App {
     fn doc_page(&self) -> f32 {
         let h = self.size().1 - crate::ui::TOP_H - 40.0;
         match &self.doc {
-            Some(Doc::Text(_)) => (h / (self.text_size() * 1.5)).floor().max(1.0),
+            Some(Doc::Text(t)) => {
+                // as many lines as wholly fit on screen from the first one (wrapped, one line takes
+                // several rows), measured here: keys come faster than frames when held down
+                let (vt, vb) = self.ui.tview;
+                let view = vb - vt - 8.0;
+                let lh = (self.text_size() * 1.5).round();
+                let (Some(g), Some(fmt)) = (self.gfx.as_ref(), self.ui.tfmt.as_ref()) else { return (h / lh).floor().max(1.0) };
+                if view <= lh {
+                    return 1.0;
+                }
+                let (wrap, tw) = (self.s.text_wrap, self.ui.tlay.1);
+                let first = self.doc_scroll as usize;
+                let frac = self.doc_scroll.fract();
+                let (mut used, mut n) = (0.0, 0.0);
+                for (k, line) in t.lines.iter().enumerate().skip(first) {
+                    let full = if wrap && !line.is_empty() { g.text_height(line, fmt, tw, true).max(lh) } else { lh };
+                    let (part, count) = if k == first { (full * (1.0 - frac), 1.0 - frac) } else { (full, 1.0) };
+                    if used + part > view {
+                        if k == first {
+                            // one line taller than the window: a window at a time through it
+                            return ((view * 0.9) / full).min(1.0 - frac).max(0.05);
+                        }
+                        break;
+                    }
+                    used += part;
+                    n += count;
+                }
+                if n > 0.0 { n } else { 1.0 }
+            }
             _ => h * 0.9,
         }
     }

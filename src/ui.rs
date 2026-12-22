@@ -970,11 +970,14 @@ impl App {
         let tx0 = x0 + gutter;
         let tw = (area.right - 22.0 - tx0).max(40.0);
         let first = (self.doc_scroll as usize).min(n.saturating_sub(1));
-        let mut y = top + 8.0;
+        let wrap = self.s.text_wrap;
+        // part way into a line (a wrapped line taller than the window, paged through)
+        let frac = if wrap { self.doc_scroll.fract() } else { 0.0 };
+        let lead = if frac > 0.0 { t.lines.get(first).map(|l| g.text_height(l, &fmt, tw, true)).unwrap_or(0.0) * frac } else { 0.0 };
+        let mut y = top + 8.0 - lead;
         g.push_clip(rect(area.left, top, gfx::rw(&area), bottom - top));
         g.fill(rect(area.left, top, gutter + 8.0, bottom - top), hexa(0xFFFFFF, 0.025));
         let mut shown = 0usize;
-        let wrap = self.s.text_wrap;
         // without wrapping a long line goes on past the edge: moved sideways (shift+wheel, tilt),
         // as far as the widest row of the whole file reaches (measured once, when it was read)
         self.doc_hmax = if wrap { 0.0 } else { (t.widest * size * 0.62 + 40.0 - tw).max(0.0) };
@@ -1014,6 +1017,7 @@ impl App {
         }
         g.pop_clip();
         self.ui.trows = trows;
+        self.ui.tview = (top, bottom);
         self.ui.tlay = (tx0, tw, wrap);
         self.ui.tfmt = Some(fmt.clone());
         // where one is in the file

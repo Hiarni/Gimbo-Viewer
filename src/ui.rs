@@ -72,6 +72,13 @@ const ISLAND_H: f32 = 74.0;
 pub const STRIP_H: f32 = 76.0;
 /// space between PDF pages
 pub const PDF_GAP: f32 = 14.0;
+/// No picture on the graphics card may be taller than 16384 pixels (a little room for rounding).
+const PDF_MAX_SIDE: f32 = 16000.0;
+
+/// The width a PDF page renders in: a page far taller than wide renders narrower.
+fn page_width(want: u32, w: f32, h: f32) -> u32 {
+    want.min(((PDF_MAX_SIDE * w / h.max(1.0)) as u32).max(16))
+}
 
 type Reg = Vec<(Rect, Hit)>;
 
@@ -1024,13 +1031,14 @@ impl App {
         let want_w = (((pw * g.scale) / 128.0).ceil() * 128.0).min(6144.0) as u32;
         let mid = (top + bottom) / 2.0;
         let mut current = 0;
-        let mut ask: Vec<u32> = Vec::new();
+        let mut ask: Vec<(u32, u32)> = Vec::new();
         let mut rects: Vec<(u32, Rect)> = Vec::new();
         let sel = self.sel_range();
         let sizes = v.pdf.sizes.clone();
         g.push_clip(rect(area.left, top, aw, bottom - top));
         for (i, (sw, sh)) in sizes.iter().enumerate() {
             let ph = pw * sh / sw.max(1.0);
+            let want_w = page_width(want_w, *sw, *sh);
             let py = y0 + tops[i];
             if py <= mid {
                 current = i as u32;
@@ -1069,10 +1077,10 @@ impl App {
                         }
                     }
                     if *bw != want_w {
-                        ask.push(i as u32);
+                        ask.push((i as u32, want_w));
                     }
                 }
-                None => ask.push(i as u32),
+                None => ask.push((i as u32, want_w)),
             }
         }
         g.pop_clip();
@@ -1095,10 +1103,10 @@ impl App {
                 }
             }
             // the page in the middle first
-            ask.sort_by_key(|i| (*i as i64 - current as i64).abs());
-            for i in ask {
-                if v.asked.insert((i, want_w)) {
-                    v.pdf.render(i, want_w);
+            ask.sort_by_key(|(i, _)| (*i as i64 - current as i64).abs());
+            for (i, w) in ask {
+                if v.asked.insert((i, w)) {
+                    v.pdf.render(i, w);
                 }
             }
         }
@@ -4518,6 +4526,15 @@ fn month_name((y, m): (u16, u16)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tall_pdf_pages_render_narrower() {
+        assert_eq!(page_width(1024, 612.0, 792.0), 1024);
+        // a page 20 times as tall as wide: 1024 wide would be 20480 tall
+        let w = page_width(1024, 600.0, 12_000.0);
+        assert!(w < 1024 && (w as f32 * 20.0) <= 16384.0, "{w}");
+        assert!(page_width(1024, 1.0, 1e9) >= 16);
+    }
+
     #[test]
     fn month_groups_follow_their_files() {
         // two months, newest first; the fingerprint changes when a file moves or gets a new time

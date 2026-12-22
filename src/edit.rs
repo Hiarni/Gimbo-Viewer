@@ -57,8 +57,9 @@ fn replace_with(target: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 /// Saves the view's turn (quarter turns clockwise, then mirror) into the file itself.
-/// JPEG keeps every pixel (only the orientation tag changes); PNG, BMP and JPEG XR are written
-/// again without loss when they are plain (see `plain_picture`). Returns whether it was the JPEG way.
+/// JPEG keeps every pixel (only the orientation tag changes); PNG and BMP are written again
+/// without loss when they are plain (see `plain_picture`, `png_plain`). JPEG XR is not: Windows
+/// writes it again with loss. Returns whether it was the JPEG way.
 pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     if jpeg::is_jpeg(&data) {
@@ -69,7 +70,7 @@ pub fn save_rotation(path: &Path, rot: u8, flip: bool) -> Result<bool, String> {
     }
     let ext = ext_of(path);
     // TIFF often has pages, 16 bit, CMYK or EXIF: written again it would lose them
-    if !matches!(ext.as_str(), "png" | "bmp" | "dib" | "jxr" | "wdp" | "hdp") || !plain_picture(path) {
+    if !matches!(ext.as_str(), "png" | "bmp" | "dib") || (ext == "png" && !png_plain(&data)) || !plain_picture(path) {
         return Err(tx(
             "Dieses Format lässt sich nicht ohne Verlust drehen: „Speichern unter“ nutzen (Strg+Umschalt+S)",
             "This format cannot be turned without loss: use “Save as” (Ctrl+Shift+S)",
@@ -113,6 +114,27 @@ fn plain_picture(path: &Path) -> bool {
         let mut n = 0u32;
         frame.GetColorContexts(&mut [], &mut n).is_ok() && n == 0
     }
+}
+
+/// Whether a PNG holds nothing that writing it again would drop: texts (also AI prompts and
+/// XMP), EXIF, colour space or gamma. Size, time and background may go.
+fn png_plain(data: &[u8]) -> bool {
+    if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let mut i = 8usize;
+    while i + 8 <= data.len() {
+        let len = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
+        let kind = &data[i + 4..i + 8];
+        if !matches!(kind, b"IHDR" | b"PLTE" | b"tRNS" | b"IDAT" | b"IEND" | b"sRGB" | b"pHYs" | b"tIME" | b"bKGD") {
+            return false;
+        }
+        if kind == b"IEND" {
+            return true;
+        }
+        i = i.saturating_add(12).saturating_add(len);
+    }
+    false
 }
 
 /// WIC transform for an EXIF orientation (WIC turns first, then mirrors).
@@ -260,6 +282,32 @@ pub fn set_wallpaper(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn png_of(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, body) in chunks {
+            v.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            v.extend_from_slice(*kind);
+            v.extend_from_slice(body);
+            v.extend_from_slice(&[0, 0, 0, 0]);
+        }
+        v
+    }
+
+    #[test]
+    fn png_with_texts_or_colour_space_is_not_turned_in_place() {
+        let plain = png_of(&[(b"IHDR", &[0; 13]), (b"pHYs", &[0; 9]), (b"IDAT", &[1, 2, 3]), (b"IEND", &[])]);
+        assert!(super::png_plain(&plain));
+        for extra in [b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"gAMA", b"cHRM", b"iCCP"] {
+            let v = png_of(&[(b"IHDR", &[0; 13]), (extra, b"parameters\0x"), (b"IDAT", &[1]), (b"IEND", &[])]);
+            assert!(!super::png_plain(&v), "{}", String::from_utf8_lossy(extra));
+        }
+        // cut off before its end, or with a length past the end: not plain
+        assert!(!super::png_plain(&plain[..plain.len() - 12]));
+        let mut long = plain.clone();
+        long[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(!super::png_plain(&long));
+    }
+
     #[test]
     fn failed_turn_leaves_no_file() {
         unsafe {

@@ -170,6 +170,11 @@ fn main() {
     let av_first = open.as_deref().is_some_and(|p| media::is_url(p) || first_kind.is_some_and(|k| k.is_av()));
     if !av_first {
         app.start_gpu();
+    } else {
+        // the video may never come (its NAS is off): not on the processor for good then
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), app::TIMER_GPU, 10_000, None);
+        }
     }
     let test_run = a.shot.is_some();
     app.shot = a.shot.map(|p| (p, util::now() + 2.5));

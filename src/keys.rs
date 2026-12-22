@@ -248,6 +248,11 @@ pub fn line(s: &Settings, i: usize) -> String {
     keys_of(s, i).iter().map(|k| label(*k)).collect::<Vec<_>>().join(" · ")
 }
 
+/// The first key of an action, nothing while it is switched off.
+pub fn first(s: &Settings, i: usize) -> String {
+    keys_of(s, i).first().filter(|_| !is_off(s, i)).map(|k| label(*k)).unwrap_or_default()
+}
+
 /// A key as the program wrote it before ("Strg+S", "← →"): the user's key for it now.
 pub fn shown(s: &Settings, lit: &str) -> String {
     if lit.is_empty() || (s.keys.is_empty() && s.keys_off.is_empty()) {
@@ -255,7 +260,7 @@ pub fn shown(s: &Settings, lit: &str) -> String {
     }
     let one = |part: &str| -> String {
         match CMDS.iter().position(|c| c.lit.contains(&part)) {
-            Some(i) => keys_of(s, i).first().filter(|_| !is_off(s, i)).map(|k| label(*k)).unwrap_or_default(),
+            Some(i) => first(s, i),
             None => part.to_string(),
         }
     };

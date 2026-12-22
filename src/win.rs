@@ -792,6 +792,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         app::TIMER_TIP => a.on_tip_timer(),
                         app::TIMER_LISTING => a.on_listing_timer(),
                         app::TIMER_GFX => a.on_gfx_timer(),
+                        app::TIMER_ARCHIVE => a.on_archive_timer(),
+                        app::TIMER_GPU => a.on_gpu_timer(),
                         _ => {}
                     }
                 }

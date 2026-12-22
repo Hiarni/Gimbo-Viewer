@@ -606,6 +606,26 @@ impl App {
         }
     }
 
+    /// The archive shown stays marked as used, also while nothing happens (a film paused for long,
+    /// one page read for long).
+    pub fn on_archive_timer(&mut self) {
+        if self.archive.is_some() {
+            self.keep_archive();
+        } else {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(self.hwnd), crate::app::TIMER_ARCHIVE);
+            }
+        }
+    }
+
+    /// Started with a video that did not come: the graphics card is wanted all the same.
+    pub fn on_gpu_timer(&mut self) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(self.hwnd), crate::app::TIMER_GPU);
+        }
+        self.start_gpu();
+    }
+
     /// Caption drag stays possible while the controls are hidden.
     fn caption_only(&self, reg: &mut Reg, w: f32) {
         reg.push((rect(0.0, 0.0, w, TOP_H), Hit::Caption));
@@ -4831,12 +4851,19 @@ impl App {
                 checked: Some((cur - s).abs() < 1e-3),
             })
             .collect();
-        self.popup_above(items, tx("TEMPO", "SPEED"), "[ ]");
+        self.popup_above(items, tx("TEMPO", "SPEED"), "speed");
     }
 
     /// A small menu above the island, at the mouse; its title names the key that does the same.
     fn popup_above(&mut self, items: Vec<MenuItem>, title: &str, key: &str) {
-        let title = match crate::keys::shown(&self.s, key) {
+        let key = if key == "speed" {
+            // these two are named by what is printed on the keyboard ("ß ´" on a German one)
+            let of = |id: &str| crate::keys::index(id).map(|i| crate::keys::first(&self.s, i)).unwrap_or_default();
+            format!("{} {}", of("slower"), of("faster")).trim().to_string()
+        } else {
+            crate::keys::shown(&self.s, key)
+        };
+        let title = match key {
             k if k.is_empty() => title.to_string(),
             k => format!("{title}  ({k})"),
         };

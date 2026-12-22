@@ -80,6 +80,10 @@ pub const TIMER_TIP: usize = 5;
 pub const TIMER_LISTING: usize = 6;
 /// the graphics device could not be made again: another try
 pub const TIMER_GFX: usize = 7;
+/// an archive is shown: marked as used every minute
+pub const TIMER_ARCHIVE: usize = 8;
+/// started with a video: the graphics card at the latest now
+pub const TIMER_GPU: usize = 9;
 
 /// mpv audio filter for "Lautstärke angleichen": evens out quiet and loud passages as it plays
 pub const NORMALIZE: &str = "lavfi=[dynaudnorm=f=250:g=15:p=0.9]";
@@ -1633,6 +1637,9 @@ impl App {
                 };
                 self.close_grid();
                 self.archive = Some((arc, dir));
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_ARCHIVE, 61_000, None);
+                }
                 self.stop_watching();
                 self.list = list;
                 self.idx = 0;
@@ -4045,7 +4052,7 @@ impl App {
 
     /// The archive being read is marked as used (once a minute at most): another window making
     /// room in the cache leaves it alone.
-    fn keep_archive(&mut self) {
+    pub fn keep_archive(&mut self) {
         if util::now() - self.archive_touched > 60.0 {
             self.archive_touched = util::now();
             if let Some((_, d)) = &self.archive {

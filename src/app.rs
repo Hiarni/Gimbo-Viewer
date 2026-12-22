@@ -713,8 +713,8 @@ pub struct App {
     hold_since: f64,
     dup_tx: Sender<crate::dupes::Found>,
     dup_rx: Receiver<crate::dupes::Found>,
-    ocr_tx: Sender<Result<String, String>>,
-    ocr_rx: Receiver<Result<String, String>>,
+    ocr_tx: Sender<(PathBuf, Result<String, String>)>,
+    ocr_rx: Receiver<(PathBuf, Result<String, String>)>,
     read_tx: Sender<(PathBuf, Read)>,
     read_rx: Receiver<(PathBuf, Read)>,
     /// the SVG shown, kept to draw it again after a graphics device change without reading it
@@ -1518,7 +1518,8 @@ impl App {
             unsafe {
                 let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             }
-            let _ = tx_.send(crate::ocr::file_text(&path));
+            let r = crate::ocr::file_text(&path);
+            let _ = tx_.send((path, r));
             unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_OCR, WPARAM(0), LPARAM(0));
             }
@@ -1526,7 +1527,11 @@ impl App {
     }
 
     pub fn on_ocr_text(&mut self) {
-        while let Ok(r) = self.ocr_rx.try_recv() {
+        while let Ok((path, r)) = self.ocr_rx.try_recv() {
+            // the text of a picture left since does not go to the clipboard
+            if self.cur.as_ref().is_none_or(|c| c.path != path) {
+                continue;
+            }
             match r {
                 Ok(t) if t.trim().is_empty() => self.osd(tx("Kein Text im Bild gefunden", "No text found in the picture"), '\u{E8E9}'),
                 Ok(t) => {

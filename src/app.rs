@@ -6214,3 +6214,19 @@ mod boost_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod path_tests {
+    use super::keep_drive;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_network_drive_keeps_its_letter() {
+        let unc = PathBuf::from(r"\\nas\fotos\2026\bild.jpg");
+        assert_eq!(keep_drive(Path::new(r"Z:\2026\bild.jpg"), unc.clone()), PathBuf::from(r"Z:\2026\bild.jpg"));
+        // opened by its server name, it stays so; a local file gets the spelling Windows gives
+        assert_eq!(keep_drive(&unc, unc.clone()), unc);
+        let full = PathBuf::from(r"C:\Bilder 2026\a.jpg");
+        assert_eq!(keep_drive(Path::new(r"C:\BILDER~1\a.jpg"), full.clone()), full);
+    }
+}

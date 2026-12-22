@@ -735,19 +735,22 @@ impl App {
         let right = rect(left.right + 2.0, full.top, full.right - left.right - 2.0, gfx::rh(&full));
         g.fill(rect(left.right, full.top, 2.0, gfx::rh(&full)), hexa(0xFFFFFF, 0.12));
         let (cw, ch) = (c.w as f32, c.h as f32);
-        let fit_r = (gfx::rw(&right) / cw).min(gfx::rh(&right) / ch).min(if self.s.upscale_small { f32::MAX } else { 1.0 / self.dpi_scale() });
+        let turn = crate::app::turn_matrix(c.rot, c.flip);
+        let (vw, vh) = if c.rot % 2 == 1 { (ch, cw) } else { (cw, ch) };
+        let fit_r = (gfx::rw(&right) / vw).min(gfx::rh(&right) / vh).min(if self.s.upscale_small { f32::MAX } else { 1.0 / self.dpi_scale() });
         let (scale, cx, cy) = match self.content_size() {
             Some((lw, lh)) if self.s.compare_sync => {
-                // the same share of the picture, at the same place
+                // the same share of the picture, at the same place of the window
                 let fit_l = self.fit_scale();
                 // (the centre is counted in the picture as it lies in the file, before its turn)
                 let (lw, lh) = if self.rot % 2 == 1 { (lh, lw) } else { (lw, lh) };
-                (self.scale / fit_l * fit_r, self.cx / lw * cw, self.cy / lh * ch)
+                let (px, py) = crate::app::same_place((self.cx / lw, self.cy / lh), &self.rot_flip_matrix(), &turn);
+                (self.scale / fit_l * fit_r, px * cw, py * ch)
             }
             _ => (fit_r, cw / 2.0, ch / 2.0),
         };
         let (rcx, rcy) = ((right.left + right.right) / 2.0, (right.top + right.bottom) / 2.0);
-        let m = windows_numerics::Matrix3x2::translation(-cx, -cy) * windows_numerics::Matrix3x2::scale(scale, scale) * windows_numerics::Matrix3x2::translation(rcx, rcy);
+        let m = windows_numerics::Matrix3x2::translation(-cx, -cy) * turn * windows_numerics::Matrix3x2::scale(scale, scale) * windows_numerics::Matrix3x2::translation(rcx, rcy);
         g.push_clip(right);
         g.set_transform(&m);
         let mag = scale * g.scale;

@@ -300,6 +300,29 @@ pub struct Compare {
     pub asked_again: bool,
     pub w: u32,
     pub h: u32,
+    /// turned and mirrored as it was when pinned
+    pub rot: u8,
+    pub flip: bool,
+}
+
+/// Turn and mirror of a view, without position and size.
+pub fn turn_matrix(rot: u8, flip: bool) -> Matrix3x2 {
+    let rot = match rot % 4 {
+        1 => Matrix3x2 { M11: 0.0, M12: 1.0, M21: -1.0, M22: 0.0, M31: 0.0, M32: 0.0 },
+        2 => Matrix3x2 { M11: -1.0, M12: 0.0, M21: 0.0, M22: -1.0, M31: 0.0, M32: 0.0 },
+        3 => Matrix3x2 { M11: 0.0, M12: -1.0, M21: 1.0, M22: 0.0, M31: 0.0, M32: 0.0 },
+        _ => Matrix3x2::identity(),
+    };
+    if flip { rot * Matrix3x2::scale(-1.0, 1.0) } else { rot }
+}
+
+/// A place in one picture (0–1 of its width and height, as it lies in the file) seen at the same
+/// place of the window in another one that is turned otherwise.
+pub fn same_place(at: (f32, f32), from: &Matrix3x2, to: &Matrix3x2) -> (f32, f32) {
+    let (x, y) = (at.0 - 0.5, at.1 - 0.5);
+    let (vx, vy) = (x * from.M11 + y * from.M21, x * from.M12 + y * from.M22);
+    // (a turn is undone by its transpose)
+    (vx * to.M11 + vy * to.M12 + 0.5, vx * to.M21 + vy * to.M22 + 0.5)
 }
 
 pub struct SvgPic {
@@ -2299,7 +2322,7 @@ impl App {
         let Some(c) = self.cur.clone() else { return };
         let Some(p) = self.cur_pic() else { return };
         let Some(bmp) = p.bmp.clone() else { return };
-        self.compare = Some(Compare { name: c.name.clone(), path: c.path.clone(), bmp: Some(bmp), asked_again: false, w: p.full_w, h: p.full_h });
+        self.compare = Some(Compare { name: c.name.clone(), path: c.path.clone(), bmp: Some(bmp), asked_again: false, w: p.full_w, h: p.full_h, rot: self.rot, flip: self.flip });
         self.reset_view(true);
         self.osd(&match crate::keys::shown(&self.s, "K") {
             k if k.is_empty() => tx("Vergleich: Pfeiltasten wählen das andere Bild", "Compare: arrows pick the other picture").to_string(),
@@ -4839,13 +4862,7 @@ impl App {
 
     /// Turn and mirror of the view, without position and size.
     pub fn rot_flip_matrix(&self) -> Matrix3x2 {
-        let rot = match self.rot % 4 {
-            1 => Matrix3x2 { M11: 0.0, M12: 1.0, M21: -1.0, M22: 0.0, M31: 0.0, M32: 0.0 },
-            2 => Matrix3x2 { M11: -1.0, M12: 0.0, M21: 0.0, M22: -1.0, M31: 0.0, M32: 0.0 },
-            3 => Matrix3x2 { M11: 0.0, M12: -1.0, M21: 1.0, M22: 0.0, M31: 0.0, M32: 0.0 },
-            _ => Matrix3x2::identity(),
-        };
-        if self.flip { rot * Matrix3x2::scale(-1.0, 1.0) } else { rot }
+        turn_matrix(self.rot, self.flip)
     }
 
     /// Ctrl+Shift+S (or Enter with a cut-out): the picture as seen, as a new file.
@@ -6342,6 +6359,25 @@ mod boost_tests {
             assert!(d > last);
             last = d;
         }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::{same_place, turn_matrix};
+
+    #[test]
+    fn linked_zoom_shows_the_same_place_of_the_window() {
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5;
+        let up = turn_matrix(0, false);
+        // both as they are, or both turned alike: the same place of the file
+        for m in [up, turn_matrix(1, false), turn_matrix(3, true)] {
+            assert!(near(same_place((0.2, 0.7), &m, &m), (0.2, 0.7)));
+        }
+        // a quarter to the right brings the top left of the file to the top right of the window
+        assert!(near(same_place((0.0, 0.0), &turn_matrix(1, false), &up), (1.0, 0.0)));
+        assert!(near(same_place((1.0, 0.0), &up, &turn_matrix(1, false)), (0.0, 0.0)));
+        assert!(near(same_place((0.1, 0.3), &turn_matrix(0, true), &up), (0.9, 0.3)));
     }
 }
 

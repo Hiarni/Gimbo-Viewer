@@ -2249,7 +2249,12 @@ impl App {
         };
         if c.url.is_none() {
             caps(g, &mut y, tx("DATEI", "FILE"));
-            for (k, v) in crate::details::file_rows(&c.path) {
+            let now = util::now();
+            if !self.file_rows.as_ref().is_some_and(|(p, t, _)| *p == c.path && now - t < 2.0) {
+                self.file_rows = Some((c.path.clone(), now, crate::details::file_rows(&c.path)));
+            }
+            let rows = self.file_rows.as_ref().map(|f| f.2.clone()).unwrap_or_default();
+            for (k, v) in rows {
                 y = self.info_row(g, reg, vals, x, y, cw, kw, &k, &v);
             }
             // checksum on request: it reads the whole file
@@ -2391,15 +2396,37 @@ impl App {
 
     // ============================================================ start page
 
+    /// Which recent files still exist: asked of a worker once per list, the answer comes with
+    /// a repaint. Until then the last answer counts for the paths it knows.
+    fn recent_alive(&mut self) -> Vec<bool> {
+        let paths: Vec<String> = self.recent.iter().map(|r| r.path.clone()).collect();
+        let (known, alive) = self.recent_alive.lock().unwrap().clone();
+        if known != paths && self.recent_asked != paths {
+            self.recent_asked = paths.clone();
+            let out = self.recent_alive.clone();
+            let ask = paths.clone();
+            let hwnd = self.hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let alive: Vec<bool> = ask.iter().map(|p| crate::media::is_url(p) || std::path::Path::new(p).exists()).collect();
+                *out.lock().unwrap() = (ask, alive);
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(windows::Win32::Foundation::HWND(hwnd as *mut _)), None, false);
+                }
+            });
+        }
+        paths.iter().map(|p| crate::media::is_url(p) || known.iter().position(|k| k == p).is_some_and(|i| alive[i])).collect()
+    }
+
     fn draw_start(&mut self, g: &mut Gfx, reg: &mut Reg) {
         let (w, h) = g.size();
         let hv = self.ui.hover;
+        let alive = self.recent_alive();
         let recent: Vec<(usize, PathBuf, String, String)> = self
             .recent
             .iter()
             .enumerate()
             .filter(|_| self.s.history)
-            .filter(|(_, r)| crate::media::is_url(&r.path) || std::path::Path::new(&r.path).exists())
+            .filter(|(i, _)| alive.get(*i).copied().unwrap_or(false))
             .take(8)
             .map(|(i, r)| {
                 let p = PathBuf::from(&r.path);

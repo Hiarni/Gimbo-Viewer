@@ -654,6 +654,13 @@ pub struct App {
     /// "all details" of the info panel, read in the background
     pub details: crate::details::Shared,
     pub details_asked: Option<PathBuf>,
+    /// the file rows of the info panel, read again at most every 2 s (not every frame: a file on
+    /// a network drive would hold each frame up)
+    pub file_rows: Option<(PathBuf, f64, Vec<(String, String)>)>,
+    /// which recent files still exist, checked in the background (a sleeping network drive
+    /// takes seconds): the paths asked for, and the answer
+    pub recent_alive: std::sync::Arc<std::sync::Mutex<(Vec<String>, Vec<bool>)>>,
+    pub recent_asked: Vec<String>,
     pub checksum: crate::details::SharedSum,
     /// text, font or Windows preview on screen
     pub doc: Option<Doc>,
@@ -868,6 +875,9 @@ impl App {
             compare: None,
             details: Default::default(),
             details_asked: None,
+            file_rows: None,
+            recent_alive: Default::default(),
+            recent_asked: Vec::new(),
             checksum: Default::default(),
             doc: None,
             doc_scroll: 0.0,

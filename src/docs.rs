@@ -56,7 +56,7 @@ pub fn load_text(path: &Path) -> Option<TextDoc> {
     let mut data = Vec::with_capacity(len.min(max) as usize);
     f.by_ref().take(max).read_to_end(&mut data).ok()?;
     let cut = len > max;
-    let (text, encoding) = decode_text(&data);
+    let (text, encoding) = decode_text(&data, cut);
     let ext = util::ext_lower(path);
     let text = if matches!(ext.as_str(), "json" | "geojson") { pretty_json(&text).unwrap_or(text) } else { text };
     let (lines, num) = rows(text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")));
@@ -117,7 +117,8 @@ fn kind_name(ext: &str) -> &'static str {
     }
 }
 
-pub fn decode_text(data: &[u8]) -> (String, &'static str) {
+/// `cut`: the data ends at the size limit, maybe inside a character.
+pub fn decode_text(data: &[u8], cut: bool) -> (String, &'static str) {
     if let Some(rest) = data.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return (String::from_utf8_lossy(rest).into_owned(), "UTF-8");
     }
@@ -129,7 +130,7 @@ pub fn decode_text(data: &[u8]) -> (String, &'static str) {
     match std::str::from_utf8(data) {
         Ok(s) => (s.to_string(), "UTF-8"),
         // a cut in the middle of a character at the 16 MB border is still UTF-8
-        Err(e) if e.valid_up_to() + 4 >= data.len() => (String::from_utf8_lossy(data).into_owned(), "UTF-8"),
+        Err(e) if cut && e.valid_up_to() + 4 >= data.len() => (String::from_utf8_lossy(data).into_owned(), "UTF-8"),
         Err(_) => (data.iter().map(|&b| cp1252(b)).collect(), "Windows-1252"),
     }
 }
@@ -458,11 +459,15 @@ mod tests {
     }
     #[test]
     fn encodings() {
-        assert_eq!(decode_text(b"\xEF\xBB\xBFhi").1, "UTF-8");
-        assert_eq!(decode_text(&[0xFF, 0xFE, b'h', 0, b'i', 0]).0, "hi");
-        let (s, e) = decode_text(b"Gr\xFC\xDFe \x80");
+        assert_eq!(decode_text(b"\xEF\xBB\xBFhi", false).1, "UTF-8");
+        assert_eq!(decode_text(&[0xFF, 0xFE, b'h', 0, b'i', 0], false).0, "hi");
+        let (s, e) = decode_text(b"Gr\xFC\xDFe \x80", false);
         assert_eq!(e, "Windows-1252");
         assert_eq!(s, "Grüße €");
+        // an ANSI umlaut near the end of a short file is not a cut character
+        assert_eq!(decode_text(b"Viele Gr\xFC\xDFe", false), ("Viele Grüße".to_string(), "Windows-1252"));
+        // cut at the limit inside a UTF-8 character: still UTF-8
+        assert_eq!(decode_text(b"Gr\xC3\xBC\xC3", true).1, "UTF-8");
     }
     #[test]
     fn json_pretty() {

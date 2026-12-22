@@ -2500,14 +2500,21 @@ impl App {
             self.recent_checked = now;
             let out = self.recent_alive.clone();
             let busy = self.recent_busy.clone();
+            let reached = self.recent_reached.clone();
             let ask: Vec<String> = paths.iter().filter(|p| !crate::media::is_url(p)).cloned().collect();
             let hwnd = self.hwnd.0 as isize;
             std::thread::spawn(move || {
                 let repaint = || unsafe {
                     let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(windows::Win32::Foundation::HWND(hwnd as *mut _)), None, false);
                 };
+                reached.lock().unwrap().clear();
                 for p in ask {
                     let alive = std::path::Path::new(&p).exists();
+                    // a network file there now may have its picture made
+                    if alive && util::on_network(&p) {
+                        reached.lock().unwrap().insert(p.clone());
+                        repaint();
+                    }
                     // repaint when the card changes, and once a path first answers (a network path
                     // only asks for its picture then)
                     let before = out.lock().unwrap().insert(p, alive);
@@ -2525,9 +2532,10 @@ impl App {
         let (w, h) = g.size();
         let hv = self.ui.hover;
         let alive = self.recent_alive();
-        // a network path is only asked for its picture once it answered: one on a NAS out of
-        // reach would hold up the one worker that makes all the pictures (filmstrip, overview)
-        let answered = self.recent_alive.lock().unwrap().clone();
+        // a network path is only asked for its picture once it answered in this check: one on a
+        // NAS out of reach would hold up the one worker that makes all the pictures (filmstrip,
+        // overview); a picture made before is still shown
+        let reached = self.recent_reached.lock().unwrap().clone();
         let recent: Vec<(usize, PathBuf, String, String)> = self
             .recent
             .iter()
@@ -2606,8 +2614,8 @@ impl App {
                 g.stroke_round(r, 9.0, STROKE, 1.0);
                 let ir = rect(r.left, r.top, tw, 54.0);
                 g.push_round(r, 9.0);
-                let ask = !util::on_network(&p.to_string_lossy()) || answered.get(&*p.to_string_lossy()) == Some(&true);
-                match if ask { self.thumb(p, size_px) } else { None } {
+                let ask = !util::on_network(&p.to_string_lossy()) || reached.contains(&*p.to_string_lossy());
+                match if ask { self.thumb(p, size_px) } else { self.thumb_made(p, size_px) } {
                     Some((b, bw, bh)) => g.draw_bitmap_src(&b, ir, cover_src(bw, bh, &ir), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC),
                     None => {
                         g.fill(ir, hex(0x20232B));

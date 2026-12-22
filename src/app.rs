@@ -743,6 +743,9 @@ pub struct App {
     pub recent_alive: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, bool>>>,
     /// a check is running (one at a time), and when the last one started
     pub recent_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// network paths that answered in the check now running or just done (an older answer may
+    /// be from before sleep or another network)
+    pub recent_reached: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub recent_checked: f64,
     pub checksum: crate::details::SharedSum,
     /// text, font or Windows preview on screen
@@ -1002,6 +1005,7 @@ impl App {
             file_rows: None,
             recent_alive: Default::default(),
             recent_busy: Default::default(),
+            recent_reached: Default::default(),
             recent_checked: 0.0,
             checksum: Default::default(),
             doc: None,
@@ -4379,6 +4383,14 @@ impl App {
     // ============================================================ thumbnails
 
     /// Cached thumbnail, or None while the shell makes it (asked for once).
+    /// A picture already made, without asking for one.
+    pub fn thumb_made(&self, path: &Path, size: u32) -> Option<(ID2D1Bitmap1, u32, u32)> {
+        let key = (path.to_path_buf(), size);
+        let t = self.thumb_cache.get(&key).cloned().flatten();
+        self.thumb_used.borrow_mut().insert(key);
+        t
+    }
+
     pub fn thumb(&self, path: &Path, size: u32) -> Option<(ID2D1Bitmap1, u32, u32)> {
         let key = (path.to_path_buf(), size);
         self.thumb_used.borrow_mut().insert(key.clone());

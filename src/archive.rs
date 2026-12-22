@@ -44,12 +44,19 @@ fn unreadable() -> String {
     util::tx("Das Archiv lässt sich nicht lesen", "The archive cannot be read").to_string()
 }
 
+/// An unpacked tar: "ustar" in its first header (packed streams start otherwise).
+fn plain_tar(archive: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 262];
+    std::fs::File::open(archive).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head[257..262] == b"ustar"
+}
+
 /// Why this archive is not unpacked, when it is too large for the cache or the drive.
 fn too_large(archive: &Path) -> Option<String> {
-    // a tar stream (also packed with gzip, bzip2 or xz) lists only by reading all of it, which
-    // would double the wait: its own size stands in (pictures and media hardly pack smaller)
-    let stream = matches!(util::ext_lower(archive).as_str(), "tar" | "cbt" | "tgz" | "tbz" | "tbz2" | "txz");
-    let size = if stream {
+    // an unpacked tar lists only by reading all of it, which would double the wait: its own
+    // size is what it unpacks to. A packed one (gzip, bzip2, xz, whatever its name says) is
+    // listed: a few KB of zeros can unpack to many GB.
+    let size = if plain_tar(archive) {
         std::fs::metadata(archive).ok()?.len()
     } else {
         // a broken archive unpacks what comes before the damage: count that; one that lists
@@ -230,6 +237,24 @@ mod tests {
         let junk = d.join("muell.zip");
         std::fs::write(&junk, [0x13u8; 2048]).unwrap();
         assert!(too_large(&junk).is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn packed_tar_is_listed_not_guessed() {
+        // only an unpacked tar may stand in with its own size: a packed one (whatever its name)
+        // is listed, a few KB can unpack to many GB
+        let d = std::env::temp_dir().join("gimbo-packed-tar");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.txt"), b"hallo").unwrap();
+        let ok = |args: &[&str]| util::tar().current_dir(&d).args(args).status().is_ok_and(|s| s.success());
+        assert!(ok(&["-cf", "plain.tar", "a.txt"]));
+        assert!(ok(&["-czf", "packed.tar", "a.txt"]));
+        assert!(plain_tar(&d.join("plain.tar")));
+        assert!(!plain_tar(&d.join("packed.tar")));
+        // a packed one that lists fine and is small is unpacked
+        assert!(too_large(&d.join("packed.tar")).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]

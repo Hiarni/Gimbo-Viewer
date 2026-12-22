@@ -208,7 +208,7 @@ pub fn ytdlp_installed() -> bool {
 }
 
 /// Unpacks an archive with Windows' own tar (bsdtar: ZIP, and on Windows 11 also 7z and RAR).
-fn tar() -> std::process::Command {
+pub(crate) fn tar() -> std::process::Command {
     use std::os::windows::process::CommandExt;
     let exe = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"System32\tar.exe");
     let mut c = std::process::Command::new(exe);

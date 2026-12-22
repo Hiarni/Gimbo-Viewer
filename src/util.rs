@@ -356,10 +356,45 @@ pub fn ext_lower(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
-/// Explorer order (natural: 2 before 10).
+/// Natural order as in Explorer (2 before 10, case ignored). Not StrCmpLogicalW: with ½, ² or
+/// ³ in names it is no order (a < b < c < a), and sorting by it ends the program. Here a run of
+/// digits is one number, every other character counts lower-cased, and what is still equal
+/// (01 and 1, a and A) goes by the characters themselves: always an order.
 pub fn cmp_logical(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
-    let r = unsafe { windows::Win32::UI::Shell::StrCmpLogicalW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr())) };
-    r.cmp(&0)
+    use std::cmp::Ordering::Equal;
+    let digit = |c: u16| (0x30..=0x39).contains(&c);
+    let low = |c: u16| char::from_u32(c as u32).map(|ch| ch.to_lowercase().next().unwrap_or(ch) as u32).unwrap_or(c as u32);
+    fn number(s: &[u16], mut i: usize) -> (&[u16], usize) {
+        let start = i;
+        while i < s.len() && (0x30..=0x39).contains(&s[i]) {
+            i += 1;
+        }
+        let lead = s[start..i].iter().take_while(|&&c| c == 0x30).count();
+        (&s[start + lead..i], i)
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let (x, y) = (a[i], b[j]);
+        if digit(x) && digit(y) {
+            let (na, ni) = number(a, i);
+            let (nb, nj) = number(b, j);
+            let o = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb));
+            if o != Equal {
+                return o;
+            }
+            (i, j) = (ni, nj);
+            continue;
+        }
+        // a number stands where a '0' would
+        let kx = if digit(x) { 0x30 } else { low(x) };
+        let ky = if digit(y) { 0x30 } else { low(y) };
+        if kx != ky {
+            return kx.cmp(&ky);
+        }
+        i += 1;
+        j += 1;
+    }
+    (a.len() - i).cmp(&(b.len() - j)).then_with(|| a.cmp(b))
 }
 
 pub fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
@@ -382,4 +417,54 @@ pub fn write_synced(p: &Path, data: &[u8]) -> std::io::Result<()> {
 /// Waits until a file written by someone else (a codec) is on the disk.
 pub fn sync_file(p: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).open(p)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cmp_logical, wide};
+    use std::cmp::Ordering::*;
+
+    fn c(a: &str, b: &str) -> std::cmp::Ordering {
+        cmp_logical(&wide(a), &wide(b))
+    }
+
+    #[test]
+    fn natural_order_like_explorer() {
+        assert_eq!(c("2.jpg", "10.jpg"), Less);
+        assert_eq!(c("Bild 9", "bild 10"), Less);
+        assert_eq!(c("a.jpg", "A.jpg"), Greater);
+        assert_eq!(c("a.jpg", "a.jpg"), Equal);
+        assert_eq!(c("01.jpg", "1.jpg"), Less);
+        assert_eq!(c("a", "ab"), Less);
+        assert_eq!(c("99999999999999999999999.jpg", "100000000000000000000000.jpg"), Less);
+    }
+
+    /// Names that made StrCmpLogicalW go round in a circle (2 < 090 < ½ < 2): sorting them
+    /// ended the program.
+    #[test]
+    fn names_with_fractions_sort_without_end() {
+        let base = ["2.jpg", "090.jpg", "½.jpg", "1.jpg", "029.jpg", "½a..jpg", "9.jpg", "100².jpg", "²²a10.jpg", "3½.jpg", "¼.jpg", "10.jpg", "A", "a", "_x", "ä"];
+        let mut seed = 7u64;
+        for _ in 0..300 {
+            let mut v: Vec<Vec<u16>> = (0..60)
+                .map(|i| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let b = base[(seed >> 33) as usize % base.len()];
+                    wide(if i % 3 == 0 { b.to_string() } else { format!("{b}{}", base[(seed >> 13) as usize % base.len()]) })
+                })
+                .collect();
+            v.sort_by(|a, b| cmp_logical(a, b));
+            assert!(v.windows(2).all(|w| cmp_logical(&w[0], &w[1]) != Greater));
+        }
+        // and every three are in order with each other
+        for a in base {
+            for b in base {
+                for d in base {
+                    if c(a, b) != Greater && c(b, d) != Greater {
+                        assert_ne!(c(a, d), Greater, "{a} {b} {d}");
+                    }
+                }
+            }
+        }
+    }
 }

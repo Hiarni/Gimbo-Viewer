@@ -167,6 +167,11 @@ pub fn list_folder_whole(dir: &Path, sort: Sort) -> Result<Vec<Entry>, Vec<Entry
         Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(out),
         Err(_) => return Err(out),
     };
+    // a small .ts is opened to tell TypeScript from a recording: only on a local disk (on a NAS
+    // a folder of 2000 stream pieces would take seconds) and not for a file only in the cloud
+    // (opening it downloads it); at most 200 per folder
+    let mut peeks = if util::on_network(&dir.to_string_lossy()) { 0 } else { 200 };
+    const CLOUD: u32 = 0x1000 | 0x40000 | 0x400000; // offline, recall on open, recall on data access
     loop {
         let attr = data.dwFileAttributes;
         let skip = attr & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0;
@@ -176,7 +181,12 @@ pub fn list_folder_whole(dir: &Path, sort: Sort) -> Result<Vec<Entry>, Vec<Entry
             if kind != Kind::Other {
                 let size = (data.nFileSizeHigh as u64) << 32 | data.nFileSizeLow as u64;
                 let path = dir.join(name);
-                let kind = looked_at(&path, kind, size);
+                let peek = peeks > 0 && attr & CLOUD == 0;
+                let before = kind;
+                let kind = looked_at(&path, kind, size, peek);
+                if peek && before == Kind::Video && util::ext_lower(&path) == "ts" && size < 4 << 20 {
+                    peeks -= 1;
+                }
                 out.push(Entry::new(path, kind, size, ft(data.ftLastWriteTime)));
             }
         }
@@ -216,17 +226,26 @@ pub fn entry_for(path: &Path) -> Entry {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos() as u64 / 100 + 116_444_736_000_000_000)
         .unwrap_or(0);
-    Entry::new(path.to_path_buf(), looked_at(path, kind_of(path), size), size, mtime)
+    Entry::new(path.to_path_buf(), looked_at(path, kind_of(path), size, true), size, mtime)
 }
 
 /// Two extensions mean two things: `.ts` is a TV recording or TypeScript, `go.mod` a Go module
 /// list and not a tracker song. A small `.ts` without the recording's sync byte every 188
 /// bytes is text (a recording of a few MB is still looked at quickly; larger ones are video).
-fn looked_at(path: &Path, kind: Kind, size: u64) -> Kind {
+/// The kind of one file, looked at only where the extension says two things (.ts, go.mod).
+pub fn kind_looked(path: &Path) -> Kind {
+    let kind = kind_of(path);
+    match kind {
+        Kind::Video | Kind::Audio if looked_at(path, kind, 0, false) != kind || util::ext_lower(path) == "ts" => entry_for(path).kind,
+        _ => kind,
+    }
+}
+
+fn looked_at(path: &Path, kind: Kind, size: u64, peek: bool) -> Kind {
     if kind == Kind::Audio && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("go.mod")) {
         return Kind::Text;
     }
-    if kind != Kind::Video || size >= 4 << 20 || util::ext_lower(path) != "ts" {
+    if !peek || kind != Kind::Video || size >= 4 << 20 || util::ext_lower(path) != "ts" {
         return kind;
     }
     let mut head = [0u8; 377];

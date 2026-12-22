@@ -121,7 +121,9 @@ fn main() {
     let prepared = std::thread::spawn(|| gfx::prepare(true));
     // libmpv: right away for a video or song, otherwise just after the first picture (before the
     // idle player is made on the window thread, which then finds it loaded)
-    let av = open.as_ref().is_some_and(|p| media::is_url(p) || matches!(media::kind_of(std::path::Path::new(p)), media::Kind::Video | media::Kind::Audio | media::Kind::Disc));
+    // (a TypeScript .ts or go.mod is text: looked at as the folder list does)
+    let first_kind = open.as_deref().filter(|p| !media::is_url(p)).map(|p| media::kind_looked(std::path::Path::new(p)));
+    let av = open.as_ref().is_some_and(|p| media::is_url(p) || matches!(first_kind, Some(media::Kind::Video | media::Kind::Audio | media::Kind::Disc)));
     mpv::preload(if av { 0 } else { 250 });
 
     unsafe {
@@ -163,7 +165,7 @@ fn main() {
     util::trace("Grafik bereit");
     // the GPU follows in the background; with a video it waits until mpv has started its own
     // device (two at once only queue up in the driver)
-    let av_first = open.as_deref().is_some_and(|p| media::is_url(p) || media::kind_of(std::path::Path::new(p)).is_av());
+    let av_first = open.as_deref().is_some_and(|p| media::is_url(p) || first_kind.is_some_and(|k| k.is_av()));
     if !av_first {
         app.start_gpu();
     }

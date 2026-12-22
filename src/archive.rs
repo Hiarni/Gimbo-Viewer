@@ -49,12 +49,37 @@ fn listed_size(list: &str) -> u64 {
 /// to nothing, a name Windows does not allow, a password): the archive itself came out whole.
 /// Anything else (cut off, damaged, a read error from the network) means pages are missing or
 /// end in zeros.
-/// tar ending with an error but without its closing line (it crashed, was ended from outside,
-/// or said more than was kept) is not taken for harmless.
+/// tar ending with an error but without its closing line (it crashed, was ended from outside)
+/// is not taken for harmless.
+#[cfg(test)]
 fn only_write_trouble(errors: &str) -> bool {
-    const HARMLESS: &[&str] = &["hard-link target", "can't create", "path contains '..'", "removing leading", "error exit delayed", "encrypt", "passphrase", "can't restore time", "cannot extract through symlink"];
-    let lines: Vec<String> = errors.lines().map(str::to_lowercase).filter(|l| !l.trim().is_empty()).collect();
-    lines.iter().any(|l| l.contains("error exit delayed")) && lines.iter().all(|l| HARMLESS.iter().any(|h| l.contains(h)))
+    let mut t = Trouble::default();
+    errors.lines().for_each(|l| t.add(l));
+    t.harmless()
+}
+
+/// What tar said, judged line by line (all of it, however long: an archive with hundreds of
+/// links to nothing says a lot, all harmless).
+#[derive(Default)]
+struct Trouble {
+    delayed: bool,
+    other: bool,
+}
+
+impl Trouble {
+    fn add(&mut self, line: &str) {
+        const HARMLESS: &[&str] = &["hard-link target", "can't create", "path contains '..'", "removing leading", "error exit delayed", "can't restore time", "cannot extract through symlink"];
+        let l = line.to_lowercase();
+        if l.trim().is_empty() {
+            return;
+        }
+        self.delayed |= l.contains("error exit delayed");
+        self.other |= !HARMLESS.iter().any(|h| l.contains(h));
+    }
+
+    fn harmless(&self) -> bool {
+        self.delayed && !self.other
+    }
 }
 
 fn unreadable() -> String {
@@ -168,8 +193,8 @@ pub fn stop() {
 
 /// How unpacking ended.
 enum Untar {
-    /// tar's verdict, and what it complained about
-    Done(bool, String),
+    /// tar's verdict, whether its complaints were all harmless, and the first of them (to trace)
+    Done(bool, bool, String),
     /// a newer archive is opened: nobody waits for this one
     Stopped,
     /// the drive filled up (the archive lists less than it holds)
@@ -189,20 +214,24 @@ fn untar_while_wanted(archive: &Path, dest: &Path, run: u32, listed: u64) -> Unt
         .args(["--exclude", DONE, "--exclude", PARTIAL])
         .stderr(std::process::Stdio::piped())
         .spawn();
-    let Ok(mut child) = spawned else { return Untar::Done(false, String::new()) };
+    let Ok(mut child) = spawned else { return Untar::Done(false, false, String::new()) };
     util::end_with_us(&child);
     // read meanwhile: a full pipe would stop tar
     let errors = child.stderr.take().map(|mut e| {
         std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut e, 64 << 10), &mut b);
-            // the rest is drained unread (and is not known to be harmless)
-            let rest = std::io::copy(&mut e, &mut std::io::sink()).unwrap_or(0);
-            let mut t = String::from_utf8_lossy(&b).into_owned();
-            if rest > 0 {
-                t.push_str("\n(more not read)\n");
+            let mut trouble = Trouble::default();
+            let mut kept = String::new();
+            let mut line = Vec::new();
+            let mut r = std::io::BufReader::new(&mut e);
+            while std::io::BufRead::read_until(&mut r, b'\n', &mut line).is_ok_and(|n| n > 0) {
+                let l = String::from_utf8_lossy(&line);
+                trouble.add(&l);
+                if kept.len() < 4096 {
+                    kept.push_str(&l);
+                }
+                line.clear();
             }
-            t
+            (trouble.harmless(), kept)
         })
     });
     let free_at_start = util::free_bytes(dest).unwrap_or(u64::MAX);
@@ -216,9 +245,12 @@ fn untar_while_wanted(archive: &Path, dest: &Path, run: u32, listed: u64) -> Unt
     };
     loop {
         match child.try_wait() {
-            Ok(Some(s)) => return Untar::Done(s.success(), errors.and_then(|t| t.join().ok()).unwrap_or_default()),
+            Ok(Some(s)) => {
+                let (harmless, said) = errors.and_then(|t| t.join().ok()).unwrap_or_default();
+                return Untar::Done(s.success(), harmless, said);
+            }
             Ok(None) => {}
-            Err(_) => return Untar::Done(false, String::new()),
+            Err(_) => return Untar::Done(false, false, String::new()),
         }
         if stopped(run) {
             end(&mut child);
@@ -269,8 +301,8 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                 let t = util::now();
                 // stopped for a newer one: nobody waits for this result any more
                 let size = listed.as_ref().map(|(s, _)| *s).unwrap_or(0);
-                let (untarred, errors) = match untar_while_wanted(&archive, &work, run, size) {
-                    Untar::Done(ok, errors) => (ok, errors),
+                let (untarred, harmless, errors) = match untar_while_wanted(&archive, &work, run, size) {
+                    Untar::Done(ok, harmless, errors) => (ok, harmless, errors),
                     Untar::Stopped => {
                         // stopped for a newer one: nobody waits for this result any more
                         let _ = std::fs::remove_dir_all(&work);
@@ -291,7 +323,7 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                 // that is all it says (not when it was cut off: the network dropped out while
                 // unpacking, after the list was read whole; tar fills such a file up with zeros)
                 let got = walk(&work, &archive).first().is_some();
-                let complete = untarred || (got && listed_whole && only_write_trouble(&errors));
+                let complete = untarred || (got && listed_whole && harmless);
                 if !untarred {
                     util::trace(&format!("Archiv: tar meldet {}", errors.trim().replace('\n', " | ")));
                 }
@@ -431,7 +463,11 @@ mod tests {
         assert!(only_write_trouble("l.jpg: Hard-link target 'fehlt.jpg' does not exist: No such file or directory\ns.jpg: Can't create '\\\\?\\C:\\x\\s.jpg': Invalid argument\n../b.jpg: Path contains '..': Unknown error\ntar.exe: Removing leading drive letter from member names\ntar.exe: Error exit delayed from previous errors\n"));
         // nothing said (tar crashed) or cut off: not harmless
         assert!(!only_write_trouble(""));
-        assert!(!only_write_trouble("s.jpg: Can't create 'x'\ntar.exe: Error exit delayed from previous errors\n(more not read)\n"));
+        // however much harmless there is
+        let many = "s.jpg: Can't create '\\\\?\\C:\\cache\\s.jpg': Invalid argument\n".repeat(2000) + "tar.exe: Error exit delayed from previous errors\n";
+        assert!(only_write_trouble(&many));
+        // the password case: tar stops there without the closing line
+        assert!(!only_write_trouble("c.jpg: Couldn't read passphrase\n"));
         // and when it was cut off
         assert!(!only_write_trouble("a.jpg: Truncated tar archive detected while reading data: Unknown error\ntar.exe: Error exit delayed from previous errors\n"));
         assert!(!only_write_trouble("tar.exe: Read error\n"));

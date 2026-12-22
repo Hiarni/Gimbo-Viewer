@@ -1215,7 +1215,15 @@ impl App {
                     self.reaching = None;
                     self.ui.osd = None;
                     match c {
-                        Some(c) => self.open_path(c),
+                        // (what waited stays while a folder from there is read: it comes back if
+                        // that brings nothing)
+                        Some(c) => {
+                            let waiting = std::mem::take(&mut self.later);
+                            self.open_path(c);
+                            if self.opening_dir.is_some() {
+                                self.later = waiting;
+                            }
+                        }
                         // asked again here, the window would wait as long once more; what
                         // waited for it (the next song) goes on
                         None => {

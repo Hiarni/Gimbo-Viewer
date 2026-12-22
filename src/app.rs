@@ -2043,13 +2043,12 @@ impl App {
     }
 
     /// Keys of text and font views; false: not handled here.
-    fn doc_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
+    fn doc_key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         // still being read: paging goes on to the next file; keys that mean something else in
         // the text (start, end, up, down, copy, mark all) do nothing yet instead of leaving it
         // (a text only: a model, font or archive on its way takes these keys as it will once open)
         let text = self.cur.as_ref().is_some_and(|c| c.kind == Kind::Text);
         if self.mode == Mode::Doc && text && matches!(self.doc, Some(Doc::Busy(_))) {
-            let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
             return match k {
                 VK_HOME | VK_END | VK_UP | VK_DOWN => true,
                 VK_C | VK_A => ctrl && !shift,
@@ -2086,9 +2085,10 @@ impl App {
                 VK_OEM_PLUS | VK_ADD => self.pdf_zoom(1.25),
                 VK_OEM_MINUS | VK_SUBTRACT => self.pdf_zoom(0.8),
                 VK_0 | VK_NUMPAD0 if ctrl => self.pdf_zoom(0.0),
-                VK_C if ctrl && !self.copy_selection() => self.copy_all_text(),
-                VK_C if ctrl => {}
-                VK_A if ctrl => _ = self.select_all(),
+                // (Strg+Umschalt+C copies the path, as everywhere)
+                VK_C if ctrl && !shift && !self.copy_selection() => self.copy_all_text(),
+                VK_C if ctrl && !shift => {}
+                VK_A if ctrl && !shift => _ = self.select_all(),
                 VK_ESCAPE if self.ui.tsel.is_some() => self.ui.tsel = None,
                 _ => return false,
             }
@@ -2110,12 +2110,12 @@ impl App {
                 self.s.save();
                 self.osd(if self.s.text_wrap { tx("Zeilen umbrechen", "Wrap lines") } else { tx("Zeilen nicht umbrechen", "Don't wrap lines") }, '\u{E751}');
             }
-            VK_C if ctrl => {
+            VK_C if ctrl && !shift => {
                 if !self.copy_selection() {
                     self.copy_all_text();
                 }
             }
-            VK_A if ctrl => _ = self.select_all(),
+            VK_A if ctrl && !shift => _ = self.select_all(),
             VK_ESCAPE if self.ui.tsel.is_some() => self.ui.tsel = None,
             _ => return false,
         }
@@ -5607,7 +5607,7 @@ impl App {
                 self.save_as_dialog();
             }
         } else {
-            self.doc_key(k, false);
+            self.doc_key(k, false, false);
         }
     }
 
@@ -5790,7 +5790,7 @@ impl App {
         self.ui.last_move = util::now();
         let player = self.mode == Mode::Player && !self.play.still;
         let picture = matches!(self.mode, Mode::Picture | Mode::Svg);
-        if self.doc_key(k, ctrl) {
+        if self.doc_key(k, ctrl, shift) {
             return true;
         }
         if self.crop_mode {

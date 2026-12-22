@@ -23,6 +23,12 @@ fn main() {
     println!("cargo:rerun-if-changed={MANIFEST}");
     println!("cargo:rerun-if-changed=build.rs");
 
+    // the DLLs the program links to come from System32 only, never from the folder it lies in
+    // (a planted version.dll next to a portable copy in Downloads would run otherwise)
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
+
     let Some((machine, reloc)) = machine() else {
         println!("cargo:warning=windows resources not embedded: unsupported architecture");
         return;

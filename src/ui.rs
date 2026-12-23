@@ -30,33 +30,35 @@ pub const T2: Color = hex(0xA3ABBB);
 pub const T3: Color = hex(0x6E7686);
 pub const LIGHT: Color = hex(0xE4E8F0);
 pub const DARK_TEXT: Color = hex(0x111520);
-/// progress, switches, active marks: a quiet grey like Gimbo Bench; colour comes only from the logo
+/// progress, switches, active marks: a quiet grey like Gimbo Bench; the app itself shows no colour of its own
 pub const ACCENT: Color = hex(0x8E99B0);
-/// the two colours of the app icon (Abendrot: amber to magenta)
-pub const LOGO_HI: Color = hex(0xFFA454);
-pub const LOGO_LO: Color = hex(0xCE2C80);
+/// the two colours of the app icon (graphite)
+pub const LOGO_HI: Color = hex(0x5C6478);
+pub const LOGO_LO: Color = hex(0x262A36);
+/// The play triangle of the icon, cut by a mountain line: sky and mountains, in parts of the tile around its middle.
+const LOGO_SKY: [(f32, f32); 23] = [
+    (-0.2442, -0.2690), (-0.2425, -0.2819), (-0.2375, -0.2939), (-0.2295, -0.3042), (-0.2191, -0.3120), (-0.2070, -0.3169),
+    (-0.1941, -0.3185), (-0.1812, -0.3166), (-0.1692, -0.3114), (0.2791, -0.0424), (0.2890, -0.0346), (0.2967, -0.0244),
+    (0.3015, -0.0126), (0.3031, 0.0000), (0.3015, 0.0126), (0.2967, 0.0244), (0.2890, 0.0346), (0.2791, 0.0424),
+    (0.1731, 0.1060), (0.0657, 0.0121), (-0.0132, 0.0844), (-0.0971, 0.0069), (-0.2442, 0.1080),
+];
+const LOGO_HILLS: [(f32, f32); 14] = [
+    (-0.2442, 0.1577), (-0.1009, 0.0591), (-0.0132, 0.1400), (0.0663, 0.0671), (0.1362, 0.1282), (-0.1692, 0.3114),
+    (-0.1812, 0.3166), (-0.1941, 0.3185), (-0.2070, 0.3169), (-0.2191, 0.3120), (-0.2295, 0.3042), (-0.2375, 0.2939),
+    (-0.2425, 0.2819), (-0.2442, 0.2690),
+];
 
-/// The app icon drawn live: tile in the icon gradient, white eye, play as the pupil.
+/// The app icon drawn live: tile in the icon gradient, a play triangle with a landscape in it.
 pub fn draw_logo(g: &Gfx, r: Rect) {
     let k = gfx::rw(&r);
     g.fill_round_dgrad(r, k * 0.24, LOGO_HI, LOGO_LO);
+    g.stroke_round(r, k * 0.24, hexa(0xFFFFFF, 0.42), 1.0);
     let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-    // almond eye: two flat arcs, approximated by points
-    let (ew, eh) = (k * 0.36, k * 0.215);
-    let mut pts = Vec::with_capacity(62);
-    for i in 0..=30 {
-        let a = std::f32::consts::PI * i as f32 / 30.0;
-        pts.push((cx - ew * a.cos(), cy - eh * a.sin().max(0.0).powf(1.1)));
-    }
-    for i in 0..=30 {
-        let a = std::f32::consts::PI * i as f32 / 30.0;
-        pts.push((cx + ew * a.cos(), cy + eh * a.sin().max(0.0).powf(1.1)));
-    }
-    g.poly(&pts, hex(0xFFFFFF));
-    let pr = k * 0.158;
-    g.circle(cx, cy, pr, LOGO_LO);
-    let (px, t) = (cx + pr * 0.10, pr * 0.55);
-    g.poly(&[(px - t * 0.5, cy - t * 0.866), (px + t, cy), (px - t * 0.5, cy + t * 0.866)], hex(0xFFFFFF));
+    let at = |pts: &[(f32, f32)]| pts.iter().map(|&(x, y)| (cx + x * k, cy + y * k)).collect::<Vec<_>>();
+    g.poly(&at(&LOGO_SKY), hex(0xFFFFFF));
+    g.poly(&at(&LOGO_HILLS), hex(0xFFFFFF));
+    // the sun is a hole: the gradient's colour at that place
+    g.circle(cx - k * 0.112, cy - k * 0.106, k * 0.050, hex(0x474D5E));
 }
 pub const RED: Color = hex(0xE5484D);
 pub const CLOSE_RED: Color = hex(0xC42B1C);

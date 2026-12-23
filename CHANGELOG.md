@@ -12,6 +12,10 @@
 
 </div>
 
+## 1.6.1
+
+- Neues Programmsymbol: ein Play-Zeichen mit Landschaft in Grafit statt des Auges, auch in der Startansicht und im Setup
+
 ## 1.6.0
 
 - Größe der Oberfläche einstellbar: automatisch passend zum Bildschirm oder fest von 100 bis 175 %, in den Einstellungen auch mit Strg+Mausrad

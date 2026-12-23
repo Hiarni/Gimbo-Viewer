@@ -12,6 +12,10 @@
 
 </div>
 
+## 1.6.1
+
+- New app icon: a play sign with a landscape in graphite instead of the eye, also on the start page and in the setup
+
 ## 1.6.0
 
 - Adjustable interface size: automatic to suit the screen or fixed from 100 to 175 %, in the settings also with Ctrl+wheel

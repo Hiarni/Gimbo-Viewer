@@ -614,7 +614,7 @@ fn rotate(px: &[u8], w: u32, h: u32, o: u16) -> (Vec<u8>, u32, u32) {
     (out, ow as u32, oh as u32)
 }
 
-fn may_have_alpha(fmt: &GUID) -> bool {
+pub(crate) fn may_have_alpha(fmt: &GUID) -> bool {
     let opaque = [
         GUID_WICPixelFormat24bppBGR,
         GUID_WICPixelFormat24bppRGB,

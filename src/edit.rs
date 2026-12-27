@@ -240,7 +240,9 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         // the colour profile (Display P3 of every iPhone photo would look pale without it) and,
         // JPEG to JPEG, the EXIF data (date, place, camera) go with the picture
         // (a grey or CMYK profile does not fit the colour pixels written)
-        let colour = frame.GetPixelFormat().is_ok_and(|pf| !GREY_OR_CMYK.contains(&pf));
+        let pf = frame.GetPixelFormat().unwrap_or_default();
+        let colour = pf != GUID::zeroed() && !GREY_OR_CMYK.contains(&pf);
+        let see_through = crate::decode::may_have_alpha(&pf);
         let colors = if colour { color_contexts(&f, &frame) } else { Vec::new() };
         let same_jpeg = container == GUID_ContainerFormatJpeg && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatJpeg);
         let blocks: Option<IWICMetadataBlockReader> = if exif && same_jpeg { frame.cast().ok() } else { None };
@@ -265,8 +267,12 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         } else {
             GUID_WICPixelFormat32bppBGRA
         };
+        // what is see-through goes onto white: the converter only cuts the transparency off, and
+        // a logo in black on nothing would be black on black
+        let on_white = want == GUID_WICPixelFormat24bppBGR && see_through;
         let conv = f.CreateFormatConverter().map_err(e)?;
-        conv.Initialize(&source, &want, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).map_err(e)?;
+        let through = if on_white { GUID_WICPixelFormat32bppPBGRA } else { want };
+        conv.Initialize(&source, &through, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).map_err(e)?;
         let source: IWICBitmapSource = conv.into();
         let (mut ow, mut oh) = (0u32, 0u32);
         source.GetSize(&mut ow, &mut oh).map_err(e)?;
@@ -296,10 +302,37 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
                 let _ = fe.SetColorContexts(&[Some(srgb)]);
             }
         }
-        fe.WriteSource(&source, std::ptr::null()).map_err(e)?;
+        if on_white {
+            write_on_white(&fe, &source, ow, oh).map_err(e)?;
+        } else {
+            fe.WriteSource(&source, std::ptr::null()).map_err(e)?;
+        }
         fe.Commit().map_err(e)?;
         enc.Commit().map_err(e)?;
         stream.Commit(windows::Win32::System::Com::STGC_DEFAULT).map_err(e)?;
+    }
+    Ok(())
+}
+
+/// Writes a picture with transparency (32 bit, premultiplied) as 24 bit rows on white.
+unsafe fn write_on_white(fe: &IWICBitmapFrameEncode, source: &IWICBitmapSource, w: u32, h: u32) -> windows::core::Result<()> {
+    const ROWS: u32 = 64;
+    let (from, to) = (w as usize * 4, (w as usize * 3 + 3) & !3);
+    let mut px = vec![0u8; from * ROWS.min(h) as usize];
+    let mut out = vec![0u8; to * ROWS.min(h) as usize];
+    for y in (0..h).step_by(ROWS as usize) {
+        let n = ROWS.min(h - y);
+        let part = WICRect { X: 0, Y: y as i32, Width: w as i32, Height: n as i32 };
+        unsafe { source.CopyPixels(&part, from as u32, &mut px[..from * n as usize])? };
+        for (row, line) in px.chunks_exact(from).zip(out.chunks_exact_mut(to)).take(n as usize) {
+            for (p, o) in row.chunks_exact(4).zip(line.chunks_exact_mut(3)) {
+                let white = 255 - p[3];
+                for i in 0..3 {
+                    o[i] = p[i].saturating_add(white);
+                }
+            }
+        }
+        unsafe { fe.WritePixels(n, to as u32, &out[..to * n as usize])? };
     }
     Ok(())
 }
@@ -489,6 +522,29 @@ mod tests {
         }
         v.extend_from_slice(&[0, 0, 255, 128, 0, 255, 0, 255, 255, 0, 0, 0, 9, 9, 9, 255]);
         v
+    }
+
+    #[test]
+    fn transparent_goes_onto_white_as_jpeg_or_bmp() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let d = crate::util::test_dir("gimbo-on-white");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // black everywhere, see-through but for one pixel
+        let (clear, out) = (d.join("logo.bmp"), d.join("fertig.bmp"));
+        let mut b = bmp_v5(true);
+        let at = b.len() - 16;
+        b[at..].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0]);
+        std::fs::write(&clear, b).unwrap();
+        super::save_as(&clear, &out, None, 0, false, true).unwrap();
+        let (w, h, px) = super::upright_bgra(&out, 0, false, false).unwrap();
+        assert_eq!((w, h), (2, 2));
+        let dark = px.chunks_exact(4).filter(|p| p[..3] == [0, 0, 0]).count();
+        let white = px.chunks_exact(4).filter(|p| p[..3] == [255, 255, 255]).count();
+        assert_eq!((dark, white), (1, 3), "{px:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

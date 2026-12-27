@@ -634,12 +634,10 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
         buffers.push(data);
     }
     let accs = doc.get("accessors").arr();
-    // an accessor's values as numbers (`comps` per element)
-    let read_acc = |ai: usize, comps: usize| -> Option<Vec<f64>> {
-        let a = accs.get(ai)?;
-        let v = views.get(a.get("bufferView").num() as usize)?;
+    // `count` elements of `comps` numbers of type `ct`, from `at` (a view and an offset in it)
+    let read_view = |at: &Json, ct: u32, comps: usize, count: usize| -> Option<Vec<f64>> {
+        let v = views.get(at.get("bufferView").num() as usize)?;
         let buf = buffers.get(v.get("buffer").num() as usize)?;
-        let ct = a.get("componentType").num() as u32;
         let cs = match ct {
             5120 | 5121 => 1,
             5122 | 5123 => 2,
@@ -649,8 +647,7 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
             0 => cs * comps,
             s => s,
         };
-        let base = v.get("byteOffset").num() as usize + a.get("byteOffset").num() as usize;
-        let count = a.get("count").num() as usize;
+        let base = v.get("byteOffset").num() as usize + at.get("byteOffset").num() as usize;
         // overlapping elements (a stride shorter than one element) or more than the limit: every
         // byte a vertex would take ~50 times the file's size before the limit is checked
         if stride < cs * comps || count > 3 * MAX_TRIS {
@@ -660,8 +657,8 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
         let mut out = Vec::with_capacity(count.saturating_mul(comps).min(buf.len()));
         for e in 0..count {
             for c in 0..comps {
-                let o = base + e * stride + c * cs;
-                let d = buf.get(o..o + cs)?;
+                let o = base.checked_add(e.checked_mul(stride)?)?.checked_add(c * cs)?;
+                let d = buf.get(o..o.checked_add(cs)?)?;
                 out.push(match ct {
                     5120 => d[0] as i8 as f64,
                     5121 => d[0] as f64,
@@ -674,43 +671,106 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
         }
         Some(out)
     };
+    // an accessor's values as numbers (`comps` per element)
+    let read_acc = |ai: usize, comps: usize| -> Option<Vec<f64>> {
+        let a = accs.get(ai)?;
+        let ct = a.get("componentType").num() as u32;
+        let count = a.get("count").num() as usize;
+        let sparse = a.get("sparse");
+        let mut out = if *a.get("bufferView") != Json::Null {
+            read_view(a, ct, comps, count)?
+        } else if count <= 1_000_000 {
+            // no data of its own: zeros, but for what `sparse` puts there
+            vec![0.0; count * comps]
+        } else {
+            return None;
+        };
+        if *sparse != Json::Null {
+            let n = sparse.get("count").num() as usize;
+            if n > count {
+                return None;
+            }
+            let (places, values) = (sparse.get("indices"), sparse.get("values"));
+            let to = read_view(places, places.get("componentType").num() as u32, 1, n)?;
+            let new = read_view(values, ct, comps, n)?;
+            for (t, v) in to.iter().zip(new.chunks_exact(comps)) {
+                let o = (*t as usize).checked_mul(comps)?;
+                out.get_mut(o..o.checked_add(comps)?)?.copy_from_slice(v);
+            }
+        }
+        // whole numbers that stand for 0 to 1 (or -1 to 1)
+        if matches!(a.get("normalized"), Json::Bool(true)) {
+            let max = match ct {
+                5120 => 127.0,
+                5121 => 255.0,
+                5122 => 32767.0,
+                5123 => 65535.0,
+                _ => 1.0,
+            };
+            for v in &mut out {
+                *v = (*v / max).max(-1.0);
+            }
+        }
+        Some(out)
+    };
     let meshes = doc.get("meshes").arr();
     let nodes = doc.get("nodes").arr();
     let mut pos: Vec<[f32; 3]> = Vec::new();
     let mut idx: Vec<u32> = Vec::new();
     // Err(true): too large, Err(false): broken
     let mut add_mesh = |mi: usize, m: &[f64; 16]| -> Result<(), bool> {
+        // the parts of a mesh often share their points and differ in the faces only
+        let mut have: std::collections::HashMap<usize, (u32, u32)> = std::collections::HashMap::new();
         for prim in meshes.get(mi).ok_or(false)?.get("primitives").arr() {
             let mode = match prim.get("mode") {
                 Json::Null => 4,
                 x => x.num() as u32,
             };
-            if mode != 4 {
+            // triangles, strips and fans of them (no points or lines)
+            if !(4..=6).contains(&mode) {
                 continue;
             }
             let pa = prim.get("attributes").get("POSITION");
             if *pa == Json::Null {
                 continue;
             }
-            let p = read_acc(pa.num() as usize, 3).ok_or(false)?;
-            let first = pos.len() as u32;
-            for v in p.chunks_exact(3) {
-                let (x, y, z) = (v[0], v[1], v[2]);
-                pos.push([
-                    (x * m[0] + y * m[4] + z * m[8] + m[12]) as f32,
-                    (x * m[1] + y * m[5] + z * m[9] + m[13]) as f32,
-                    (x * m[2] + y * m[6] + z * m[10] + m[14]) as f32,
-                ]);
-            }
-            let n = (pos.len() as u32) - first;
-            match prim.get("indices") {
-                Json::Null => idx.extend((0..n / 3 * 3).map(|i| first + i)),
+            let pa = pa.num() as usize;
+            let (first, n) = match have.get(&pa) {
+                Some(&h) => h,
+                None => {
+                    let p = read_acc(pa, 3).ok_or(false)?;
+                    let first = pos.len() as u32;
+                    for v in p.chunks_exact(3) {
+                        let (x, y, z) = (v[0], v[1], v[2]);
+                        pos.push([
+                            (x * m[0] + y * m[4] + z * m[8] + m[12]) as f32,
+                            (x * m[1] + y * m[5] + z * m[9] + m[13]) as f32,
+                            (x * m[2] + y * m[6] + z * m[10] + m[14]) as f32,
+                        ]);
+                    }
+                    let h = (first, pos.len() as u32 - first);
+                    have.insert(pa, h);
+                    h
+                }
+            };
+            let ii: Vec<u32> = match prim.get("indices") {
+                Json::Null => (first..first + n).collect(),
+                ia => read_acc(ia.num() as usize, 1).ok_or(false)?.iter().map(|i| first.saturating_add(*i as u32)).collect(),
+            };
+            match mode {
                 // (whole triangles only: a count of 4 would shift every later one, and the
                 // normals would reach past the end of the faces)
-                ia => {
-                    let ii = read_acc(ia.num() as usize, 1).ok_or(false)?;
-                    for i in &ii[..ii.len() / 3 * 3] {
-                        idx.push(first + *i as u32);
+                4 => idx.extend_from_slice(&ii[..ii.len() / 3 * 3]),
+                // (every other triangle of a strip runs the other way round; one with a point
+                // twice only leads on to the next)
+                5 => {
+                    for (k, t) in ii.windows(3).enumerate().filter(|(_, t)| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]) {
+                        idx.extend_from_slice(&if k % 2 == 0 { [t[0], t[1], t[2]] } else { [t[1], t[0], t[2]] });
+                    }
+                }
+                _ => {
+                    for t in ii.get(1..).unwrap_or(&[]).windows(2) {
+                        idx.extend_from_slice(&[ii[0], t[0], t[1]]);
                     }
                 }
             }
@@ -1283,6 +1343,44 @@ mod tests {
         let e = gltf(g, Path::new("C:/m/x.gltf")).unwrap_err();
         assert!(e.contains("außerhalb") || e.contains("outside"), "{e}");
     }
+    fn to_base64(bin: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut o = String::new();
+        for c in bin.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                o.push(if k <= c.len() { T[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
+            }
+        }
+        o
+    }
+
+    #[test]
+    fn gltf_whole_numbers_strips_and_sparse_points() {
+        // four points as 16 bit numbers for 0 to 1, padded to 8 bytes; then a sparse list: point 1
+        // of three is (5, 6, 7)
+        let mut bin: Vec<u8> = [[0i16, 0, 0, 0], [32767, 0, 0, 0], [0, 32767, 0, 0], [32767, 32767, 0, 0]].iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        bin.extend([1u8, 0, 0, 0]);
+        bin.extend([5f32, 6., 7.].iter().flat_map(|v| v.to_le_bytes()));
+        let b64 = to_base64(&bin);
+        let head = format!(
+            r#"{{"buffers":[{{"uri":"data:application/octet-stream;base64,{b64}"}}],"bufferViews":[{{"buffer":0,"byteLength":32,"byteStride":8}},{{"buffer":0,"byteOffset":32}},{{"buffer":0,"byteOffset":36}}],
+            "accessors":[{{"bufferView":0,"componentType":5122,"normalized":true,"count":4,"type":"VEC3"}},{{"componentType":5126,"count":3,"type":"VEC3","sparse":{{"count":1,"indices":{{"bufferView":1,"componentType":5121}},"values":{{"bufferView":2}}}}}}],"#
+        );
+        let read = |rest: &str| gltf(format!("{head}{rest}").as_bytes(), Path::new("C:/m/x.gltf"));
+        // two nodes with the same strip, ten apart: they stay where they are
+        let (p, i) = read(r#""meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":5}]}],"nodes":[{"mesh":0},{"mesh":0,"translation":[10,0,0]}],"scenes":[{"nodes":[0,1]}]}"#).unwrap();
+        assert_eq!((p.len(), i.len()), (8, 12));
+        let mut xs: Vec<f32> = p.iter().map(|p| p[0]).collect();
+        xs.sort_by(f32::total_cmp);
+        assert_eq!(xs, [0.0, 0.0, 1.0, 1.0, 10.0, 10.0, 11.0, 11.0]);
+        assert_eq!(i[..6], [0, 1, 2, 2, 1, 3]);
+        let (_, i) = read(r#""meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":6}]}]}"#).unwrap();
+        assert_eq!(i, [0, 1, 2, 0, 2, 3]);
+        let (p, _) = read(r#""meshes":[{"primitives":[{"attributes":{"POSITION":1}}]}]}"#).unwrap();
+        assert_eq!(p, [[0.0; 3], [5.0, 6.0, 7.0], [0.0; 3]]);
+    }
+
     #[test]
     fn gltf_with_a_broken_index_count_keeps_whole_triangles() {
         // two triangles, indices 4 then 3: the 4th is dropped, the second triangle stays whole
@@ -1291,25 +1389,16 @@ mod tests {
         for i in [0u32, 1, 2, 0, 0, 1, 2] {
             bin.extend(i.to_le_bytes());
         }
-        let b64 = {
-            const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-            let mut o = String::new();
-            for c in bin.chunks(3) {
-                let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-                for k in 0..4 {
-                    o.push(if k <= c.len() { T[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
-                }
-            }
-            o
-        };
+        let b64 = to_base64(&bin);
         let g = format!(
             r#"{{"buffers":[{{"uri":"data:application/octet-stream;base64,{b64}"}}],"bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":16}},{{"buffer":0,"byteOffset":52,"byteLength":12}}],
             "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},{{"bufferView":1,"componentType":5125,"count":4,"type":"SCALAR"}},{{"bufferView":2,"componentType":5125,"count":3,"type":"SCALAR"}}],
             "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}},{{"attributes":{{"POSITION":0}},"indices":2}}]}}],"nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}]}}"#
         );
         let (pts, idx) = gltf(g.as_bytes(), Path::new("C:/m/x.gltf")).unwrap();
-        assert_eq!(pts.len(), 6);
-        assert_eq!(idx, vec![0, 1, 2, 3, 4, 5]);
+        // (both parts share their points: held once)
+        assert_eq!(pts.len(), 3);
+        assert_eq!(idx, vec![0, 1, 2, 0, 1, 2]);
         // and the normals of a cut list never reach past the faces
         let _ = creased(&pts, &[0, 1, 2], &|| true);
     }

@@ -522,7 +522,9 @@ fn stage(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> R
 /// here in the background, so swapping later (when the program closes) only copies.
 fn drop_unchanged(from: &Path, to: &Path) {
     let Ok(rd) = std::fs::read_dir(from) else { return };
-    for src in rd.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+    // (the program itself always stays: without it the package counts as broken. Another window may
+    // have put this very version in place meanwhile)
+    for src in rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.file_name().is_none_or(|n| n != OURS[0])) {
         let dst = to.join(src.file_name().unwrap_or_default());
         let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
         if dst.is_file() && len(&dst) == len(&src) {
@@ -850,6 +852,11 @@ mod tests {
         drop_unchanged(&from, &to);
         assert!(!from.join("libmpv-2.dll").exists());
         assert!(from.join("a.exe").exists());
+        // the same version put in place by another window meanwhile: nothing is missing
+        std::fs::write(from.join(OURS[0]), "neu").unwrap();
+        std::fs::write(to.join(OURS[0]), "neu").unwrap();
+        drop_unchanged(&from, &to);
+        swap_files(&from, &to).unwrap();
         let _ = std::fs::remove_dir_all(to.parent().unwrap());
     }
 

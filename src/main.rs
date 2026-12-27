@@ -92,7 +92,7 @@ fn main() {
     });
 
     // a second start hands its file to the open window
-    let given: Vec<String> = a.open.iter().map(|p| absolute(p)).collect();
+    let given: Vec<String> = playable(a.open).iter().map(|p| absolute(p)).collect();
     let alone = s.single_instance && !a.new_window && a.shot.is_none();
     let starting = if alone { win::starting() } else { None };
     if alone && !given.is_empty() {
@@ -243,6 +243,30 @@ fn wait_for_exit(pid: u32) {
 }
 
 /// Relative paths as given on the command line, made absolute (URLs stay as they are).
+/// Several files are a list; a web address plays on its own: the first one given counts alone,
+/// one among files is left out (a list holds files).
+fn playable(mut open: Vec<String>) -> Vec<String> {
+    if open.first().is_some_and(|a| media::is_url(a)) {
+        open.truncate(1);
+    }
+    if open.len() > 1 {
+        open.retain(|a| !media::is_url(a));
+    }
+    open
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn web_addresses_and_files_on_the_command_line() {
+        let p = |v: &[&str]| super::playable(v.iter().map(|s| s.to_string()).collect());
+        assert_eq!(p(&["https://a/1.mp4", "https://b/2.mp4"]), ["https://a/1.mp4"]);
+        assert_eq!(p(&["C:\\a.mp4", "https://b/2.mp4"]), ["C:\\a.mp4"]);
+        assert_eq!(p(&["a.jpg", "b.jpg"]), ["a.jpg", "b.jpg"]);
+        assert!(p(&[]).is_empty());
+    }
+}
+
 fn absolute(arg: &str) -> String {
     if media::is_url(arg) {
         return arg.to_string();

@@ -429,6 +429,8 @@ pub struct Track {
 pub struct Play {
     /// the last subtitle track's number before the first one was added by hand
     pub subs_before: Option<i64>,
+    /// subtitles dropped while the film was still loading
+    pub subs_waiting: Vec<PathBuf>,
     pub loaded: bool,
     /// put out by the media key Stop: "Play" loads the file again
     pub stopped: bool,
@@ -3280,7 +3282,12 @@ impl App {
         if is_cur && self.mode == Mode::Picture && first {
             let (fw, fh) = (p.full_w, p.full_h);
             self.fit_window_to(fw, fh);
-            self.reset_view(true);
+            // (read again for other colours: enlarged, it stays at its place)
+            if self.fit {
+                self.reset_view(true);
+            } else {
+                self.set_view(self.t_scale, self.t_cx, self.t_cy, true);
+            }
             util::trace(&format!("Bild bereit nach {:.1} ms seit Öffnen", (util::now() - self.cur.as_ref().unwrap().opened) * 1000.0));
             self.prefetch();
         }
@@ -3511,6 +3518,10 @@ impl App {
     }
 
     pub fn actual_size(&mut self) {
+        // (still loading: there is nothing to go by yet)
+        if self.content_size().is_none() {
+            return;
+        }
         let s = 1.0 / self.dpi_scale();
         if (self.t_scale - s).abs() < 1e-5 {
             self.reset_view(false);
@@ -3520,6 +3531,9 @@ impl App {
     }
 
     pub fn toggle_fill(&mut self) {
+        if self.content_size().is_none() {
+            return;
+        }
         let s = self.fill_scale();
         if (self.t_scale - s).abs() < 1e-4 {
             self.reset_view(false);
@@ -4306,6 +4320,7 @@ impl App {
                 if let Some(c) = &self.cur {
                     util::trace(&format!("Wiedergabe bereit nach {:.1} ms seit Öffnen", (util::now() - c.opened) * 1000.0));
                 }
+                self.add_waiting_subtitles();
             }
             Event::EndFile { reason, error, entry } => {
                 if reason == mpv::END_ERROR && (self.mpv_loads > 0 || entry < self.mpv_entry) {
@@ -4406,6 +4421,16 @@ impl App {
             })
             .collect();
         self.update_video_visibility();
+        self.add_waiting_subtitles();
+    }
+
+    /// The film is loaded and its own tracks are known: what was dropped before comes after them.
+    fn add_waiting_subtitles(&mut self) {
+        if self.play.loaded && !self.play.tracks.is_empty() {
+            for p in std::mem::take(&mut self.play.subs_waiting) {
+                self.add_subtitle(&p);
+            }
+        }
     }
 
     /// Video track (not an album cover) → show mpv's window; songs get the own cover view.
@@ -4931,11 +4956,9 @@ impl App {
         }
         self.slideshow = Some(made_full);
         unsafe {
-            // the screen stays on, as with a film
-            use windows::Win32::System::Power::*;
-            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
             let _ = SetTimer(Some(self.hwnd), TIMER_SLIDE, (self.s.slide_secs * 1000.0) as u32, None);
         }
+        self.keep_awake();
         self.osd_text(format!("{} · {} s · {}", tx("Diashow", "Slideshow"), trim_secs(self.s.slide_secs), tx("Esc beendet", "Esc ends")), '\u{E786}');
     }
 
@@ -4952,6 +4975,15 @@ impl App {
         self.osd(tx("Diashow beendet", "Slideshow ended"), '\u{E786}');
     }
 
+    /// The screen stays on while a slideshow is seen, as with a film.
+    fn keep_awake(&self) {
+        use windows::Win32::System::Power::*;
+        unsafe {
+            let seen = !IsIconic(self.hwnd).as_bool();
+            SetThreadExecutionState(if seen { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS });
+        }
+    }
+
     pub fn on_slide_timer(&mut self) {
         if self.slideshow.is_none() {
             unsafe {
@@ -4959,6 +4991,7 @@ impl App {
             }
             return;
         }
+        self.keep_awake();
         // Windows asks something about the picture shown (see `win::recycle`)
         if !unsafe { IsWindowEnabled(self.hwnd) }.as_bool() {
             return;
@@ -5434,6 +5467,7 @@ impl App {
     fn opened_many(&mut self, mut list: Vec<Entry>) {
         self.end_listing();
         if list.is_empty() {
+            self.osd(tx("Keine Bilder, Videos oder Musik gefunden", "No pictures, videos or music found"), '\u{E783}');
             self.do_later();
             return;
         }
@@ -5465,6 +5499,10 @@ impl App {
             return false;
         }
         let Some(m) = &self.mpv else { return false };
+        if !self.play.loaded || self.play.tracks.is_empty() {
+            self.play.subs_waiting.push(p.to_path_buf());
+            return true;
+        }
         if self.play.subs_before.is_none() {
             self.play.subs_before = Some(self.play.tracks.iter().filter(|t| t.kind == "sub").map(|t| t.id).max().unwrap_or(0));
         }
@@ -5705,7 +5743,7 @@ impl App {
             let u = self.upd.lock().unwrap();
             (u.checked, crate::update::settled(&u.status, self.s.update_mode == 0))
         };
-        if settled && checked > self.s.update_checked {
+        if settled && checked > settings::past(self.s.update_checked, checked) {
             self.s.update_checked = checked;
         }
         if let Some(r) = self.update_available() {

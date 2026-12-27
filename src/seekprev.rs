@@ -154,7 +154,10 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
                 continue;
             }
             open = true;
-            if !wait_for(m, 4.0, |e| matches!(e, Event::FileLoaded)) {
+            let got = wait_for(m, 4.0, |e| matches!(e, Event::FileLoaded));
+            if got != Some(true) {
+                // (ended already: nothing left to close)
+                open = got != Some(false);
                 loaded = None;
                 continue;
             }
@@ -181,14 +184,16 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
     }
 }
 
-fn wait_for(m: &Mpv, secs: f64, ok: impl Fn(&Event) -> bool) -> bool {
+/// Whether it came; Some(false): the file cannot be opened, None: neither in time (or
+/// a playlist, whose entry comes next).
+fn wait_for(m: &Mpv, secs: f64, ok: impl Fn(&Event) -> bool) -> Option<bool> {
     let until = util::now() + secs;
     while util::now() < until {
         match m.wait_event(0.05) {
-            Some(Event::EndFile { .. }) => return false,
-            Some(e) if ok(&e) => return true,
+            Some(Event::EndFile { reason, .. }) => return if reason == crate::mpv::END_ERROR { Some(false) } else { None },
+            Some(e) if ok(&e) => return Some(true),
             _ => {}
         }
     }
-    false
+    None
 }

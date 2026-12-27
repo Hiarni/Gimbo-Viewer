@@ -3488,7 +3488,7 @@ impl App {
         use crate::update::{Status, ver_text};
         let (status, checked) = {
             let u = self.upd.lock().unwrap();
-            (u.status.clone(), u.checked.max(self.s.update_checked))
+            (u.status.clone(), u.checked.max(crate::settings::past(self.s.update_checked, crate::settings::unix_now())))
         };
         y += 18.0;
         g.text(tx("Programm-Update", "Program update"), Font::UiSemi, rect(x, y, cw, 22.0), T1, Align::Left);

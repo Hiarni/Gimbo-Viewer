@@ -674,7 +674,8 @@ pub fn raw_preview(path: &Path) -> Option<Vec<u8>> {
     if crate::jpeg::orientation_tag(jpeg).is_none() {
         let o = crate::jpeg::exif_orientation(&b);
         if o != 1 && (o < 5 || crate::jpeg::size(jpeg).is_some_and(|(w, h)| w > h)) {
-            return crate::jpeg::with_orientation(jpeg, o);
+            // (no room for the entry: shown as it lies)
+            return crate::jpeg::with_orientation(jpeg, o).or_else(|| Some(jpeg.to_vec()));
         }
     }
     Some(jpeg.to_vec())

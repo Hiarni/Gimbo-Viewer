@@ -301,6 +301,18 @@ pub struct PdfView {
     /// often each failed (the wait doubles, so a card that stays full is not asked every moment)
     pub failed: Vec<((u32, u32), f64)>,
     pub tries: HashMap<(u32, u32), i32>,
+    /// where each page began in the last frame, and the end
+    pub laid: Vec<f32>,
+}
+
+/// The place in a document whose pages have other heights now (the window or the zoom changed, or
+/// the pages' sizes are known only now): the same page, the same part of it.
+pub fn same_page(old: &[f32], new: &[f32], scroll: f32) -> f32 {
+    if old.len() != new.len() || old.len() < 2 || old == new {
+        return scroll;
+    }
+    let i = old.partition_point(|&t| t <= scroll).saturating_sub(1).min(old.len() - 2);
+    new[i] + (scroll - old[i]) / (old[i + 1] - old[i]).max(1.0) * (new[i + 1] - new[i])
 }
 
 #[derive(Clone, Debug)]
@@ -1814,7 +1826,7 @@ impl App {
         match crate::pdf::open(path.to_path_buf(), self.pdf_next, self.pdf_tx.clone(), self.hwnd, WM_PDF) {
             Ok(pdf) => {
                 self.ui.tsel = None;
-                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, keep: 24, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false, failed: Vec::new(), tries: HashMap::new() }));
+                self.doc = Some(Doc::Pdf(PdfView { pdf, bmps: HashMap::new(), asked: Default::default(), zoom: 1.0, current: 0, keep: 24, ocr: HashMap::new(), ocr_asked: Default::default(), ocr_told: false, failed: Vec::new(), tries: HashMap::new(), laid: Vec::new() }));
                 self.redraw();
             }
             Err(e) => self.pdf_failed(path, e),
@@ -1881,9 +1893,14 @@ impl App {
             }
             // a page the graphics card has no room for stays asked for at this width a moment:
             // asked again at once it would be rendered again every frame, round and round
-            if let Some(b) = self.gfx.as_ref().and_then(|g| g.bitmap(p.width, p.h, p.width * 4, &p.pixels, true)) {
+            // (so does one Windows could not draw just now, its file away for a moment: no height)
+            if let Some(b) = self.gfx.as_ref().filter(|_| p.h > 0).and_then(|g| g.bitmap(p.width, p.h, p.width * 4, &p.pixels, true)) {
                 v.asked.remove(&(p.index, p.width));
-                v.tries.remove(&(p.index, p.width));
+                // back after a failure: its text may have been read as empty for the same reason
+                if v.tries.remove(&(p.index, p.width)).is_some() && v.ocr.get(&p.index).is_some_and(|l| l.is_empty()) {
+                    v.ocr.remove(&p.index);
+                    v.ocr_asked.remove(&p.index);
+                }
                 v.bmps.insert(p.index, (p.width, b));
                 any = true;
             } else {
@@ -2003,10 +2020,8 @@ impl App {
 
     pub fn pdf_zoom(&mut self, f: f32) {
         if let Some(Doc::Pdf(v)) = &mut self.doc {
-            let old = v.zoom;
+            // (drawing it keeps the same spot in view)
             v.zoom = if f == 0.0 { 1.0 } else { (v.zoom * f).clamp(0.25, 6.0) };
-            // keep the same spot in view
-            self.doc_scroll *= v.zoom / old;
             let z = v.zoom;
             self.osd_text(format!("{:.0} %", z * 100.0), '\u{E8A3}');
             self.redraw();
@@ -6640,6 +6655,25 @@ mod turn_tests {
         assert!(near(same_place((0.0, 0.0), &turn_matrix(1, false), &up), (1.0, 0.0)));
         assert!(near(same_place((1.0, 0.0), &up, &turn_matrix(1, false)), (0.0, 0.0)));
         assert!(near(same_place((0.1, 0.3), &turn_matrix(0, true), &up), (0.9, 0.3)));
+    }
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    use super::same_page;
+
+    #[test]
+    fn a_pdf_stays_on_its_page() {
+        let pages = |h: f32| (0..=100).map(|i| i as f32 * h).collect::<Vec<f32>>();
+        // the info panel makes the pages smaller: page 50 stays, and comes back the same
+        let there = same_page(&pages(1219.0), &pages(795.0), 49.25 * 1219.0);
+        assert!((there / 795.0 - 49.25).abs() < 0.001, "{there}");
+        assert!((same_page(&pages(795.0), &pages(1219.0), there) - 49.25 * 1219.0).abs() < 0.5);
+        // the sizes of the pages before it come in
+        let (old, new) = ([0.0, 100.0, 200.0, 300.0], [0.0, 50.0, 100.0, 200.0]);
+        assert_eq!(same_page(&old, &new, 210.0), 110.0);
+        assert_eq!(same_page(&old, &new, 0.0), 0.0);
+        assert_eq!(same_page(&[], &new, 70.0), 70.0);
     }
 }
 

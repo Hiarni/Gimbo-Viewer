@@ -188,6 +188,33 @@ impl PdfView {
     }
 }
 
+/// Left, top, right and bottom of a line (parts of the page).
+fn line_box(l: &crate::ocr::Line) -> [f32; 4] {
+    l.words.iter().fold([f32::MAX, f32::MAX, 0.0, 0.0], |b, w| [b[0].min(w.r[0]), b[1].min(w.r[1]), b[2].max(w.r[0] + w.r[2]), b[3].max(w.r[1] + w.r[3])])
+}
+
+/// The line of a page a point means: the one it lies on, the short one it lies right of, else the
+/// nearest above or below in the same column (between two lines, in the gap of a paragraph). A
+/// page read in columns lists the whole left one first: the order of the lines says nothing about
+/// what is near.
+fn line_at(lines: &[crate::ocr::Line], fx: f32, fy: f32) -> Option<usize> {
+    let b: Vec<[f32; 4]> = lines.iter().map(line_box).collect();
+    let across = |b: &[f32; 4]| fx >= b[0] - 0.05 && fx <= b[2] + 0.05;
+    let level = |b: &[f32; 4]| fy >= b[1] && fy <= b[3];
+    let far = |b: &[f32; 4]| (b[1] - fy).max(fy - b[3]).max(0.0);
+    let at = |i: &usize| &b[*i];
+    if let Some(i) = (0..b.len()).find(|i| level(at(i)) && across(at(i))) {
+        return Some(i);
+    }
+    let near = (0..b.len()).filter(|i| across(at(i))).min_by(|x, y| far(at(x)).total_cmp(&far(at(y))));
+    let column = near.map_or(0.0, |i| b[i][0] - 0.05);
+    let beside = (0..b.len()).filter(|i| level(at(i)) && at(i)[2] < fx && at(i)[0] >= column).max_by(|x, y| at(x)[2].total_cmp(&at(y)[2]));
+    beside
+        .or(near)
+        .or_else(|| (0..b.len()).filter(|i| level(at(i))).min_by(|x, y| at(x)[0].total_cmp(&at(y)[0])))
+        .or_else(|| (0..b.len()).min_by(|x, y| far(at(x)).total_cmp(&far(at(y)))))
+}
+
 /// The boxes (in the window) that mark chars `a..b` of a recognised line on a page drawn at `page`.
 pub fn line_boxes(line: &crate::ocr::Line, page: Rect, a: usize, b: usize) -> Vec<Rect> {
     let (pw, ph) = (page.right - page.left, page.bottom - page.top);
@@ -244,22 +271,8 @@ impl App {
         let (p, r) = self.pdf_page_at(x, y)?;
         let lines = v.ocr.get(&p)?;
         let (fx, fy) = ((x - r.left) / (r.right - r.left), (y - r.top) / (r.bottom - r.top));
-        // the line whose height holds the point, else the nearest by its middle
-        let mid = |l: &crate::ocr::Line| {
-            let t = l.words.iter().map(|w| w.r[1]).fold(f32::MAX, f32::min);
-            let b = l.words.iter().map(|w| w.r[1] + w.r[3]).fold(0.0, f32::max);
-            (t, b)
-        };
-        let (j, l) = lines
-            .iter()
-            .enumerate()
-            .find(|(_, l)| {
-                let (t, b) = mid(l);
-                let (l0, l1) = (l.words[0].r[0], l.words.last().map(|w| w.r[0] + w.r[2]).unwrap_or(1.0));
-                fy >= t && fy <= b && fx >= l0 - 0.05 && fx <= l1 + 0.05
-            })
-            .or_else(|| lines.iter().enumerate().filter(|(_, l)| mid(l).0 <= fy).last())
-            .or_else(|| lines.iter().enumerate().next())?;
+        let j = line_at(lines, fx, fy)?;
+        let l = &lines[j];
         let spans = l.spans();
         let mut ch = 0;
         for (w, (s, e)) in l.words.iter().zip(&spans) {
@@ -268,8 +281,9 @@ impl App {
             }
             ch = if fx > w.r[0] + w.r[2] { *e } else { s + (((fx - w.r[0]) / w.r[2].max(1e-6)) * (e - s) as f32).round() as usize };
         }
-        // a line further down on the page than the point: its start; past a line: its end
-        if mid(l).0 > fy {
+        // a line well further down on the page than the point: its start; past a line: its end
+        let [_, t, _, b] = line_box(l);
+        if t - fy > b - t {
             ch = 0;
         }
         Some(TPos { line: p as usize * PAGE_LINES + j, ch })
@@ -301,6 +315,27 @@ mod tests {
         assert_eq!(cut_lines(&lines, p(0, 6), p(2, 6), |_| false), "Zeile\r\nzweite\r\ndritte");
         assert_eq!(cut_lines(&lines, p(1, 1), p(1, 4), |_| false), "wei");
         assert_eq!(cut_lines(&lines, p(2, 7), p(2, 99), |_| false), "Zeile");
+    }
+
+    #[test]
+    fn a_point_means_the_line_near_it() {
+        use crate::ocr::{Line, Word};
+        let l = |x: f32, y: f32, w: f32| Line { words: vec![Word { text: "x".into(), r: [x, y, w, 0.02] }] };
+        // two columns, read one after the other; the second line of the left one is short
+        let page = [l(0.1, 0.1, 0.35), l(0.1, 0.14, 0.1), l(0.1, 0.18, 0.35), l(0.55, 0.1, 0.35), l(0.55, 0.14, 0.35), l(0.55, 0.18, 0.35)];
+        assert_eq!(line_at(&page, 0.3, 0.11), Some(0));
+        // between two lines: the nearer one of this column, not the last one read above it
+        assert_eq!(line_at(&page, 0.3, 0.123), Some(0));
+        assert_eq!(line_at(&page, 0.15, 0.137), Some(1));
+        assert_eq!(line_at(&page, 0.7, 0.137), Some(4));
+        // right of the short line: that line
+        assert_eq!(line_at(&page, 0.4, 0.15), Some(1));
+        // the margins, above and below
+        assert_eq!(line_at(&page, 0.02, 0.15), Some(1));
+        assert_eq!(line_at(&page, 0.99, 0.15), Some(4));
+        assert_eq!(line_at(&page, 0.7, 0.9), Some(5));
+        assert_eq!(line_at(&page, 0.7, 0.01), Some(3));
+        assert_eq!(line_at(&[], 0.5, 0.5), None);
     }
 
     #[test]

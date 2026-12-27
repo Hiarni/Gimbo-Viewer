@@ -183,7 +183,8 @@ fn worker(path: PathBuf, id: u64, rx: Receiver<Ask>, out: Sender<Page>, hwnd: is
             let page = match a {
                 Ask::Render { doc: id, index, width } => match render(&doc, &wic, index, width) {
                     Some((h, pixels)) => Page { doc: id, index, width, h, pixels, ..Default::default() },
-                    None => continue,
+                    // (told as well, without a height: the window asks again in a while)
+                    None => Page { doc: id, index, width, ..Default::default() },
                 },
                 Ask::Ocr { doc: id, index } => {
                     let e = engine.get_or_insert_with(crate::ocr::engine);

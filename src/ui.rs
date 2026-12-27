@@ -1126,6 +1126,7 @@ impl App {
         self.doc_max = (y + scroll - bottom + 24.0).max(0.0);
         if self.doc_scroll > self.doc_max {
             self.doc_scroll = self.doc_max;
+            self.redraw();
         }
     }
 
@@ -1133,6 +1134,13 @@ impl App {
         let tops = self.pdf_tops();
         let Some(Doc::Pdf(v)) = &self.doc else { return };
         let pw = self.pdf_page_w(v.zoom);
+        let mut laid = tops.clone();
+        laid.extend(v.pdf.sizes.last().zip(tops.last()).map(|((w, h), t)| t + pw * h / w.max(1.0) + PDF_GAP));
+        self.doc_scroll = crate::app::same_page(&v.laid, &laid, self.doc_scroll);
+        if let Some(Doc::Pdf(v)) = &mut self.doc {
+            v.laid = laid;
+        }
+        let Some(Doc::Pdf(v)) = &self.doc else { return };
         let aw = gfx::rw(&area);
         // zoomed wider than the window: moved sideways (shift+wheel, tilt)
         self.doc_hmax = (pw + 48.0 - aw).max(0.0);
@@ -1201,6 +1209,7 @@ impl App {
         self.doc_max = (total - (bottom - top)).max(0.0);
         if self.doc_scroll > self.doc_max {
             self.doc_scroll = self.doc_max;
+            self.redraw();
         }
         self.ui.pdf_rects = rects;
         let read = self.s.pdf_ocr;

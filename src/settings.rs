@@ -642,7 +642,10 @@ pub fn forget_recent(list: &mut Vec<Recent>, i: usize) {
 /// entries on the disk this window has not seen. Entries opened before another window cleared
 /// the list (`cleared`) go.
 fn merge_recent(mine: &[Recent], disk: &[Recent], cleared: u64, seen: &[(String, u64)], forgotten: &[(String, u64)]) -> Vec<Recent> {
-    let mut out: Vec<Recent> = mine.iter().filter(|r| r.when > cleared).cloned().collect();
+    // (what was on the disk at the last look and is not now, another window took off the list;
+    // an empty list may as well be one that could not be read)
+    let taken = |r: &Recent| !disk.is_empty() && seen.iter().any(|(p, w)| *w == r.when && p.eq_ignore_ascii_case(&r.path)) && !disk.iter().any(|d| d.path.eq_ignore_ascii_case(&r.path));
+    let mut out: Vec<Recent> = mine.iter().filter(|r| r.when > cleared && !taken(r)).cloned().collect();
     let new = |d: &&Recent| !seen.iter().any(|(p, w)| *w == d.when && p.eq_ignore_ascii_case(&d.path));
     let gone = |d: &&Recent| forgotten.iter().any(|(f, at)| d.when <= *at && f.eq_ignore_ascii_case(&d.path));
     // (an entry on disk from before a clearing here stays out too: the clearing may not have been
@@ -695,7 +698,8 @@ fn save_recent_locked(mine: &mut Vec<Recent>, all: bool, _other_windows_wait: Op
         (mine.clone(), now)
     } else {
         let (disk, cleared) = read_recent();
-        let cleared = cleared.max(CLEARED_HERE.load(Relaxed));
+        let now = unix_now();
+        let cleared = past(cleared, now).max(past(CLEARED_HERE.load(Relaxed), now));
         (merge_recent(mine, &disk, cleared, &seen, &FORGOTTEN.lock().unwrap()), cleared)
     };
     trim_recent(&mut list);
@@ -714,6 +718,12 @@ fn save_recent_locked(mine: &mut Vec<Recent>, all: bool, _other_windows_wait: Op
         *seen = seen_of(&list);
     }
     *mine = list;
+}
+
+/// A time noted while the clock was wrong (well in the future) counts as none: until it comes, no
+/// new entry would stay in the history and no update would be looked for.
+pub fn past(at: u64, now: u64) -> u64 {
+    if at > now + 300 { 0 } else { at }
 }
 
 pub fn unix_now() -> u64 {
@@ -852,6 +862,25 @@ mod tests {
         assert!(out.iter().any(|e| e.path == "x" && e.pos == 30.0));
     }
 
+    #[test]
+    fn what_another_window_removed_stays_removed() {
+        let r = |p: &str, when: u64| super::Recent { path: p.into(), pos: 0.0, duration: 0.0, aid: 0, sid: 0, when };
+        let mine = [r("neu", 300), r("weg", 100), r("da", 90)];
+        let seen = super::seen_of(&[r("weg", 100), r("da", 90)]);
+        let names = |v: Vec<super::Recent>| v.into_iter().map(|e| e.path).collect::<Vec<_>>();
+        assert_eq!(names(super::merge_recent(&mine, &[r("da", 90)], 0, &seen, &[])), ["neu", "da"]);
+        // opened here again since: it is back
+        let again = [r("weg", 400), r("da", 90)];
+        assert_eq!(names(super::merge_recent(&again, &[r("da", 90)], 0, &seen, &[])), ["weg", "da"]);
+        // the file could not be read: nothing is lost
+        assert_eq!(super::merge_recent(&mine, &[], 0, &seen, &[]).len(), 3);
+    }
+    #[test]
+    fn a_time_in_the_future_counts_as_none() {
+        assert_eq!(super::past(5_000, 1_000), 0);
+        assert_eq!(super::past(1_100, 1_000), 1_100);
+        assert_eq!(super::past(900, 1_000), 900);
+    }
     #[test]
     fn cleared_list_stays_clear() {
         let r = |p: &str, when: u64| super::Recent { path: p.into(), pos: 0.0, duration: 0.0, aid: 0, sid: 0, when };

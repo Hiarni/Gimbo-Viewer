@@ -5704,7 +5704,7 @@ impl App {
             return;
         }
         let now = crate::update::unix_now();
-        if now.saturating_sub(self.s.update_checked) < 20 * 3600 {
+        if now.saturating_sub(settings::past(self.s.update_checked, now)) < 20 * 3600 {
             return;
         }
         crate::update::check(&self.upd, self.hwnd, WM_UPDATE, true, 4);
@@ -6047,7 +6047,9 @@ impl App {
         self.thumb_cache.retain(|(p, _), _| p != path);
         // its place was noted in case Windows refused: a deleted file has none
         let gone = path.to_string_lossy();
-        self.recent.retain(|r| !r.path.eq_ignore_ascii_case(&gone));
+        while let Some(i) = self.recent.iter().position(|r| r.path.eq_ignore_ascii_case(&gone)) {
+            settings::forget_recent(&mut self.recent, i);
+        }
         if let Some(gr) = &mut self.grid {
             if let Some(d) = &mut gr.dupes {
                 for grp in d.iter_mut() {

@@ -1181,12 +1181,13 @@ impl App {
     }
 
     pub fn info_open(&self) -> bool {
-        (self.s.info_panel || self.ui.peek_f > 0.0) && self.mode != Mode::Start
+        (self.s.info_panel || self.ui.peek_f > 0.0) && self.mode != Mode::Start && self.pip.is_none()
     }
 
     /// The info panel takes its own room (pinned); at the edge it slides over the picture instead.
+    /// The small window of picture in picture shows the picture only.
     pub fn info_pinned(&self) -> bool {
-        self.s.info_panel && self.mode != Mode::Start
+        self.s.info_panel && self.mode != Mode::Start && self.pip.is_none()
     }
 
     /// Left edge of the info panel as it shows now (sliding in at the edge).
@@ -2484,6 +2485,7 @@ impl App {
         self.later.clear();
         self.leave_current();
         self.drop_checksum();
+        self.end_clicks();
         // a text or 3D model still being read is not wanted any more
         crate::docs::TEXT_WANTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.list = Vec::new();
@@ -2869,6 +2871,7 @@ impl App {
     pub fn show_entry(&mut self, e: Entry) {
         self.leave_current();
         self.drop_checksum();
+        self.end_clicks();
         self.reaching = None;
         // a text still being read for the file before is not wanted any more
         crate::docs::TEXT_WANTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2924,6 +2927,15 @@ impl App {
         self.keep_recent(30.0);
         self.prefetch();
         self.redraw();
+    }
+
+    /// What was begun with the mouse on the file before does not go on in this one: a seek bar
+    /// dragged to the end would skip it as well, a first click would pause it.
+    fn end_clicks(&mut self) {
+        if self.ui.drag == Drag::Seek {
+            self.ui.drag = Drag::None;
+        }
+        self.ui.click_pending = false;
     }
 
     // ============================================================ pictures
@@ -4933,6 +4945,11 @@ impl App {
                 if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
                     self.reload_current();
                 } else {
+                    // (its live photo plays: the picture comes back turned by the file itself)
+                    if self.cur.as_ref().is_some_and(|c| c.path == path) {
+                        self.rot = 0;
+                        self.flip = false;
+                    }
                     // left meanwhile: the unturned picture and its thumbnail are not shown again
                     self.pics.retain(|p| p.path != path);
                     self.thumb_cache.retain(|(p, _), _| *p != path);
@@ -6321,7 +6338,7 @@ impl App {
             VK_M if player => self.toggle_mute(),
             VK_L if player => self.toggle_loop(),
             VK_S if ctrl && player => self.save_frame(),
-            VK_P if ctrl && player => win::toggle_pip(self),
+            VK_P if ctrl && (player || self.pip.is_some()) => win::toggle_pip(self),
             VK_S if ctrl && shift && self.mode == Mode::Picture => self.save_as_dialog(),
             VK_S if ctrl && self.mode == Mode::Svg => self.osd(tx("Eine SVG-Grafik lässt sich nur gedreht ansehen, nicht gedreht speichern", "An SVG can be viewed turned, but not saved turned"), '\u{E7AD}'),
             VK_S if ctrl && picture => self.save_rotation(),

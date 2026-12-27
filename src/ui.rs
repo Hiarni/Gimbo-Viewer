@@ -1740,7 +1740,8 @@ impl App {
             Mode::Doc => match &self.doc {
                 Some(Doc::Text(t)) => {
                     parts.push(t.kind.to_string());
-                    parts.push(format!("{} {}", t.line_count(), tx("Zeilen", "lines")));
+                    let n = t.line_count();
+                    parts.push(format!("{n} {}", if n == 1 { tx("Zeile", "line") } else { tx("Zeilen", "lines") }));
                 }
                 Some(Doc::Font(f)) => parts.push(format!("{} {}", f.faces.len(), if f.faces.len() == 1 { tx("Schnitt", "style") } else { tx("Schnitte", "styles") })),
                 Some(Doc::Preview(_)) => parts.push(util::ext_lower(&c.path).to_ascii_uppercase()),
@@ -2857,7 +2858,11 @@ impl App {
             Hit::ZoomOut => t("Verkleinern", "Zoom out", "−", "−"),
             Hit::ZoomLabel | Hit::Actual => t("Originalgröße (1:1)", "Actual size (1:1)", "1", "1"),
             Hit::Fit => t("Einpassen", "Fit", "0", "0"),
-            Hit::Rotate => Some((tx("Drehen", "Rotate").into(), tx("Strg+S speichert die Drehung in der Datei", "Ctrl+S saves the rotation in the file").into(), "R".into())),
+            Hit::Rotate => Some((tx("Drehen", "Rotate").into(), {
+                // (the key as set; turned off, there is none to name)
+                let key = crate::keys::shown(&self.s, tx("Strg+S", "Ctrl+S"));
+                if key.is_empty() { String::new() } else { format!("{key} {}", tx("speichert die Drehung in der Datei", "saves the rotation in the file")) }
+            }, "R".into())),
             Hit::Flip => t("Spiegeln", "Mirror", "H", "H"),
             Hit::Delete => t("In den Papierkorb", "Move to the recycle bin", "Entf", "Del"),
             Hit::Live => {
@@ -4175,8 +4180,8 @@ impl App {
                 0 | 1 => win::toggle_fullscreen(self),
                 _ => {}
             }
-        } else if h.is_button() {
-            // a fast second click on a button is a second click
+        } else if h.is_button() || matches!(h, Hit::ScrollThumb(_) | Hit::ScrollTrack(_)) {
+            // a fast second click on a button (or a scroll bar) is a second click
             self.on_lbutton_down(x, y);
         }
     }
@@ -4184,6 +4189,13 @@ impl App {
     pub fn on_rbutton_up(&mut self, x: f32, y: f32) {
         if self.ui.settings || self.ui.confirm.is_some() {
             return;
+        }
+        // a menu open already goes, with the areas it laid over the rest: what lies under it is meant
+        if self.ui.menu.take().is_some() {
+            let (w, h) = self.size();
+            if let Some(i) = self.ui.regions.iter().position(|(r, hit)| *hit == Hit::Swallow && r.left <= 0.0 && r.top <= 0.0 && r.right >= w && r.bottom >= h) {
+                self.ui.regions.truncate(i);
+            }
         }
         self.open_context_menu(x, y);
     }
@@ -4510,10 +4522,19 @@ impl App {
 
     /// Previous/next video or song, skipping pictures.
     pub fn go_av(&mut self, d: i64) {
+        // (a live photo is a picture, also while it plays)
+        if self.live_playing() {
+            return self.go(d);
+        }
         let n = self.list.len() as i64;
         let mut i = self.idx as i64;
         for _ in 0..n {
-            i = (i + d).rem_euclid(n);
+            i += d;
+            if !(0..n).contains(&i) && !self.s.wrap_around {
+                self.osd(if d < 0 { tx("Erste Datei im Ordner", "First file in the folder") } else { tx("Letzte Datei im Ordner", "Last file in the folder") }, '\u{E946}');
+                return;
+            }
+            i = i.rem_euclid(n);
             if self.list[i as usize].kind.is_av() {
                 self.go_to(i as usize);
                 return;
@@ -4852,6 +4873,10 @@ impl App {
                     add(&mut items, '\u{E944}', "Bild in Bild", "Picture in picture", "Strg+P", Action::Pip, true, Some(self.pip.is_some()));
                 }
             }
+        }
+        // (gone on to a picture or a song in the small window: the way out of it)
+        if self.pip.is_some() && !grid && !(player && !self.play.still && self.play.has_video) {
+            add(&mut items, '\u{E944}', "Bild in Bild", "Picture in picture", "Strg+P", Action::Pip, true, Some(true));
         }
         seps.push(items.len());
         if self.mode != Mode::Start && pic {

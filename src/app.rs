@@ -5435,7 +5435,9 @@ impl App {
         self.thumb_cache.clear();
         self.thumb_wanted.borrow_mut().clear();
         self.drop_other_bitmaps();
-        self.cover = None;
+        if self.cover.take().is_some() {
+            self.load_cover();
+        }
         self.svg = None;
         if let Some(c) = self.cur.clone() {
             if self.mode == Mode::Failed && self.fail_gpu && c.kind == Kind::Image {

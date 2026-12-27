@@ -913,6 +913,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         app::TIMER_SLEEP => a.on_sleep_timer(),
                         app::TIMER_SLIDE => a.on_slide_timer(),
                         app::TIMER_TIP => a.on_tip_timer(),
+                        app::TIMER_NEXT => {
+                            let _ = KillTimer(Some(hwnd), app::TIMER_NEXT);
+                            a.frame_now();
+                        }
                         app::TIMER_LISTING => a.on_listing_timer(),
                         app::TIMER_GFX => a.on_gfx_timer(),
                         app::TIMER_ARCHIVE => a.on_archive_timer(),
@@ -1192,6 +1196,21 @@ fn drop_files(h: HDROP) -> Vec<PathBuf> {
 }
 
 // ---------------------------------------------------------------- single instance
+
+/// Whether keys, mouse or a timer wait to be handled.
+pub fn others_waiting() -> bool {
+    unsafe { GetQueueStatus(QS_INPUT | QS_TIMER) >> 16 != 0 }
+}
+
+/// After each message of the main loop: the picture of an animation that was put off for the
+/// others comes once none of them waits any more.
+pub fn after_message(message: u32) {
+    if message != app::WM_FRAME && !others_waiting() {
+        if let Some(a) = app() {
+            a.frame_now();
+        }
+    }
+}
 
 pub fn find_running() -> Option<HWND> {
     let mut last = None;

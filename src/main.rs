@@ -224,6 +224,7 @@ fn main() {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            win::after_message(msg.message);
         }
     }
     win::set_app(std::ptr::null_mut());

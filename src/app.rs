@@ -84,6 +84,9 @@ pub const TIMER_GFX: usize = 7;
 pub const TIMER_ARCHIVE: usize = 8;
 /// started with a video: the graphics card at the latest now
 pub const TIMER_GPU: usize = 9;
+/// the next picture of an animation, where the main loop does not see to it (a window being
+/// moved, a dialog)
+pub const TIMER_NEXT: usize = 10;
 
 /// mpv audio filter for "Lautstärke angleichen": evens out quiet and loud passages as it plays
 pub const NORMALIZE: &str = "lavfi=[dynaudnorm=f=250:g=15:p=0.9]";
@@ -825,6 +828,8 @@ pub struct App {
     pub user_sized: bool,
     pub shown: bool,
     frame_posted: bool,
+    /// the next picture of an animation waits until keys, mouse and timers had their turn
+    frame_due: bool,
     pub shot: Option<(PathBuf, f64)>,
     pub first_paint_logged: bool,
     pub shown_at: f64,
@@ -1138,6 +1143,7 @@ impl App {
             user_sized: false,
             shown: false,
             frame_posted: false,
+            frame_due: false,
             shot: None,
             first_paint_logged: false,
             shown_at: 0.0,
@@ -1230,6 +1236,34 @@ impl App {
 
     pub fn frame_done(&mut self) {
         self.frame_posted = false;
+        self.frame_due = false;
+    }
+
+    /// The next picture of an animation. Windows hands out posted messages before keys, mouse and
+    /// timers: one posted by every picture for the next would keep all of those waiting for as
+    /// long as it goes on (a spinner while a NAS wakes up). So what waits comes first.
+    pub fn next_frame(&mut self) {
+        if self.frame_posted {
+            return;
+        }
+        if win::others_waiting() {
+            self.frame_due = true;
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_NEXT, 10, None);
+            }
+        } else {
+            self.redraw();
+        }
+    }
+
+    /// Something else was handled: the picture put off comes now.
+    pub fn frame_now(&mut self) {
+        if std::mem::take(&mut self.frame_due) {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_NEXT);
+            }
+            self.redraw();
+        }
     }
 
     pub fn dpi_scale(&self) -> f32 {

@@ -558,7 +558,7 @@ impl App {
             self.rebuild_gfx();
         }
         if anim {
-            self.redraw();
+            self.next_frame();
         }
     }
 

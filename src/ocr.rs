@@ -52,18 +52,34 @@ pub fn engine() -> Option<OcrEngine> {
     })
 }
 
+/// A box of the straightened picture (left, top, width, height) where it is in the picture itself:
+/// turned about the middle by the angle of the text (degrees, clockwise).
+fn as_scanned([x, y, bw, bh]: [f32; 4], angle: f32, w: f32, h: f32) -> [f32; 4] {
+    if angle == 0.0 {
+        return [x, y, bw, bh];
+    }
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let (cx, cy) = (x + bw / 2.0 - w / 2.0, y + bh / 2.0 - h / 2.0);
+    let (nx, ny) = (w / 2.0 + cx * cos - cy * sin, h / 2.0 + cx * sin + cy * cos);
+    let (bw, bh) = if sin.abs() > cos.abs() { (bh, bw) } else { (bw, bh) };
+    [nx - bw / 2.0, ny - bh / 2.0, bw, bh]
+}
+
 pub fn recognize(engine: &OcrEngine, bmp: &SoftwareBitmap) -> Vec<Line> {
     let w = bmp.PixelWidth().unwrap_or(1).max(1) as f32;
     let h = bmp.PixelHeight().unwrap_or(1).max(1) as f32;
     let Ok(res) = engine.RecognizeAsync(bmp).and_then(|op| op.join()) else { return Vec::new() };
     let Ok(lines) = res.Lines() else { return Vec::new() };
+    // a page scanned askew: Windows straightens it first and tells the boxes of that picture
+    let angle = res.TextAngle().and_then(|a| a.Value()).unwrap_or(0.0) as f32;
     let mut out = Vec::new();
     for line in lines {
         let Ok(words) = line.Words() else { continue };
         let mut l = Line::default();
         for word in words {
             let (Ok(t), Ok(r)) = (word.Text(), word.BoundingRect()) else { continue };
-            l.words.push(Word { text: t.to_string_lossy(), r: [r.X / w, r.Y / h, r.Width / w, r.Height / h] });
+            let [x, y, bw, bh] = as_scanned([r.X, r.Y, r.Width, r.Height], angle, w, h);
+            l.words.push(Word { text: t.to_string_lossy(), r: [x / w, y / h, bw / w, bh / h] });
         }
         if !l.words.is_empty() {
             out.push(l);
@@ -153,6 +169,19 @@ mod tests {
             assert_eq!((w, h, bytes), want, "{} {rot} {flip}", f.display());
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Measured with Windows' recogniser: "Miete" in a picture of 1600 × 1000 turned by 5 degrees
+    /// counterclockwise lies around (222, 222), told is (248, 174) with an angle of -4.8.
+    #[test]
+    fn boxes_of_a_page_scanned_askew() {
+        let mid = |r: [f32; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 4.0 && (a.1 - b.1).abs() < 4.0;
+        assert!(near(mid(as_scanned([198.0, 159.0, 100.0, 30.0], -4.8, 1600.0, 1000.0)), (222.0, 222.0)));
+        assert!(near(mid(as_scanned([200.0, 157.0, 100.0, 30.0], 4.9, 1600.0, 1000.0)), (279.0, 126.0)));
+        assert_eq!(as_scanned([1.0, 2.0, 3.0, 4.0], 0.0, 10.0, 10.0), [1.0, 2.0, 3.0, 4.0]);
+        // lying on its side: the box as well
+        assert_eq!(as_scanned([40.0, 45.0, 20.0, 10.0], 90.0, 100.0, 100.0)[2..], [10.0, 20.0]);
     }
 
     #[test]

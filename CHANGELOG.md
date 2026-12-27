@@ -12,6 +12,85 @@
 
 </div>
 
+## 1.6.2
+
+- Das Fenster reagiert weiter auf Tasten und Maus, solange etwas lädt, etwa ein sehr großes PDF
+- Übersicht: Entf und Menü treffen nur die Datei, um die es geht; sie bleibt an ihrer Stelle und füllt sich von oben nach unten
+- PDF: bleibt auf seiner Seite, und Markieren nimmt den Text unter der Maus, auch in Spalten und bei schräg gescannten Seiten
+- 3D: mehr STL-, OBJ-, PLY- und glTF-Dateien werden richtig gezeigt
+- Dazu 61 Fehlerbehebungen aus einer gründlichen Prüfung des ganzen Programms
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-61.svg" alt="61 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/%C3%9Cbersicht-A855F7?style=flat-square" alt="Übersicht"></picture> | Doppelte suchen: dieselbe Datei gilt nicht als Doppel ihrer selbst |
+| <picture><img src="https://img.shields.io/badge/%C3%9Cbersicht-A855F7?style=flat-square" alt="Übersicht"></picture> | Entf löscht nur, was zu sehen und markiert ist, auch bei gleichen Dateien; danach ist die nächste Kachel gewählt |
+| <picture><img src="https://img.shields.io/badge/%C3%9Cbersicht-A855F7?style=flat-square" alt="Übersicht"></picture> | Bleibt an ihrer Stelle, wenn Fenster, Info-Bereich oder Kacheln eine andere Größe bekommen |
+| <picture><img src="https://img.shields.io/badge/%C3%9Cbersicht-A855F7?style=flat-square" alt="Übersicht"></picture> | Ein offenes Menü und die Löschen-Nachfrage gelten immer der Datei, für die sie geöffnet wurden; Entf zeigt eine Datei außer Sicht erst |
+| <picture><img src="https://img.shields.io/badge/%C3%9Cbersicht-A855F7?style=flat-square" alt="Übersicht"></picture> | Inzwischen geänderte Dateien gelten nicht mehr als gleich, die letzte ihrer Art wird nicht als Doppel gelöscht |
+| <picture><img src="https://img.shields.io/badge/%C3%9Cbersicht-A855F7?style=flat-square" alt="Übersicht"></picture> | Vorschaubilder füllen sich von oben nach unten, mit weniger Arbeit je Bild |
+| <picture><img src="https://img.shields.io/badge/%C3%9Cbersicht-A855F7?style=flat-square" alt="Übersicht"></picture> | Überschrift und Größe gleicher Dateien überlappen in schmalen Fenstern nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Ordner-84CC16?style=flat-square" alt="Ordner"></picture> | Abgelegte Dateien bleiben eine eigene Liste in ihrer Reihenfolge |
+| <picture><img src="https://img.shields.io/badge/Ordner-84CC16?style=flat-square" alt="Ordner"></picture> | Außerhalb gelöschte und umbenannte Dateien werden richtig gezeigt |
+| <picture><img src="https://img.shields.io/badge/Ordner-84CC16?style=flat-square" alt="Ordner"></picture> | Mehrere Dateien auf einmal geöffnet werden eine Liste in einem Fenster |
+| <picture><img src="https://img.shields.io/badge/Ordner-84CC16?style=flat-square" alt="Ordner"></picture> | Dateien mit ungültigen Zeichen im Namen (halbes Emoji) öffnen sich per Doppelklick |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Transparente Bilder kommen als JPEG und BMP auf weißen Grund, nicht mehr auf schwarzen |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | RAW-Fotos stehen aufrecht, auch im Vorschaubild, und lassen sich kopieren und speichern |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Schreibgeschützte Bilder bleiben beim Speichern unverändert |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Drehung speichern liest die Ausrichtung wie die Ansicht, auch wenn sie nur im XMP steht |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Speichern unter: ein Name ohne Endung bekommt die des gewählten Formats |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Der Bildschirm bleibt während der Diashow an |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | SVG-Bilder mit Größenangaben auf mehreren Zeilen haben die richtige Größe |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Farbmanagement umschalten behält Zoom und Ausschnitt |
+| <picture><img src="https://img.shields.io/badge/Bilder-22C55E?style=flat-square" alt="Bilder"></picture> | Beschädigte Bilder zeigen eine Meldung statt eines schwarzen Fensters |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Ein hineingezogener Untertitel sorgt beim nächsten Mal nicht mehr für gar keine Untertitel |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Videobild speichern geht auch bei YouTube-Links |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Bilder über der Suchleiste gehören immer zum gezeigten Video |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Mehrere Links auf der Befehlszeile: der erste wird abgespielt |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Untertitel lassen sich schon ablegen, während der Film noch lädt |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Die gewählte Tonspur bleibt auch bei Dateien wie film.mkv.part gemerkt |
+| <picture><img src="https://img.shields.io/badge/Musik-E879F9?style=flat-square" alt="Musik"></picture> | Das Plattencover kommt nach einem Neustart des Grafiktreibers gleich wieder, nicht erst beim nächsten Lied |
+| <picture><img src="https://img.shields.io/badge/Musik-E879F9?style=flat-square" alt="Musik"></picture> | Suchleiste bis ans Ende gezogen überspringt nicht mehr mehrere Lieder |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Bleibt auf seiner Seite, wenn sich Fenster oder Info-Bereich ändern |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Markieren nimmt den Text unter der Maus, auch in mehreren Spalten |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Die Markierung liegt auch bei schräg gescannten Seiten auf dem Text |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Beim Öffnen großer PDFs erscheint ein Ladezeichen statt „Seite 1 / 0“ |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | STL, OBJ und PLY auch mit Umlauten, Kommentaren und umbrochenen Zeilen; Maße als X × Y × Z |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Flächen mit Einbuchtung werden richtig gefüllt |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Mehr glTF-Dateien werden richtig gezeigt (ganzzahlige Punkte, Streifen, Fächer) |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Flächen mit einem Loch bleiben offen; ungewöhnlich gebaute glTF-Dateien halten das Programm nicht mehr auf |
+| <picture><img src="https://img.shields.io/badge/Archive-D97706?style=flat-square" alt="Archive"></picture> | Verknüpfungen in Archiven werden nicht verfolgt, bis zu 100 000 Dateien werden gezeigt |
+| <picture><img src="https://img.shields.io/badge/Archive-D97706?style=flat-square" alt="Archive"></picture> | Archive mit Millionen Einträgen füllen nicht mehr den Speicher |
+| <picture><img src="https://img.shields.io/badge/Archive-D97706?style=flat-square" alt="Archive"></picture> | Archive öffnen auf der ersten Seite, nicht im nächsten Archiv darin |
+| <picture><img src="https://img.shields.io/badge/Archive-D97706?style=flat-square" alt="Archive"></picture> | Verknüpfungen aus Archiven werden gleich nach dem Entpacken entfernt |
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Bild in Bild lässt sich auch auf Bildern und Musik beenden, der Info-Bereich verdeckt es nicht |
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Nach Vollbild und Bild in Bild steht ein angedocktes Fenster wieder an seinem Platz |
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Klicks treffen auch nach einem Wechsel der Windows-Skalierung im Vollbild |
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Eine Taskleiste, die sich ausblendet, ist auch bei maximiertem Fenster erreichbar |
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Solange etwas lädt, reagiert das Fenster weiter auf Tasten und Maus |
+| <picture><img src="https://img.shields.io/badge/Fenster-F59E0B?style=flat-square" alt="Fenster"></picture> | Die Meldung „Kann nicht angezeigt werden“ passt auch in schmale Fenster |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Im Ordner zeigen und eine abgelegte Datei halten das Fenster nicht mehr an, wenn das NAS schläft |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-EC4899?style=flat-square" alt="Menü"></picture> | Rechtsklick bei offenem Menü gilt der Datei unter der Maus |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-64748B?style=flat-square" alt="Einstellungen"></picture> | Farbmanagement und Live-Fotos umschalten behält die Drehung, die Höchstlautstärke hebt die Stummschaltung nicht auf |
+| <picture><img src="https://img.shields.io/badge/Einstellungen-64748B?style=flat-square" alt="Einstellungen"></picture> | Vorschauen, Archive, 3D und PDF ein- oder ausschalten wirkt sofort auf die gezeigte Datei |
+| <picture><img src="https://img.shields.io/badge/Tasten-8B5CF6?style=flat-square" alt="Tasten"></picture> | Haben zwei Fenster dieselbe Taste zwei Aktionen gegeben, wird das beim nächsten Start bereinigt |
+| <picture><img src="https://img.shields.io/badge/Verlauf-78716C?style=flat-square" alt="Verlauf"></picture> | Was ein anderes Fenster aus dem Verlauf entfernt hat, bleibt entfernt |
+| <picture><img src="https://img.shields.io/badge/Verlauf-78716C?style=flat-square" alt="Verlauf"></picture> | Eine einmal falsch gestellte Uhr sperrt Verlauf und Update-Suche nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Verlauf-78716C?style=flat-square" alt="Verlauf"></picture> | Ist der Verlauf kurz gesperrt, gehen keine Einträge verloren |
+| <picture><img src="https://img.shields.io/badge/Verlauf-78716C?style=flat-square" alt="Verlauf"></picture> | Der Verlauf wird beim Abspielen im Hintergrund gespeichert, ohne Ruckler auf langsamen Platten |
+| <picture><img src="https://img.shields.io/badge/Info--Leiste-E5A00D?style=flat-square" alt="Info-Leiste"></picture> | Prüfsumme und Details stimmen auch, wenn sich die Datei inzwischen geändert hat |
+| <picture><img src="https://img.shields.io/badge/Sicherheit-DC2626?style=flat-square" alt="Sicherheit"></picture> | Mit Standard-App öffnen startet keine Python-, Shell- und ähnlichen Skripte mehr |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | Eine gescheiterte Suche oder ein abgebrochenes Laden wird beim nächsten Start wiederholt |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | Fehlt etwas im geladenen Update, bleibt das alte Programm ganz |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | Zwei Fenster, die zugleich schließen, stören sich beim Einsetzen des Updates nicht mehr |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | Wird beim Entpacken geschlossen, verschiebt sich das Update nicht mehr um einen Tag |
+
+</details>
+
 ## 1.6.1
 
 - Neues Programmsymbol: ein Play-Zeichen mit Landschaft in Grafit statt des Auges, auch in der Startansicht und im Setup

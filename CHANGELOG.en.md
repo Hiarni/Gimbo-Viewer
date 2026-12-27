@@ -12,6 +12,85 @@
 
 </div>
 
+## 1.6.2
+
+- The window keeps answering keys and mouse while something loads, a very large PDF for example
+- Overview: Del and the menu only touch the file they are about; it stays at its place and fills from top to bottom
+- PDF: stays on its page, and marking takes the text under the mouse, in columns and on pages scanned askew too
+- 3D: more STL, OBJ, PLY and glTF files are shown correctly
+- Plus 61 fixes from a thorough check of the whole program
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-61.svg" alt="61 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Finding duplicates: a file no longer counts as a duplicate of itself |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Del deletes only what is visible and marked, among duplicates too; the next tile is chosen afterwards |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Stays at its place when the window, the info panel or the tiles change size |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | An open menu and the delete question always stay with the file they were opened for; Del first shows a file that is out of sight |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Files changed since no longer count as equal, the last of its kind is not deleted as a duplicate |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Thumbnails fill from top to bottom with less work per frame |
+| <picture><img src="https://img.shields.io/badge/Overview-A855F7?style=flat-square" alt="Overview"></picture> | Heading and size of equal files no longer overlap in narrow windows |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Dropped files stay a list of their own in their order |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Files deleted or renamed outside are shown correctly |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Several files opened at once become one list in one window |
+| <picture><img src="https://img.shields.io/badge/Folders-84CC16?style=flat-square" alt="Folders"></picture> | Files with invalid characters in the name (half an emoji) open with a double click |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Transparent pictures saved as JPEG or BMP get a white background, no longer a black one |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | RAW photos stand upright, in the thumbnail too, and can be copied and saved |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Read-only pictures stay as they are when saving |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Saving a turn reads the orientation as the view does, also when it is only in the XMP |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Save as: a name without an ending gets that of the chosen format |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | The screen stays on during a slideshow |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | SVG pictures with their size on several lines have the right size |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Switching colour management keeps zoom and position |
+| <picture><img src="https://img.shields.io/badge/Pictures-22C55E?style=flat-square" alt="Pictures"></picture> | Damaged pictures show a message instead of a black window |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | A subtitle dropped on a film no longer leaves it without any the next time |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Save frame works with YouTube links too |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Pictures above the seek bar always belong to the video shown |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Several links on the command line: the first one plays |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Subtitles can be dropped while the film is still loading |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | The chosen audio track is kept for files like film.mkv.part too |
+| <picture><img src="https://img.shields.io/badge/Music-E879F9?style=flat-square" alt="Music"></picture> | The album cover returns right after the graphics driver restarts, not only with the next song |
+| <picture><img src="https://img.shields.io/badge/Music-E879F9?style=flat-square" alt="Music"></picture> | Dragging the seek bar to the end no longer skips several songs |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Stays on its page when the window or the info panel changes |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Marking takes the text under the mouse, in several columns too |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | The marking lies on the text of pages scanned askew too |
+| <picture><img src="https://img.shields.io/badge/PDF-10B981?style=flat-square" alt="PDF"></picture> | Opening large PDFs shows a loading sign instead of "Page 1 / 0" |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | STL, OBJ and PLY also with umlauts, comments and wrapped lines; size as X × Y × Z |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Faces with a notch are filled correctly |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | More glTF files are shown correctly (integer points, strips, fans) |
+| <picture><img src="https://img.shields.io/badge/3D-0EA5E9?style=flat-square" alt="3D"></picture> | Faces with a hole stay open; oddly built glTF files no longer keep the program busy |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Links inside archives are not followed, up to 100,000 files are shown |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Archives with millions of entries no longer fill the memory |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Archives open at their first page, not at the next archive inside |
+| <picture><img src="https://img.shields.io/badge/Archives-D97706?style=flat-square" alt="Archives"></picture> | Links from archives are removed right after unpacking |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Picture in picture can be ended on pictures and music too, the info panel does not cover it |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | A snapped window is back at its place after full screen and picture in picture |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | Clicks hit after a change of the Windows scaling in full screen |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | A taskbar that hides itself can be reached with the window maximised |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | The window keeps answering keys and mouse while something loads |
+| <picture><img src="https://img.shields.io/badge/Window-F59E0B?style=flat-square" alt="Window"></picture> | The "Cannot be shown" message fits narrow windows too |
+| <picture><img src="https://img.shields.io/badge/NAS-0891B2?style=flat-square" alt="NAS"></picture> | Show in folder and a dropped file no longer hold up the window while the NAS sleeps |
+| <picture><img src="https://img.shields.io/badge/Menu-EC4899?style=flat-square" alt="Menu"></picture> | A right click with a menu open is about the file under the mouse |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | Switching colour management or live photos keeps the turn, the volume limit does not end the mute |
+| <picture><img src="https://img.shields.io/badge/Settings-64748B?style=flat-square" alt="Settings"></picture> | Turning previews, archives, 3D or PDF on or off counts for the file shown at once |
+| <picture><img src="https://img.shields.io/badge/Keys-8B5CF6?style=flat-square" alt="Keys"></picture> | If two windows gave one key to two actions, that is sorted out at the next start |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | What another window removed from the history stays removed |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | A clock that was wrong once no longer blocks the history and the update check |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | No entries are lost while the history file is held for a moment |
+| <picture><img src="https://img.shields.io/badge/History-78716C?style=flat-square" alt="History"></picture> | The history is saved in the background while playing, without stutter on slow drives |
+| <picture><img src="https://img.shields.io/badge/Info_panel-E5A00D?style=flat-square" alt="Info panel"></picture> | Checksum and details are right even after the file has changed |
+| <picture><img src="https://img.shields.io/badge/Security-DC2626?style=flat-square" alt="Security"></picture> | Open with the default app no longer runs Python, shell and similar scripts |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | A failed check or an interrupted download is repeated at the next start |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | If something is missing in a downloaded update, the old program stays whole |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | Two windows closing at once no longer disturb each other's update |
+| <picture><img src="https://img.shields.io/badge/Updates-2563EB?style=flat-square" alt="Updates"></picture> | Closing while it unpacks no longer puts the update off for a day |
+
+</details>
+
 ## 1.6.1
 
 - New app icon: a play sign with a landscape in graphite instead of the eye, also on the start page and in the setup

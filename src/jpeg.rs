@@ -6,7 +6,41 @@ pub fn is_jpeg(data: &[u8]) -> bool {
     data.len() > 4 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF
 }
 
+/// Width and height from the frame header.
+pub fn size(data: &[u8]) -> Option<(u16, u16)> {
+    let mut pos = 2;
+    loop {
+        let s = data.get(pos..pos + 9)?;
+        if s[0] != 0xFF {
+            return None;
+        }
+        if matches!(s[1], 0xC0..=0xCF) && !matches!(s[1], 0xC4 | 0xC8 | 0xCC) {
+            return Some((u16::from_be_bytes([s[7], s[8]]), u16::from_be_bytes([s[5], s[6]])));
+        }
+        pos += 2 + u16::from_be_bytes([s[2], s[3]]) as usize;
+    }
+}
+
 // ---------------------------------------------------------------- EXIF
+
+/// The orientation a JPEG file's own EXIF block names (None when it names none).
+pub fn orientation_tag(data: &[u8]) -> Option<u16> {
+    let mut pos = 2;
+    while pos + 4 <= data.len() && data[pos] == 0xFF {
+        let marker = data[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
+        if let Some(seg) = data.get(pos + 4..pos + 2 + len) {
+            if marker == 0xE1 && seg.starts_with(b"Exif\0\0") {
+                return find_orientation(&seg[6..]).map(|_| exif_orientation(seg));
+            }
+        }
+        pos += 2 + len;
+    }
+    None
+}
 
 /// Where the orientation value sits in a TIFF/EXIF block: (offset of the value, big endian).
 fn find_orientation(tiff: &[u8]) -> Option<(usize, bool)> {

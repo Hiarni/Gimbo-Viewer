@@ -121,7 +121,7 @@ fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
     }
 }
 
-fn raw_thumb(path: &std::path::Path, size: u32) -> Option<Thumb> {
+pub(crate) fn raw_thumb(path: &std::path::Path, size: u32) -> Option<Thumb> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     let bytes = crate::decode::raw_preview(path)?;
@@ -138,7 +138,11 @@ fn raw_thumb(path: &std::path::Path, size: u32) -> Option<Thumb> {
         let sc = f.CreateBitmapScaler().ok()?;
         sc.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant).ok()?;
         let conv = f.CreateFormatConverter().ok()?;
-        conv.Initialize(&sc, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        // upright, as the picture itself is shown
+        let up = crate::decode::upright(&f, windows::core::Interface::cast(&sc).ok()?, crate::decode::orientation(&frame)).ok()?;
+        let (mut tw, mut th) = (0u32, 0u32);
+        up.GetSize(&mut tw, &mut th).ok()?;
+        conv.Initialize(&up, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
         let mut px = vec![0u8; (tw * th * 4) as usize];
         conv.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
         Some(Thumb { path: path.to_path_buf(), size, w: tw, h: th, pixels: px, opaque: true })

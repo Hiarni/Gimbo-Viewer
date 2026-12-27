@@ -652,7 +652,35 @@ pub fn raw_preview(path: &Path) -> Option<Vec<u8>> {
     }
     let b = std::fs::read(path).ok()?;
     let (start, len) = largest_jpeg(&b)?;
-    Some(b[start..start + len].to_vec())
+    let jpeg = &b[start..start + len];
+    // taken upright, but only the RAW file says so (Nikon, Sony, Canon: its own list of entries,
+    // a TIFF header at the start); not for a preview that already stands upright
+    if crate::jpeg::orientation_tag(jpeg).is_none() {
+        let o = crate::jpeg::exif_orientation(&b);
+        if o != 1 && (o < 5 || crate::jpeg::size(jpeg).is_some_and(|(w, h)| w > h)) {
+            return crate::jpeg::with_orientation(jpeg, o);
+        }
+    }
+    Some(jpeg.to_vec())
+}
+
+/// Opens a picture; for a camera RAW without the codec the JPEG the camera put inside. The bytes
+/// must live as long as the decoder reads them (bound first, so they go last).
+pub(crate) fn open(f: &IWICImagingFactory, path: &Path) -> Result<(Vec<u8>, IWICBitmapDecoder)> {
+    unsafe {
+        let w = WStr::new(path);
+        match f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand) {
+            Ok(d) => Ok((Vec::new(), d)),
+            Err(e) => {
+                let Some(bytes) = raw_preview(path) else { return Err(e) };
+                let st = f.CreateStream()?;
+                st.InitializeFromMemory(&bytes)?;
+                util::trace("RAW ohne Codec: eingebettete Vorschau");
+                let d = f.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+                Ok((bytes, d))
+            }
+        }
+    }
 }
 
 /// Start and length of the largest complete JPEG in `b` (markers walked, not guessed).
@@ -684,7 +712,7 @@ fn jpeg_end(b: &[u8], start: usize, budget: &mut usize) -> Option<usize> {
     let mut p = start + 2;
     let mut plain = false;
     loop {
-        if p + 4 > b.len() || b[p] != 0xFF || *budget == 0 {
+        if p + 2 > b.len() || b[p] != 0xFF || *budget == 0 {
             return None;
         }
         *budget -= 1;
@@ -699,7 +727,7 @@ fn jpeg_end(b: &[u8], start: usize, budget: &mut usize) -> Option<usize> {
             p += 2;
             continue;
         }
-        let len = u16::from_be_bytes([b[p + 2], b[p + 3]]) as usize;
+        let len = u16::from_be_bytes([*b.get(p + 2)?, *b.get(p + 3)?]) as usize;
         p += 2 + len;
         if m == 0xDA {
             // picture data up to the next marker that is not stuffing or a restart
@@ -723,21 +751,7 @@ fn decode(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)) {
 fn decode_inner(f: &IWICImagingFactory, job: &Job, emit: &mut dyn FnMut(Outcome)) -> Result<()> {
     let t = util::now();
     unsafe {
-        let w = WStr::new(&job.path);
-        // (the bytes stay alive as long as the decoder reads them)
-        let mut _preview: Vec<u8> = Vec::new();
-        let dec = match f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand) {
-            Ok(d) => d,
-            Err(e) => {
-                // a camera RAW without the codec: the JPEG the camera put inside
-                let Some(p) = raw_preview(&job.path) else { return Err(e) };
-                _preview = p;
-                let st = f.CreateStream()?;
-                st.InitializeFromMemory(&_preview)?;
-                util::trace("RAW ohne Codec: eingebettete Vorschau");
-                f.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?
-            }
-        };
+        let (_preview, dec) = open(f, &job.path)?;
         let container = dec.GetContainerFormat()?;
         let frames = dec.GetFrameCount().unwrap_or(1);
         if frames > 1 && (container == GUID_ContainerFormatGif || container == GUID_ContainerFormatWebp)
@@ -1158,6 +1172,39 @@ mod tests {
         b.extend(fake_jpeg(0xC0, 20_000));
         b.extend(fake_jpeg(0xC3, 60_000));
         assert_eq!(largest_jpeg(&b).map(|(s, _)| s), Some(at));
+        // the preview is the last thing in the file
+        let mut end = vec![0u8; 100];
+        end.extend(fake_jpeg(0xC0, 20_000));
+        assert_eq!(largest_jpeg(&end), Some((100, end.len() - 100)));
+        assert!(largest_jpeg(&end[..end.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn raw_preview_stands_as_the_camera_was_held() {
+        let d = util::test_dir("gimbo-raw-upright");
+        std::fs::create_dir_all(&d).unwrap();
+        // height 100, width 200 in the frame header
+        let mut j = fake_jpeg(0xC0, 20_000);
+        j[7..11].copy_from_slice(&[0, 100, 0, 200]);
+        let raw = |o: u16, j: &[u8]| {
+            let mut b = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+            b.extend_from_slice(&o.to_le_bytes());
+            b.extend_from_slice(&[0; 40]);
+            b.extend_from_slice(j);
+            b
+        };
+        let f = d.join("hochkant.nef");
+        let tag = |b: Vec<u8>| {
+            std::fs::write(&f, b).unwrap();
+            crate::jpeg::orientation_tag(&raw_preview(&f).unwrap())
+        };
+        assert_eq!(tag(raw(6, &j)), Some(6));
+        assert_eq!(tag(raw(1, &j)), None);
+        // what the preview says itself counts, and one that stands upright already is left alone
+        assert_eq!(tag(raw(6, &crate::jpeg::with_orientation(&j, 8).unwrap())), Some(8));
+        j[7..11].copy_from_slice(&[0, 200, 0, 100]);
+        assert_eq!(tag(raw(6, &j)), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

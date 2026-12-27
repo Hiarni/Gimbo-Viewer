@@ -25,21 +25,7 @@ pub fn container_for(ext: &str) -> Option<GUID> {
 
 /// EXIF orientation of a JPEG file's bytes (1 when there is none).
 fn jpeg_orientation(data: &[u8]) -> u16 {
-    let mut pos = 2;
-    while pos + 4 <= data.len() && data[pos] == 0xFF {
-        let marker = data[pos + 1];
-        if marker == 0xDA || marker == 0xD9 {
-            break;
-        }
-        let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
-        if let Some(seg) = data.get(pos + 4..pos + 2 + len) {
-            if marker == 0xE1 && seg.starts_with(b"Exif\0\0") {
-                return jpeg::exif_orientation(seg);
-            }
-        }
-        pos += 2 + len;
-    }
-    1
+    jpeg::orientation_tag(data).unwrap_or(1)
 }
 
 /// Writes next to the target first, then replaces it: a failure leaves the old file whole.
@@ -200,8 +186,7 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
 pub fn upright_bgra(src: &Path, rot: u8, flip: bool, color: bool) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let w = WStr::new(src);
-        let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let (_bytes, dec) = crate::decode::open(&f, src).ok()?;
         let frame = dec.GetFrame(0).ok()?;
         // a clipboard picture holds at most 2 GB (and a larger one could not be allocated):
         // refused before anything is decoded
@@ -233,8 +218,7 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
     let e = |e: windows::core::Error| e.message();
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e)?;
-        let w = WStr::new(src);
-        let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).map_err(e)?;
+        let (_bytes, dec) = crate::decode::open(&f, src).map_err(e)?;
         let frame = dec.GetFrame(0).map_err(e)?;
         let o = jpeg::turned(crate::decode::orientation(&frame), rot, flip);
         // the colour profile (Display P3 of every iPhone photo would look pale without it) and,
@@ -522,6 +506,44 @@ mod tests {
         }
         v.extend_from_slice(&[0, 0, 255, 128, 0, 255, 0, 255, 255, 0, 0, 0, 9, 9, 9, 255]);
         v
+    }
+
+    #[test]
+    fn raw_preview_can_be_copied_and_saved() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let d = crate::util::test_dir("gimbo-raw-copy");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // noise, so that the JPEG is larger than the smallest preview taken
+        let (w, h) = (300u32, 200u32);
+        let mut b = bmp_v5(false);
+        b.truncate(14 + 124);
+        b[2..6].copy_from_slice(&(14 + 124 + w * h * 4).to_le_bytes());
+        b[18..22].copy_from_slice(&w.to_le_bytes());
+        b[22..26].copy_from_slice(&h.to_le_bytes());
+        b[34..38].copy_from_slice(&(w * h * 4).to_le_bytes());
+        let mut n = 1u32;
+        for _ in 0..w * h {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+        let (bmp, jpg) = (d.join("n.bmp"), d.join("n.jpg"));
+        std::fs::write(&bmp, b).unwrap();
+        super::save_as(&bmp, &jpg, None, 0, false, true).unwrap();
+        // held upright: the preview says so
+        let j = crate::jpeg::with_orientation(&std::fs::read(&jpg).unwrap(), 6).unwrap();
+        let mut raw = vec![1u8; 500];
+        raw.extend_from_slice(&j);
+        raw.extend_from_slice(&[0; 500]);
+        let f = d.join("bild.raf");
+        std::fs::write(&f, raw).unwrap();
+        assert_eq!(super::upright_bgra(&f, 0, false, true).map(|(w, h, _)| (w, h)), Some((h, w)));
+        super::save_as(&f, &d.join("bild.png"), None, 0, false, true).unwrap();
+        let t = crate::thumbs::raw_thumb(&f, 96).unwrap();
+        assert!(t.h > t.w && t.pixels.len() == (t.w * t.h * 4) as usize, "{} × {}", t.w, t.h);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

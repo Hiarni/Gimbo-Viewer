@@ -102,7 +102,10 @@ pub fn check(state: &Shared, hwnd: HWND, msg: u32, quiet: bool, delay_secs: u64)
             let r = fetch_latest();
             util::trace(&format!("Update-Prüfung: {:?}", r.as_ref().map(|o| o.as_ref().map(|r| ver_text(r.version)))));
             let mut s = st.lock().unwrap();
-            s.checked = unix_now();
+            // (one that failed does not count: the next start asks again)
+            if r.is_ok() {
+                s.checked = unix_now();
+            }
             // an update started meanwhile (a click during the wait at the start) goes on
             if matches!(s.status, Status::Loading { .. } | Status::Installing | Status::Staged(..)) {
                 return;
@@ -120,6 +123,16 @@ pub fn check(state: &Shared, hwnd: HWND, msg: u32, quiet: bool, delay_secs: u64)
             post(h, msg);
         })
         .ok();
+}
+
+/// Whether the check is done for the day. Loading on its own (`auto`), only once the update is
+/// loaded: a window closed before that would put it off for a day, every day.
+pub fn settled(status: &Status, auto: bool) -> bool {
+    match status {
+        Status::Available(r) => !auto || !r.signed,
+        Status::Loading { .. } | Status::Failed(_) => !auto,
+        _ => true,
+    }
 }
 
 fn post(h: isize, msg: u32) {
@@ -730,6 +743,19 @@ mod tests {
 
     fn read(p: &Path) -> String {
         std::fs::read_to_string(p).unwrap_or_default()
+    }
+
+    #[test]
+    fn an_update_not_loaded_yet_is_asked_for_again() {
+        let rel = |signed| Release { version: (9, 0, 0), zip_name: String::new(), zip_url: String::new(), size: 0, sha256: None, signed, news: Vec::new() };
+        // loading on its own: only the loaded one counts, or one that is never loaded
+        assert!(!settled(&Status::Available(rel(true)), true));
+        assert!(!settled(&Status::Loading { done: 1, total: 2 }, true));
+        assert!(!settled(&Status::Failed("x".into()), true));
+        assert!(settled(&Status::Staged(rel(true), PathBuf::new()), true));
+        assert!(settled(&Status::Available(rel(false)), true) && settled(&Status::Current, true));
+        // only told about: told is done
+        assert!(settled(&Status::Available(rel(true)), false));
     }
 
     #[test]

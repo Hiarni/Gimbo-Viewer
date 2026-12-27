@@ -5479,8 +5479,11 @@ impl App {
     }
 
     pub fn on_update(&mut self) {
-        let checked = self.upd.lock().unwrap().checked;
-        if checked > self.s.update_checked {
+        let (checked, settled) = {
+            let u = self.upd.lock().unwrap();
+            (u.checked, crate::update::settled(&u.status, self.s.update_mode == 0))
+        };
+        if settled && checked > self.s.update_checked {
             self.s.update_checked = checked;
         }
         if let Some(r) = self.update_available() {

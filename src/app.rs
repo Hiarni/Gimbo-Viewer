@@ -224,6 +224,9 @@ pub struct Grid {
     pub reveal: bool,
     /// equal files, when searched for
     pub dupes: Option<crate::dupes::Found>,
+    /// size and time of each file when that search began: one that is another now (saved again, or
+    /// deleted and a new one of its name) equals none, also when it happened during the search
+    pub searched: HashMap<PathBuf, (u64, u64)>,
     pub scanning: bool,
     /// the order and columns of the last frame (for the arrow keys)
     pub order: Vec<usize>,
@@ -237,6 +240,13 @@ pub struct Grid {
     pub place: Place,
     /// the chosen tile was in view in the last frame
     pub sel_shown: bool,
+}
+
+impl Grid {
+    /// Whether the file is the one the search for equal files saw.
+    pub fn as_searched(&self, e: &Entry) -> bool {
+        self.searched.get(&e.path) == Some(&(e.size, e.mtime))
+    }
 }
 
 /// The tile at the top of the overview, and the layout it was seen in.
@@ -270,6 +280,20 @@ impl Place {
         }
         (self.scroll, self.total, self.layout) = (scroll, total, (cols, step));
     }
+}
+
+/// Whether a file stands among equal ones, of which it and another are still as they were
+/// (`listed`).
+fn dupe_shown(groups: &[Vec<PathBuf>], path: &Path, listed: impl Fn(&PathBuf) -> bool) -> bool {
+    groups.iter().any(|g| g.iter().any(|p| p == path && listed(p)) && g.iter().filter(|p| listed(p)).count() > 1)
+}
+
+/// A file is gone: it equals no other, and one left alone neither.
+fn drop_dupe(groups: &mut Vec<Vec<PathBuf>>, path: &Path) {
+    for g in groups.iter_mut() {
+        g.retain(|p| p != path);
+    }
+    groups.retain(|g| g.len() > 1);
 }
 
 /// The tile to choose once the one of `sel` is gone: the next that is still shown, else the one
@@ -1558,7 +1582,7 @@ impl App {
             self.toggle_pause();
         }
         self.held = None;
-        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, scanning: false, order: Vec::new(), cells: Vec::new(), cols: 1, rows_visible: 1, months: None, place: Place::default(), sel_shown: true });
+        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, searched: HashMap::new(), scanning: false, order: Vec::new(), cells: Vec::new(), cols: 1, rows_visible: 1, months: None, place: Place::default(), sel_shown: true });
         self.redraw();
     }
 
@@ -1611,6 +1635,7 @@ impl App {
             return;
         }
         gr.scanning = true;
+        gr.searched = self.list.iter().map(|e| (e.path.clone(), (e.size, e.mtime))).collect();
         let files: Vec<(PathBuf, u64)> = self.list.iter().filter(|e| e.url_free()).map(|e| (e.path.clone(), e.size)).collect();
         self.dup_run.1.store(true, std::sync::atomic::Ordering::Relaxed);
         self.dup_run = (self.dup_run.0 + 1, Default::default());
@@ -1633,7 +1658,10 @@ impl App {
                 && let Some(i) = found.first().and_then(|g| self.list.iter().position(|e| g.contains(&e.path)))
             {
                 gr.sel = i;
+                // (a menu open for the one before would act on this one)
+                self.ui.menu = None;
             }
+            gr.reveal = true;
             gr.dupes = Some(found);
             if n == 0 {
                 self.osd(tx("Keine doppelten Dateien gefunden", "No equal files found"), '\u{E73E}');
@@ -2353,8 +2381,7 @@ impl App {
     /// Whether the overview has a tile for this file (of equal files it shows nothing else).
     fn on_tile(&self, path: &Path) -> bool {
         let Some(gr) = &self.grid else { return false };
-        let listed = |p: &PathBuf| self.list.iter().any(|e| e.path == *p);
-        gr.dupes.as_ref().is_none_or(|d| d.iter().any(|g| g.iter().any(|p| p == path) && g.iter().filter(|p| listed(p)).count() > 1))
+        gr.dupes.as_ref().is_none_or(|d| dupe_shown(d, path, |p| self.list.iter().any(|e| e.path == *p && gr.as_searched(e))))
     }
 
     pub fn open_external(&mut self) {
@@ -5979,7 +6006,10 @@ impl App {
     fn ask_delete(&mut self) {
         if self.grid.is_some() {
             if let Some(p) = self.grid_target().filter(|_| !self.key_repeat) {
-                if self.s.confirm_delete {
+                // scrolled out of sight: it is shown first, nothing goes unseen
+                if let Some(gr) = self.grid.as_mut().filter(|gr| !gr.sel_shown) {
+                    gr.reveal = true;
+                } else if self.s.confirm_delete {
                     if self.may_delete(&p) {
                         self.ui.confirm = Some(p);
                     }
@@ -6011,6 +6041,18 @@ impl App {
         self.ui.confirm = None;
         if !self.may_delete(path) {
             return;
+        }
+        // of equal files one has to stay: a list nobody watches (files dropped together) does not
+        // tell when the other one went away
+        if let Some(gr) = &mut self.grid
+            && let Some(d) = &mut gr.dupes
+        {
+            let there = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| gr.searched.get(p).is_some_and(|s| s.0 == m.len()));
+            if !d.iter().any(|g| g.iter().any(|p| p == path) && g.iter().any(|p| p != path && there(p))) {
+                drop_dupe(d, path);
+                self.osd(tx("Nicht gelöscht: keine gleiche Datei mehr da", "Not deleted: no equal file left"), '\u{E783}');
+                return;
+            }
         }
         // another tile of the overview: what plays or shows now stays as it is
         let is_cur = self.cur.as_ref().is_none_or(|c| c.path == path);
@@ -6052,10 +6094,7 @@ impl App {
         }
         if let Some(gr) = &mut self.grid {
             if let Some(d) = &mut gr.dupes {
-                for grp in d.iter_mut() {
-                    grp.retain(|p| p != path);
-                }
-                d.retain(|grp| grp.len() > 1);
+                drop_dupe(d, path);
             }
         }
         // the overview goes on with the tile after it, which need not be the next file of the list
@@ -6083,6 +6122,7 @@ impl App {
                 self.idx -= 1;
             }
         } else if self.list.is_empty() {
+            self.close_grid();
             self.cur = None;
             self.mode = Mode::Start;
         } else {
@@ -6703,7 +6743,26 @@ mod name_tests {
 
 #[cfg(test)]
 mod grid_tests {
-    use super::{Place, next_tile};
+    use super::{Place, drop_dupe, dupe_shown, next_tile};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn only_equal_files_still_there_have_a_tile() {
+        let g = |v: &[&[&str]]| v.iter().map(|g| g.iter().map(PathBuf::from).collect()).collect::<Vec<Vec<PathBuf>>>();
+        let mut d = g(&[&["a", "kopie_a"], &["c", "c2", "c3"]]);
+        let all = |_: &PathBuf| true;
+        assert!(dupe_shown(&d, Path::new("a"), all) && !dupe_shown(&d, Path::new("b"), all));
+        // its copy went away outside: a has no tile any more
+        assert!(!dupe_shown(&d, Path::new("a"), |p| p != Path::new("kopie_a")));
+        assert!(dupe_shown(&d, Path::new("c"), |p| p != Path::new("c2")));
+        // changed itself: it equals none, the two others still do
+        assert!(!dupe_shown(&d, Path::new("c2"), |p| p != Path::new("c2")));
+        // a and c2 deleted: the copy of a is no copy now, c and c3 still are
+        drop_dupe(&mut d, Path::new("a"));
+        drop_dupe(&mut d, Path::new("c2"));
+        assert_eq!(d, g(&[&["c", "c3"]]));
+        assert!(!dupe_shown(&d, Path::new("kopie_a"), all));
+    }
 
     fn tiles(n: usize, cols: usize, step: f32) -> Vec<(usize, f32, f32)> {
         (0..n).map(|i| (i, (i % cols) as f32 * step, 8.0 + (i / cols) as f32 * step)).collect()

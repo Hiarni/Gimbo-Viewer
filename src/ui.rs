@@ -1275,7 +1275,7 @@ impl App {
         let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
         let Some(gr) = &self.grid else { return false };
         if let Some(d) = &gr.dupes {
-            let at: std::collections::HashMap<&std::path::Path, usize> = self.list.iter().enumerate().map(|(i, e)| (e.path.as_path(), i)).collect();
+            let at: std::collections::HashMap<&std::path::Path, usize> = self.list.iter().enumerate().filter(|(_, e)| gr.as_searched(e)).map(|(i, e)| (e.path.as_path(), i)).collect();
             for grp in d {
                 let idx: Vec<usize> = grp.iter().filter_map(|p| at.get(p.as_path()).copied()).collect();
                 if idx.len() > 1 {
@@ -1350,14 +1350,20 @@ impl App {
         }
         gr.scroll = gr.scroll.clamp(0.0, gr.max);
         gr.place.note(&tiles, cols, step, gr.scroll, followed, total);
-        gr.sel_shown = tiles.iter().find(|t| t.0 == gr.sel).is_none_or(|t| t.2 + tile > gr.scroll && t.2 < gr.scroll + view_h);
         // of equal files some went elsewhere: what is chosen has a tile
         if gr.dupes.is_some()
             && !order.contains(&gr.sel)
             && let Some(&i) = order.iter().min_by_key(|i| i.abs_diff(gr.sel))
         {
             gr.sel = i;
+            // (a menu open for the one before would act on this one)
+            self.ui.menu = None;
         }
+        // asked about a file that has no equal any more: it may be the last of its kind
+        if gr.dupes.is_some() && self.ui.confirm.as_ref().is_some_and(|c| !order.iter().any(|&i| self.list[i].path == *c)) {
+            self.ui.confirm = None;
+        }
+        gr.sel_shown = tiles.iter().any(|t| t.0 == gr.sel && t.2 + tile > gr.scroll && t.2 < gr.scroll + view_h);
         gr.order = order;
         gr.cells = cells;
         let (scroll, sel) = (gr.scroll, gr.sel);
@@ -4402,9 +4408,7 @@ impl App {
                 self.grid_open(i);
             }
             Hit::GridOpen => {
-                if let Some(i) = self.grid.as_ref().map(|gr| gr.sel) {
-                    self.grid_open(i);
-                }
+                self.grid_key(windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN, false);
             }
             Hit::GridSmaller => self.grid_size(-1),
             Hit::GridLarger => self.grid_size(1),

@@ -40,6 +40,11 @@ fn replace_with(target: &Path, data: &[u8]) -> Result<(), String> {
 
 /// The finished `tmp` takes the place of `target` (which may not exist yet).
 fn swap_in(tmp: &Path, target: &Path) -> Result<(), String> {
+    // write-protected means it stays as it is (the rename below would replace it all the same)
+    if std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly()) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(tx("Die Datei ist schreibgeschützt", "The file is read-only").into());
+    }
     // Windows' own replace keeps what belongs to the file and not to its data: the mark of a
     // download (Zone.Identifier), hidden or read-only, its rights and when it was made; where
     // that fails (some NAS) the new data still takes the old name
@@ -164,9 +169,10 @@ fn png_plain(data: &[u8]) -> bool {
 pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool, color: bool) -> Result<(), String> {
     let ext = util::ext_lower(dest);
     let container = container_for(&ext).ok_or_else(|| tx("Dieses Zielformat kann Windows nicht schreiben", "Windows cannot write this format").to_string())?;
-    // written beside the target first (the extension decides the format): a failure half way
-    // leaves an existing file whole and no half one; `dest` may also be `src` itself
-    let tmp = dest.with_extension(format!("gimbo-tmp.{ext}"));
+    // written beside the target first: a failure half way leaves an existing file whole and no
+    // half one; `dest` may also be `src` itself (its name is no picture's: the folder being
+    // watched would show the half written one)
+    let tmp = dest.with_extension(format!("{ext}.gimbo-tmp"));
     // EXIF that Windows cannot write back (a maker note it does not know) does not stop the save
     // (the colour profile stays)
     let r = encode(src, &tmp, container, crop, rot, flip, color, true)
@@ -455,6 +461,29 @@ mod tests {
         let mut long = plain.clone();
         long[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(!super::png_plain(&long));
+    }
+
+    #[test]
+    fn read_only_file_stays_as_it_is() {
+        let d = crate::util::test_dir("gimbo-read-only");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("foto.jpg");
+        std::fs::write(&f, b"alt").unwrap();
+        let set = |on: bool| {
+            let mut p = std::fs::metadata(&f).unwrap().permissions();
+            p.set_readonly(on);
+            std::fs::set_permissions(&f, p).unwrap();
+        };
+        set(true);
+        assert!(super::replace_with(&f, b"neu").is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"alt");
+        assert!(std::fs::metadata(&f).unwrap().permissions().readonly());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        set(false);
+        assert!(super::replace_with(&f, b"neu").is_ok());
+        // what "Save as" writes meanwhile is no picture to the folder shown
+        assert!(crate::media::kind_of(&f.with_extension("jpg.gimbo-tmp")) == crate::media::Kind::Other);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

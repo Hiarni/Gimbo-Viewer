@@ -342,6 +342,12 @@ pub fn fmt_filetime(ticks: u64) -> String {
     }
 }
 
+/// An exposure time as cameras show it: 1/250 s, 1/3 s, but 0.4 s (no whole part of a second).
+fn exposure_time(e: f64) -> String {
+    let n = 1.0 / e;
+    if e < 0.25 || (e < 0.5 && (n - n.round()).abs() < 0.1) { format!("1/{n:.0} s") } else { format!("{} s", util::dec(e, 1)) }
+}
+
 pub(crate) fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
     q_u32(frame, "System.Photo.Orientation").map(|v| v as u16).filter(|v| (1..=8).contains(v)).unwrap_or(1)
 }
@@ -903,7 +909,7 @@ unsafe fn read_meta(f: &IWICImagingFactory, dec: &IWICBitmapDecoder, frame: &IWI
         let exp = q_f64(&frame, "System.Photo.ExposureTime");
         let mut parts = Vec::new();
         if let Some(e) = exp.filter(|e| *e > 0.0) {
-            parts.push(if e < 0.5 { format!("1/{:.0} s", 1.0 / e) } else { format!("{} s", util::dec(e, 1)) });
+            parts.push(exposure_time(e));
         }
         if let Some(n) = fnum.filter(|n| *n > 0.0) {
             parts.push(format!("ƒ/{}", util::dec(n, 1)));
@@ -1172,6 +1178,13 @@ mod tests {
         // steps inside the DCT for a smaller window
         assert_eq!(decode_scale(Some((1920, 1080)), 8_000, 4_000, true, 16_384), 0.25);
         assert_eq!(decode_scale(Some((1920, 1080)), 2_000, 1_000, false, 16_384), 1.0);
+    }
+
+    #[test]
+    fn exposure_times_as_on_the_camera() {
+        for (e, want) in [(0.004, "1/250 s"), (0.125, "1/8 s"), (0.25, "1/4 s"), (1.0 / 3.0, "1/3 s"), (0.3, "0.3 s"), (0.4, "0.4 s"), (0.5, "0.5 s"), (2.0, "2.0 s")] {
+            assert_eq!(exposure_time(e).replace(',', "."), want);
+        }
     }
 
     #[test]

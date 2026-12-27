@@ -1176,7 +1176,8 @@ pub fn save_dialog(hwnd: HWND, suggest: &Path) -> Option<PathBuf> {
             _ => 1,
         };
         d.SetFileTypeIndex(idx).ok()?;
-        d.SetDefaultExtension(w!("png")).ok()?;
+        // (for a name typed without one)
+        d.SetDefaultExtension([w!("png"), w!("jpg"), w!("tif"), w!("bmp"), w!("jxr")][idx as usize - 1]).ok()?;
         if let Some(name) = suggest.file_name() {
             let n = WStr::new(name);
             d.SetFileName(n.p()).ok()?;

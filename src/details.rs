@@ -215,6 +215,11 @@ pub fn fetch(path: PathBuf, out: Shared, hwnd: HWND, msg: u32) {
         .ok();
 }
 
+/// Stands in place of a checksum that could not be made.
+pub fn unreadable() -> &'static str {
+    util::tx("nicht lesbar", "not readable")
+}
+
 /// SHA-256 of a file in the background.
 pub fn checksum(path: PathBuf, out: SharedSum, hwnd: HWND, msg: u32) {
     let h = hwnd.0 as isize;
@@ -223,7 +228,7 @@ pub fn checksum(path: PathBuf, out: SharedSum, hwnd: HWND, msg: u32) {
         .spawn(move || {
             // given up when the file is left (the window takes its request back) or another asked for
             let left = || out.lock().is_ok_and(|g| g.as_ref().is_none_or(|(p, _)| *p != path));
-            let sum = crate::update::sha256_file(&path, &left).map(|s| s.to_ascii_uppercase()).unwrap_or_else(|| util::tx("nicht lesbar", "not readable").to_string());
+            let sum = crate::update::sha256_file(&path, &left).map(|s| s.to_ascii_uppercase()).unwrap_or_else(|| unreadable().to_string());
             if let Ok(mut g) = out.lock() {
                 if g.as_ref().is_some_and(|(p, _)| *p == path) {
                     *g = Some((path, Some(sum)));

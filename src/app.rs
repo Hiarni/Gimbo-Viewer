@@ -2291,14 +2291,24 @@ impl App {
     }
 
     /// A checksum still being worked out is given up: it would read a large file to its end and
-    /// hold it open (a stick could not be removed). A finished one stays. (Not in
+    /// hold it open (a stick could not be removed). A finished one stays, one that could not be
+    /// read may be asked for again. (Not in
     /// `leave_current`, which also runs every minute while a film plays, to keep its place.)
     fn drop_checksum(&mut self) {
         if let Ok(mut g) = self.checksum.lock() {
-            if g.as_ref().is_some_and(|(_, sum)| sum.is_none()) {
+            if g.as_ref().is_some_and(|(_, sum)| sum.as_ref().is_none_or(|s| s == crate::details::unreadable())) {
                 *g = None;
             }
         }
+    }
+
+    /// The current file has other content now: its checksum and details are read anew.
+    fn forget_content(&mut self) {
+        if let Ok(mut g) = self.checksum.lock() {
+            *g = None;
+        }
+        self.details_asked = None;
+        self.file_rows = None;
     }
 
     /// SHA-256 of the current file, on request (it reads the whole file).
@@ -2653,6 +2663,9 @@ impl App {
             let changed: Vec<PathBuf> = list.iter().filter(|e| old.get(&e.path).is_some_and(|&v| v != (e.size, e.mtime))).map(|e| e.path.clone()).collect();
             drop(old);
             for p in &changed {
+                if *p == cur_path {
+                    self.forget_content();
+                }
                 let busy = self.turning.as_ref() == Some(p) || self.saving_as.as_ref() == Some(p);
                 // a picture shown as an error (it was read while still being copied) or through mpv
                 // counts as well: complete now, it is read again
@@ -4828,6 +4841,7 @@ impl App {
         // being read shows this very file)
         self.pics.retain(|p| p.path != c.path);
         self.thumb_cache.retain(|(p, _), _| p != &c.path);
+        self.forget_content();
         // a folder opened meanwhile is being read (or a network file is on its way): it takes the
         // window, unless it brings nothing; a turn just saved no longer waits to be saved (a
         // second Ctrl+S would turn it again)

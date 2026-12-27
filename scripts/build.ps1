@@ -40,6 +40,7 @@ Write-Host "Built: $exe ($version, $([math]::Round((Get-Item $exe).Length / 1KB)
 if ($NoPackage) { return }
 
 # libmpv: parameter, then environment, then deps\
+if ($Mpv -and -not (Test-Path -LiteralPath $Mpv)) { throw "libmpv-2.dll not found: $Mpv" }
 $dll = @($Mpv, $env:GIMBO_VIEWER_MPV, (Join-Path $root 'deps\libmpv-2.dll')) | Where-Object { $_ } | ForEach-Object {
     if (Test-Path $_ -PathType Container) { Join-Path $_ 'libmpv-2.dll' } else { $_ }
 } | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1

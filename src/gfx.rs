@@ -897,10 +897,14 @@ pub fn svg_size(data: &[u8]) -> (f32, f32) {
     let Some(start) = s.find("<svg") else { return (512.0, 512.0) };
     let tag = &s[start..s[start..].find('>').map(|e| start + e).unwrap_or(s.len())];
     let attr = |name: &str| -> Option<String> {
-        let i = tag.find(&format!(" {name}="))? + name.len() + 2;
-        let q = tag[i..].chars().next()?;
+        // (each may stand on a line of its own, with room around the =)
+        let v = tag.match_indices(name).find_map(|(i, _)| {
+            tag[..i].ends_with(char::is_whitespace).then(|| tag[i + name.len()..].trim_start().strip_prefix('='))?
+        })?;
+        let v = v.trim_start();
+        let q = v.chars().next()?;
         // the quote may be more than one byte (” from a word processor)
-        let rest = &tag[i + q.len_utf8()..];
+        let rest = &v[q.len_utf8()..];
         Some(rest[..rest.find(q)?].to_string())
     };
     let num = |v: &str| -> Option<f32> {
@@ -913,7 +917,7 @@ pub fn svg_size(data: &[u8]) -> (f32, f32) {
         }
     }
     if let Some(vb) = attr("viewBox") {
-        let n: Vec<f32> = vb.split(|c: char| c == ' ' || c == ',').filter_map(|x| x.parse().ok()).collect();
+        let n: Vec<f32> = vb.split(|c: char| c.is_whitespace() || c == ',').filter_map(|x| x.parse().ok()).collect();
         if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 {
             return (n[2], n[3]);
         }
@@ -944,6 +948,9 @@ mod tests {
     fn svg_size_with_odd_quotes() {
         assert_eq!(svg_size(b"<svg width=\"40\" height='30'>"), (40.0, 30.0));
         assert_eq!(svg_size("<svg width=\u{201d}40\u{201d} height=\u{201d}30\u{201d}>".as_bytes()), (40.0, 30.0));
+        // as drawing programs write it
+        assert_eq!(svg_size(b"<svg\n\twidth = \"40\"\r\n\theight=\"30\">"), (40.0, 30.0));
+        assert_eq!(svg_size(b"<svg stroke-width=\"2\"\n  viewBox=\"0\n0,\t64 48\">"), (64.0, 48.0));
         // a broken byte after = becomes a three byte stand-in
         let _ = svg_size(b"<svg width=\xff100\xff height=\xff50\xff>");
     }

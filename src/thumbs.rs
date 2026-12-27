@@ -59,6 +59,12 @@ impl Thumbs {
         dropped
     }
 
+    /// A thumbnail still waiting is made next. Whether it was waiting (else it is being made just
+    /// now, or was never asked for).
+    pub fn raise(&self, path: &std::path::Path, size: u32) -> bool {
+        raise_job(&mut self.q.jobs.lock().unwrap(), path, size)
+    }
+
     pub fn clear(&self) {
         self.q.jobs.lock().unwrap().clear();
     }
@@ -67,11 +73,22 @@ impl Thumbs {
 /// Size of a song's cover (not a multiple of 64, so never one of the overview's thumbnails).
 pub const COVER_PX: u32 = 600;
 
+const QUEUE: usize = 96;
+/// What the overview asks for at a time: the rest is for the film strip and a song's cover.
+pub const AT_ONCE: usize = QUEUE - 16;
+
 fn push_job(j: &mut Vec<(PathBuf, u32)>, path: PathBuf, size: u32) -> Option<(PathBuf, u32)> {
     j.retain(|(p, s)| !(p == &path && *s == size));
     j.push((path, size));
     // nobody scrolls through more than this before the strip settles
-    (j.len() > 96).then(|| j.remove(0))
+    (j.len() > QUEUE).then(|| j.remove(0))
+}
+
+fn raise_job(j: &mut Vec<(PathBuf, u32)>, path: &std::path::Path, size: u32) -> bool {
+    let Some(i) = j.iter().position(|(p, s)| *s == size && p == path) else { return false };
+    let job = j.remove(i);
+    j.push(job);
+    true
 }
 
 fn worker(q: Arc<Q>, tx: Sender<ThumbResult>, hwnd: isize, msg: u32) {
@@ -239,6 +256,25 @@ mod tests {
                 assert_eq!(rows, [[10, 1, 2, 128], [20, 1, 2, 128], [30, 1, 2, 128]], "height {height}");
             }
         }
+    }
+
+    #[test]
+    fn the_overview_fills_from_the_top() {
+        // as the overview asks, frame by frame: the first missing ones, from the last to the first
+        let all: Vec<PathBuf> = (0..250).map(|n| PathBuf::from(format!("{n}.jpg"))).collect();
+        let (mut j, mut asked, mut made) = (Vec::new(), std::collections::HashSet::new(), Vec::new());
+        while made.len() < all.len() {
+            let missing: Vec<_> = all.iter().filter(|p| !made.contains(*p)).take(AT_ONCE).collect();
+            for p in missing.into_iter().rev() {
+                if asked.insert(p.clone()) {
+                    assert_eq!(push_job(&mut j, p.clone(), 256), None);
+                } else {
+                    raise_job(&mut j, p, 256);
+                }
+            }
+            made.push(j.pop().unwrap().0);
+        }
+        assert_eq!(made, all);
     }
 
     #[test]

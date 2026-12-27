@@ -967,6 +967,15 @@ impl App {
                     g.text(t, Font::Ui, rect(area.left, cy + 12.0, gfx::rw(&area), 22.0), T2, Align::Center);
                     return true;
                 }
+                // a PDF still being opened (a sleeping NAS): said after a moment, not an empty window
+                if matches!(&self.doc, Some(Doc::Pdf(v)) if v.pdf.pages == 0) {
+                    if now - self.cur.as_ref().map_or(now, |c| c.opened) > 0.2 {
+                        let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+                        spinner(g, cx, cy - 14.0, 13.0, now);
+                        g.text(tx("PDF wird geöffnet …", "Opening the PDF …"), Font::Ui, rect(area.left, cy + 12.0, gfx::rw(&area), 22.0), T2, Align::Center);
+                    }
+                    return true;
+                }
                 false
             }
             Mode::Failed => {
@@ -1375,21 +1384,30 @@ impl App {
                 continue;
             }
             let (t, sub, _) = &groups[gi];
-            g.text(t, Font::Title, rect(left + 2.0, yy + 10.0, width * 0.6, 26.0), T1, Align::Left);
-            g.text(sub, Font::Small, rect(left + width * 0.4, yy + 16.0, width * 0.6 - 2.0, 20.0), T3, Align::Right);
+            let (tw, sw) = head_widths(width - 4.0, g.measure(t, Font::Title).ceil(), g.measure(sub, Font::Small).ceil());
+            g.text(t, Font::Title, rect(left + 2.0, yy + 10.0, tw, 26.0), T1, Align::Left);
+            if sw > 0.0 {
+                g.text(sub, Font::Small, rect(left + width - 2.0 - sw, yy + 16.0, sw, 20.0), T3, Align::Right);
+            }
         }
         let hv = self.ui.hover;
-        // one screen ahead is asked for, so scrolling finds them ready; first, as the newest
-        // job is made first and the visible ones are asked for below
+        // what is missing on screen is asked for, then one screen ahead, so scrolling finds it
+        // ready; never more at once than the queue holds (small tiles on a large screen are
+        // hundreds): each would push out another one, which the next frame asks for again. The rest
+        // follows as these come in. The newest job is made first: asked for from the last to the first
+        let mut ask: Vec<(bool, usize)> = Vec::new();
         for &(i, _, ty) in &tiles {
             let yy = oy + ty;
             let near = !(yy > bottom + view_h || yy + tile < top - view_h);
             let shown = !(yy > bottom || yy + tile < top);
-            if near && !shown {
-                if let Some(e) = self.list.get(i) {
-                    let _ = self.thumb(&e.path, px);
-                }
+            if near && self.list.get(i).is_some_and(|e| !self.thumb_known(&e.path, px)) {
+                ask.push((!shown, i));
             }
+        }
+        // (a stable sort: from the top on)
+        ask.sort_by_key(|a| a.0);
+        for &(_, i) in ask.iter().take(crate::thumbs::AT_ONCE).rev() {
+            self.thumb_next(&self.list[i].path, px);
         }
         for &(i, tx0, ty) in &tiles {
             let yy = oy + ty;
@@ -1398,7 +1416,7 @@ impl App {
             }
             let Some(e) = self.list.get(i).cloned() else { continue };
             let r = rect(tx0, yy, tile, tile);
-            let thumb = self.thumb(&e.path, px);
+            let thumb = self.thumb_made(&e.path, px);
             let hov = hv == Hit::Grid(i);
             g.fill_round(r, 6.0, hexa(0x262A34, 1.0));
             match thumb {
@@ -1617,20 +1635,38 @@ impl App {
 
     fn draw_failed(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect) {
         let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
-        let r = rect(cx - 220.0, cy - 92.0, 440.0, 168.0);
+        // as wide as there is room for; a narrow one goes without the sign and wraps its heading
+        let w = (gfx::rw(&area) - 24.0).clamp(140.0, 440.0);
+        let narrow = w < 340.0;
+        let (side, tl) = if narrow { (16.0, 16.0) } else { (24.0, 80.0) };
+        let tw = w - tl - if narrow { 16.0 } else { 20.0 };
+        let title = tx("Kann nicht angezeigt werden", "Cannot be shown");
+        let title_h = if narrow { g.measure_wrap(title, Font::Title, tw).ceil() } else { 24.0 };
+        let title_y = if narrow { 16.0 } else { 24.0 };
+        let msg_y = title_y + title_h + if narrow { 32.0 } else { 36.0 };
+        let button = self.cur.as_ref().is_some_and(|c| c.url.is_none());
+        let below = if button { 60.0 } else { 24.0 };
+        let room = gfx::rh(&area) - TOP_H - 16.0 - msg_y - below;
+        let msg_h = g.measure_wrap(&self.fail_msg, Font::Ui, w - 2.0 * side).ceil().min(room.max(20.0));
+        let h = (msg_y + msg_h + below).max(if narrow { 0.0 } else { 168.0 });
+        let r = rect(cx - w / 2.0, (cy - 8.0 - h / 2.0).max(area.top + TOP_H + 4.0), w, h);
         g.fill_round(r, 12.0, CARD);
         g.stroke_round(r, 12.0, STROKE, 1.0);
-        g.circle(r.left + 44.0, r.top + 46.0, 22.0, RED.with_a(0.2));
-        g.icon('\u{E783}', Font::IconBig, r.left + 44.0, r.top + 46.0, hex(0xFF8A8E));
-        g.text(tx("Kann nicht angezeigt werden", "Cannot be shown"), Font::Title, rect(r.left + 80.0, r.top + 24.0, 340.0, 24.0), T1, Align::Left);
+        if narrow {
+            g.text_wrap(title, Font::Title, rect(r.left + tl, r.top + title_y, tw, title_h), T1);
+        } else {
+            g.circle(r.left + 44.0, r.top + 46.0, 22.0, RED.with_a(0.2));
+            g.icon('\u{E783}', Font::IconBig, r.left + 44.0, r.top + 46.0, hex(0xFF8A8E));
+            g.text(title, Font::Title, rect(r.left + tl, r.top + title_y, tw, title_h), T1, Align::Left);
+        }
         let name = self.cur.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-        g.text(&name, Font::Small, rect(r.left + 80.0, r.top + 50.0, 340.0, 18.0), T2, Align::Left);
-        g.text_wrap(&self.fail_msg, Font::Ui, rect(r.left + 24.0, r.top + 84.0, 392.0, 40.0), T2);
+        g.text(&name, Font::Small, rect(r.left + tl, r.top + title_y + title_h + 2.0, tw, 18.0), T2, Align::Left);
+        g.text_wrap(&self.fail_msg, Font::Ui, rect(r.left + side, r.top + msg_y, w - 2.0 * side, msg_h), T2);
         // the program Windows has for it may still open it
-        if self.cur.as_ref().is_some_and(|c| c.url.is_none()) {
+        if button {
             let t = tx("Mit Standard-App öffnen", "Open with the default app");
-            let bw = g.measure(t, Font::UiSemi) + 32.0;
-            let br = rect(r.right - 20.0 - bw, r.bottom - 48.0, bw, 32.0);
+            let bw = (g.measure(t, Font::UiSemi) + 32.0).min(w - 32.0);
+            let br = rect(r.right - if narrow { 16.0 } else { 20.0 } - bw, r.bottom - 48.0, bw, 32.0);
             g.fill_round(br, 8.0, if self.ui.hover == Hit::OpenExternal { hexa(0xFFFFFF, 0.16) } else { hexa(0xFFFFFF, 0.09) });
             g.stroke_round(br, 8.0, STROKE, 1.0);
             g.text(t, Font::UiSemi, br, T1, Align::Center);
@@ -1760,6 +1796,8 @@ impl App {
                 }
                 Some(Doc::Font(f)) => parts.push(format!("{} {}", f.faces.len(), if f.faces.len() == 1 { tx("Schnitt", "style") } else { tx("Schnitte", "styles") })),
                 Some(Doc::Preview(_)) => parts.push(util::ext_lower(&c.path).to_ascii_uppercase()),
+                // (still being opened: how many pages it has is not known)
+                Some(Doc::Pdf(v)) if v.pdf.pages == 0 => parts.push("PDF".into()),
                 Some(Doc::Pdf(v)) => parts.push(format!("{} {} / {}", tx("Seite", "Page"), v.current + 1, v.pdf.pages)),
                 Some(Doc::Model(m)) => {
                     parts.push(m.mesh.format.to_string());
@@ -2321,7 +2359,9 @@ impl App {
                         rows.push(("Copyright".into(), f.copyright.clone()));
                     }
                     Some(Doc::Pdf(v)) => {
-                        rows.push((tx("Seiten", "Pages").into(), v.pdf.pages.to_string()));
+                        if v.pdf.pages > 0 {
+                            rows.push((tx("Seiten", "Pages").into(), v.pdf.pages.to_string()));
+                        }
                         if let Some((w, h)) = v.pdf.sizes.get(v.current as usize) {
                             rows.push((tx("Seitengröße", "Page size").into(), paper(*w, *h)));
                         }
@@ -5070,6 +5110,20 @@ fn gr_max(g: &Option<crate::app::Grid>) -> f32 {
     g.as_ref().map(|g| g.max).unwrap_or(0.0)
 }
 
+/// Widths of a group's heading and of the small text at its right: side by side, never over each
+/// other. In a narrow window the small text is cut, and left out when hardly any of it would show.
+fn head_widths(width: f32, title: f32, sub: f32) -> (f32, f32) {
+    const APART: f32 = 14.0;
+    let left = width - title - APART;
+    if left >= sub {
+        (title, sub)
+    } else if left >= 70.0 {
+        (title, left)
+    } else {
+        (title.min(width), 0.0)
+    }
+}
+
 fn thumb_shown(cache: &std::collections::HashMap<(std::path::PathBuf, u32), Option<(windows::Win32::Graphics::Direct2D::ID2D1Bitmap1, u32, u32)>>, path: &std::path::Path, px: u32) -> bool {
     cache.get(&(path.to_path_buf(), px)).is_some_and(|t| t.is_some())
 }
@@ -5135,6 +5189,17 @@ mod tests {
         assert_eq!(next_ui_size(175, 1), None);
         assert_eq!(next_ui_size(100, -1), None);
         assert_eq!(next_ui_size(130, 0), None);
+    }
+
+    #[test]
+    fn a_groups_heading_and_its_size_never_overlap() {
+        // plenty of room, less than both need, hardly any
+        for width in [900.0f32, 300.0, 200.0, 120.0] {
+            let (t, s) = super::head_widths(width, 150.0, 230.0);
+            assert!(t + s <= width && t > 0.0, "{width}: {t} + {s}");
+        }
+        assert_eq!(super::head_widths(900.0, 150.0, 230.0), (150.0, 230.0));
+        assert_eq!(super::head_widths(200.0, 150.0, 230.0), (150.0, 0.0));
     }
 
     #[test]

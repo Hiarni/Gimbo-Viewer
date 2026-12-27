@@ -4955,7 +4955,23 @@ impl App {
 
     // ============================================================ thumbnails
 
-    /// Cached thumbnail, or None while the shell makes it (asked for once).
+    /// Whether the thumbnail is made (or there is none to be had): nothing to ask for. Kept as
+    /// one that is on screen.
+    pub fn thumb_known(&self, path: &Path, size: u32) -> bool {
+        let key = (path.to_path_buf(), size);
+        let known = self.thumb_cache.contains_key(&key);
+        self.thumb_used.borrow_mut().insert(key);
+        known
+    }
+
+    /// Asks for a thumbnail that is missing, before all those already waiting.
+    pub fn thumb_next(&self, path: &Path, size: u32) {
+        if !self.thumbs.raise(path, size) {
+            // (asks only if it is not being made just now)
+            let _ = self.thumb(path, size);
+        }
+    }
+
     /// A picture already made, without asking for one.
     pub fn thumb_made(&self, path: &Path, size: u32) -> Option<(ID2D1Bitmap1, u32, u32)> {
         let key = (path.to_path_buf(), size);
@@ -4964,6 +4980,7 @@ impl App {
         t
     }
 
+    /// Cached thumbnail, or None while the shell makes it (asked for once).
     pub fn thumb(&self, path: &Path, size: u32) -> Option<(ID2D1Bitmap1, u32, u32)> {
         let key = (path.to_path_buf(), size);
         self.thumb_used.borrow_mut().insert(key.clone());

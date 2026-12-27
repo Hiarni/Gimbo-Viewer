@@ -14,6 +14,18 @@ pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// A file as mpv is told of it, in UTF-8: a name that is no proper text (half an emoji) goes by
+/// its short name (BILD~1.MP4), where the drive keeps those.
+pub fn mpv_name(p: &Path) -> String {
+    if let Some(s) = p.to_str() {
+        return s.to_string();
+    }
+    let mut buf = [0u16; 1024];
+    let n = unsafe { windows::Win32::Storage::FileSystem::GetShortPathNameW(WStr::new(p).p(), Some(&mut buf)) } as usize;
+    let short = buf.get(..n).filter(|b| !b.is_empty()).and_then(|b| String::from_utf16(b).ok());
+    short.unwrap_or_else(|| p.to_string_lossy().into_owned())
+}
+
 pub fn wstr(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }

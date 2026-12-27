@@ -155,6 +155,36 @@ pub fn owner(s: &Settings, k: Combo) -> Option<usize> {
     (0..CMDS.len()).find(|&i| keys_of(s, i).contains(&k))
 }
 
+/// Each key to one action only. Two windows may each have given the same one away (and a new
+/// version may bring a default the user uses already): the second action would never hear it.
+/// Keys the user set count first, those of switched-off actions last; an action left without
+/// any gets its defaults back, as far as they are free.
+pub fn one_action_each(s: &mut Settings) {
+    if s.keys.is_empty() {
+        return;
+    }
+    let mut order: Vec<usize> = (0..CMDS.len()).collect();
+    order.sort_by_key(|&i| (!s.keys.contains_key(CMDS[i].id), is_off(s, i)));
+    let mut taken: Vec<Combo> = Vec::new();
+    let mut without = Vec::new();
+    for i in order {
+        let have = keys_of(s, i);
+        let left: Vec<Combo> = have.iter().copied().filter(|k| !taken.contains(k)).collect();
+        taken.extend(&left);
+        if left.len() != have.len() {
+            if left.is_empty() {
+                without.push(i);
+            }
+            s.keys.insert(CMDS[i].id.into(), left);
+        }
+    }
+    for i in without {
+        let free: Vec<Combo> = CMDS[i].defaults.iter().copied().filter(|k| !taken.contains(k)).collect();
+        taken.extend(&free);
+        s.keys.insert(CMDS[i].id.into(), free);
+    }
+}
+
 pub enum Turn {
     /// go on with this key (the pressed one, or the default key of its action)
     Key(Combo),

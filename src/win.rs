@@ -2,6 +2,8 @@
 //! the maximise button), the video child window, full screen, dialogs, clipboard and recycle bin.
 
 use std::cell::Cell;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::*;
@@ -938,9 +940,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.open_many(files);
                     } else if let Some(f) = files.into_iter().next() {
                         // (one from a sleeping NAS is reached by a worker)
-                        match f.to_str().filter(|s| util::on_network(s)) {
-                            Some(s) => a.open_arg(s),
-                            None => a.open_path(f),
+                        if util::on_network(&f.to_string_lossy()) {
+                            a.open_arg(&f);
+                        } else {
+                            a.open_path(f);
                         }
                     }
                 }
@@ -954,16 +957,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 if cds.dwData == COPYDATA_OPEN && !cds.lpData.is_null() {
                     let data = std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2);
-                    let s = String::from_utf16_lossy(data).trim_end_matches('\0').to_string();
+                    let mut given = unpack_args(data);
                     if let Some(a) = app() {
                         if IsIconic(hwnd).as_bool() {
                             let _ = ShowWindow(hwnd, SW_RESTORE);
                         }
                         // several files at once are a list of their own, as when dropped
-                        if s.contains('\0') {
-                            a.open_many(s.split('\0').map(PathBuf::from).collect());
-                        } else {
-                            a.open_arg(&s);
+                        if given.len() > 1 {
+                            a.open_many(given);
+                        } else if let Some(f) = given.pop() {
+                            a.open_arg(&f);
                         }
                     }
                 }
@@ -1259,8 +1262,18 @@ pub fn other_running(me: HWND) -> bool {
     unsafe { FindWindowExW(None, None, MAIN_CLASS, None).is_ok_and(|h| h != me) || FindWindowExW(None, Some(me), MAIN_CLASS, None).is_ok_and(|h| !h.is_invalid()) }
 }
 
-pub fn send_open(hwnd: HWND, arg: &str) -> bool {
-    let data: Vec<u16> = arg.encode_utf16().chain(std::iter::once(0)).collect();
+/// Files (or one address) for the open window, each ended by a 0: exactly as given, a name need
+/// not be proper text.
+fn pack_args(args: &[OsString]) -> Vec<u16> {
+    args.iter().flat_map(util::wide).collect()
+}
+
+fn unpack_args(data: &[u16]) -> Vec<PathBuf> {
+    data.split(|c| *c == 0).filter(|a| !a.is_empty()).map(|a| PathBuf::from(OsString::from_wide(a))).collect()
+}
+
+pub fn send_open(hwnd: HWND, args: &[OsString]) -> bool {
+    let data = pack_args(args);
     let cds = COPYDATASTRUCT { dwData: COPYDATA_OPEN, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
     unsafe {
         let mut res = 0usize;
@@ -1589,6 +1602,16 @@ pub fn save_window_shot(hwnd: HWND, path: &Path) {
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn files_reach_the_open_window_exactly_as_named() {
+        use std::os::windows::ffi::OsStringExt;
+        // half an emoji in the name
+        let odd = std::ffi::OsString::from_wide(&[b'a' as u16, 0xD83D, b'.' as u16, b'j' as u16]);
+        let args = ["C:\\ä b.jpg".into(), odd];
+        assert_eq!(super::unpack_args(&super::pack_args(&args)), args.map(std::path::PathBuf::from));
+        assert!(super::unpack_args(&[0]).is_empty());
+    }
 
     #[test]
     fn interface_follows_the_screen() {

@@ -2,6 +2,7 @@
 //! (zoom, pan, turn) and everything the keyboard and mouse do.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -1492,13 +1493,13 @@ impl App {
                 Read::Disc(film, seq) if is_cur && seq == self.disc_seq && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Busy(_))) => {
                     // taken: an older read of the same image coming later starts nothing again
                     self.disc_seq += 1;
-                    if film == Some(false) && self.s.history && !self.in_archive(&path) {
-                        settings::touch_recent(&mut self.recent, &path.to_string_lossy(), 0.0, 0.0);
+                    if let Some(p) = path.to_str().filter(|_| film == Some(false) && self.s.history && !self.in_archive(&path)) {
+                        settings::touch_recent(&mut self.recent, p, 0.0, 0.0);
                     }
                     match film {
                         Some(true) => {
                             self.doc = None;
-                            self.play_av(path.to_string_lossy().into_owned(), false);
+                            self.play_av(util::mpv_name(&path), false);
                         }
                         Some(false) if self.s.archives => self.open_archive(&path),
                         Some(false) => self.fail(tx("Archive zu öffnen ist in den Einstellungen ausgeschaltet", "Opening archives is turned off in the settings").into()),
@@ -2543,11 +2544,13 @@ impl App {
 
     // ============================================================ opening
 
-    pub fn open_arg(&mut self, arg: &str) {
+    pub fn open_arg(&mut self, arg: impl AsRef<OsStr>) {
         self.reaching = None;
-        if media::is_url(arg) {
-            self.open_url(arg.to_string());
-        } else if util::on_network(arg) {
+        let arg = arg.as_ref();
+        let text = arg.to_string_lossy();
+        if media::is_url(&text) {
+            self.open_url(text.into_owned());
+        } else if util::on_network(&text) {
             // a sleeping NAS takes seconds to answer: woken by a worker, the window goes on;
             // what is opened now wins over a folder still being read
             // (what waits for it stays: a song that ended, an archive unpacked; it goes on if the
@@ -2578,11 +2581,12 @@ impl App {
     /// At the start: a picture being decoded already (`early`) is opened at once, also from the
     /// network, so the window shows it instead of the start page first; anything else on the
     /// network is reached by a worker, the window comes up meanwhile.
-    pub fn open_arg_now(&mut self, arg: &str, early: bool) {
-        if util::on_network(arg) && !early {
+    pub fn open_arg_now(&mut self, arg: &OsStr, early: bool) {
+        let text = arg.to_string_lossy();
+        if util::on_network(&text) && !early {
             self.open_arg(arg);
-        } else if media::is_url(arg) {
-            self.open_url(arg.to_string());
+        } else if media::is_url(&text) {
+            self.open_url(text.into_owned());
         } else {
             self.open_path(canonical(arg));
         }
@@ -2634,7 +2638,7 @@ impl App {
                 // (a target on the network is reached by a worker: asked here, a sleeping NAS
                 // would hold up the window)
                 if t != path && util::ext_lower(&t) != "lnk" && util::on_network(&t.to_string_lossy()) {
-                    return self.open_arg(&t.to_string_lossy());
+                    return self.open_arg(&t);
                 }
                 if t != path && t.exists() && util::ext_lower(&t) != "lnk" {
                     return self.open_path(t);
@@ -2973,10 +2977,10 @@ impl App {
             // (not one from an archive: its unpacked copy goes away with the cache)
             // (nor a stopped one: its place was kept as it stopped)
             if self.mode == Mode::Player && !self.play.still && self.play.loaded && !self.play.stopped && !from_cache(&cur.path) {
-                let key = cur.url.clone().unwrap_or_else(|| cur.path.to_string_lossy().into_owned());
+                let key = recent_key(cur);
                 let list = self.play.entries > 1;
                 let pos = if self.play.eof || list { 0.0 } else { self.play.time };
-                if self.s.history && (self.play.duration >= 60.0 || cur.url.is_some() || list) {
+                if let Some(key) = key.filter(|_| self.s.history && (self.play.duration >= 60.0 || cur.url.is_some() || list)) {
                     let tracks = if self.s.remember_tracks && !list { self.chosen_tracks() } else { (0, 0) };
                     settings::touch_recent_tracks(&mut self.recent, &key, pos, self.play.duration, tracks);
                 }
@@ -3015,7 +3019,7 @@ impl App {
         match e.kind {
             Kind::Image => self.show_picture(&e.path),
             Kind::Svg => self.show_svg(&e.path),
-            Kind::MpvImage => self.play_av(e.path.to_string_lossy().into_owned(), true),
+            Kind::MpvImage => self.play_av(util::mpv_name(&e.path), true),
             Kind::Text => self.show_text(&e.path),
             Kind::Font => self.show_font(&e.path),
             Kind::Model if self.s.models => self.open_model(&e.path),
@@ -3029,7 +3033,7 @@ impl App {
             Kind::Doc => self.fail(tx("Die Windows-Vorschau ist in den Einstellungen ausgeschaltet", "Windows previews are turned off in the settings").into()),
             // anything else: Windows' preview if it has one, else mpv tries
             Kind::Other if self.s.preview_handlers && crate::docs::preview_handler(&ext).is_some() => self.show_preview(&e.path),
-            Kind::Video | Kind::Audio | Kind::Other => self.play_av(e.path.to_string_lossy().into_owned(), false),
+            Kind::Video | Kind::Audio | Kind::Other => self.play_av(util::mpv_name(&e.path), false),
         }
         // files inside an unpacked archive are not worth remembering (the archive is)
         let in_archive = self.archive.as_ref().is_some_and(|(_, d)| e.path.starts_with(d));
@@ -3037,8 +3041,13 @@ impl App {
             self.keep_archive();
         }
         // (a disc image may be a film with a place to go on from: noted once that is known)
-        if self.s.history && !in_archive && e.kind != Kind::Disc && (e.kind.is_image() || !e.kind.is_av()) {
-            settings::touch_recent(&mut self.recent, &e.path.to_string_lossy(), 0.0, 0.0);
+        // (nor one mpv plays though its ending says nothing, film.mkv.part: noted when it is left,
+        // with its place; noted here, the tracks chosen last time would be gone before they are read)
+        let plays = e.kind.is_av() || (e.kind == Kind::Other && self.mode == Mode::Player);
+        if self.s.history && !in_archive && e.kind != Kind::Disc && (e.kind.is_image() || !plays) {
+            if let Some(p) = e.path.to_str() {
+                settings::touch_recent(&mut self.recent, p, 0.0, 0.0);
+            }
         }
         self.keep_recent(30.0);
         self.prefetch();
@@ -3245,7 +3254,7 @@ impl App {
                 Outcome::Animated(path) => {
                     self.pics.retain(|p| p.path != path);
                     if self.cur.as_ref().is_some_and(|c| c.path == path) && self.mode == Mode::Picture {
-                        self.play_av(path.to_string_lossy().into_owned(), true);
+                        self.play_av(util::mpv_name(&path), true);
                     }
                 }
                 Outcome::Failed(path, msg) => {
@@ -3262,7 +3271,7 @@ impl App {
                         // Windows has no codec for it: ffmpeg (inside mpv) might
                         if mpv::available() && mpv::cpu_ok() {
                             util::trace(&format!("WIC kann {} nicht lesen ({msg}), versuche mpv", path.display()));
-                            self.play_av(path.to_string_lossy().into_owned(), true);
+                            self.play_av(util::mpv_name(&path), true);
                         } else {
                             self.fail(msg);
                         }
@@ -4142,6 +4151,8 @@ impl App {
         self.cover = None;
         // the song before may still have its cover on the way: not for this one
         self.cover_want = None;
+        // (what other windows noted of it by the last save in the background)
+        settings::take_saved(&mut self.recent);
         let known = if !still && self.s.resume && self.s.history { settings::resume_pos(&self.recent, &url) } else { None };
         let start = at.or(known).unwrap_or(0.0);
         self.ensure_mpv();
@@ -4178,7 +4189,7 @@ impl App {
         m.set_str("video-rotate", "0");
         m.set_f64("speed", 1.0);
         // the playing file deleted in the overview: the next one waits behind it
-        let hold = self.grid.is_some() && !still && self.held.as_deref() == Some(Path::new(url));
+        let hold = self.grid.is_some() && !still && self.held.as_deref().is_some_and(|p| util::mpv_name(p) == url);
         if !hold {
             self.held = None;
         }
@@ -4445,7 +4456,7 @@ impl App {
         let now = util::now();
         if now - self.recent_saved >= every {
             self.recent_saved = now;
-            settings::save_recent_quick(&mut self.recent);
+            settings::save_recent_quick(&self.recent);
         }
     }
 
@@ -4554,8 +4565,9 @@ impl App {
         // the films with their places off the list)
         let worth = self.play.duration >= 60.0 || self.play.entries > 1;
         if let Some(c) = self.cur.as_ref().filter(|c| self.s.history && !from_cache(&c.path) && (worth || c.url.is_some())) {
-            let key = c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned());
-            settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
+            if let Some(key) = recent_key(c) {
+                settings::touch_recent(&mut self.recent, &key, 0.0, self.play.duration);
+            }
         }
         // (not while a folder or a network file opened meanwhile is on its way: that one comes
         // next, unless it brings nothing)
@@ -4608,7 +4620,7 @@ impl App {
         if self.play.stopped {
             let url = match (&self.live, self.live_playing, &self.cur) {
                 (Some(v), true, _) => v.clone(),
-                (_, _, Some(c)) => c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned()),
+                (_, _, Some(c)) => c.url.clone().unwrap_or_else(|| util::mpv_name(&c.path)),
                 _ => return,
             };
             // (also without history, for a short clip and for one from an archive)
@@ -5571,7 +5583,7 @@ impl App {
             self.play.subs_before = Some(self.play.tracks.iter().filter(|t| t.kind == "sub").map(|t| t.id).max().unwrap_or(0));
         }
         // said once mpv has read it (or not)
-        m.command_reply(SUB_REPLY, &["sub-add", &p.to_string_lossy(), "select"]);
+        m.command_reply(SUB_REPLY, &["sub-add", &util::mpv_name(p), "select"]);
         self.sub_adding.push_back(util::file_name(p));
         true
     }
@@ -6026,7 +6038,7 @@ impl App {
         if let Some(files) = win::clipboard_files(self.hwnd) {
             if let Some(f) = files.into_iter().next() {
                 // (a file on a sleeping NAS is reached by a worker)
-                self.open_arg(&f.to_string_lossy());
+                self.open_arg(&f);
                 return;
             }
         }
@@ -6699,14 +6711,20 @@ fn unregister_note(note: &std::sync::atomic::AtomicIsize) {
     }
 }
 
+/// What a file or address goes by in the history. None for a name that is no proper text (half an
+/// emoji): it could not be written down and found again.
+fn recent_key(c: &Cur) -> Option<String> {
+    c.url.clone().or_else(|| c.path.to_str().map(String::from))
+}
+
 /// A file unpacked from an archive (into the cache), whether or not the archive is still open:
 /// it goes away with the cache, so it is never remembered.
 fn from_cache(p: &Path) -> bool {
     p.starts_with(util::cache_dir().join("archive"))
 }
 
-pub fn canonical(arg: &str) -> PathBuf {
-    let p = PathBuf::from(arg);
+pub fn canonical(arg: impl AsRef<OsStr>) -> PathBuf {
+    let p = PathBuf::from(arg.as_ref());
     std::fs::canonicalize(&p).map(|c| keep_drive(&p, strip_verbatim(&c))).unwrap_or(p)
 }
 

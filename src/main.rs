@@ -28,12 +28,15 @@ mod update;
 mod util;
 mod win;
 
+use std::ffi::{OsStr, OsString};
+
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 struct Args {
-    open: Vec<String>,
+    /// as given: a file name need not be proper text (half an emoji)
+    open: Vec<OsString>,
     shot: Option<std::path::PathBuf>,
     keys: String,
     new_window: bool,
@@ -55,7 +58,7 @@ fn args() -> Args {
             }
             "--shot" => a.shot = it.next().map(|p| std::path::absolute(&p).unwrap_or_else(|_| p.into())),
             "--keys" => a.keys = it.next().map(|k| k.to_string_lossy().to_string()).unwrap_or_default(),
-            _ => a.open.push(s),
+            _ => a.open.push(x),
         }
     }
     a
@@ -92,12 +95,12 @@ fn main() {
     });
 
     // a second start hands its file to the open window
-    let given: Vec<String> = playable(a.open).iter().map(|p| absolute(p)).collect();
+    let given: Vec<OsString> = playable(a.open).iter().map(|p| absolute(p)).collect();
     let alone = s.single_instance && !a.new_window && a.shot.is_none();
     let starting = if alone { win::starting() } else { None };
     if alone && !given.is_empty() {
         if let Some(h) = win::find_running() {
-            if win::send_open(h, &given.join("\0")) {
+            if win::send_open(h, &given) {
                 return;
             }
         }
@@ -115,7 +118,7 @@ fn main() {
     // (only a picture is asked for here, and not one on the network: a file or a folder on a
     // sleeping NAS would keep the window from showing until it answers; that one is reached in
     // the background)
-    let early = open.as_ref().filter(|p| !media::is_url(p) && !util::on_network(p) && media::kind_of(std::path::Path::new(p)) == media::Kind::Image).map(|p| app::canonical(p)).filter(|p| media::kind_of(p) == media::Kind::Image).map(|p| {
+    let early = open.as_ref().filter(|p| !is_url(p) && !util::on_network(&p.to_string_lossy()) && media::kind_of(std::path::Path::new(p)) == media::Kind::Image).map(|p| app::canonical(p)).filter(|p| media::kind_of(p) == media::Kind::Image).map(|p| {
         let fit = win::work_area_px(s.win);
         decode::start_early(p, fit, s.color_manage)
     });
@@ -126,8 +129,8 @@ fn main() {
     // libmpv: right away for a video or song, otherwise just after the first picture (before the
     // idle player is made on the window thread, which then finds it loaded)
     // (a TypeScript .ts or go.mod is text: looked at as the folder list does)
-    let first_kind = open.as_deref().filter(|p| !media::is_url(p)).map(|p| media::kind_looked(std::path::Path::new(p)));
-    let av = open.as_ref().is_some_and(|p| media::is_url(p) || matches!(first_kind, Some(media::Kind::Video | media::Kind::Audio | media::Kind::Disc)));
+    let first_kind = open.as_deref().filter(|p| !is_url(p)).map(|p| media::kind_looked(std::path::Path::new(p)));
+    let av = open.as_ref().is_some_and(|p| is_url(p) || matches!(first_kind, Some(media::Kind::Video | media::Kind::Audio | media::Kind::Disc)));
     mpv::preload(if av { 0 } else { 250 });
 
     unsafe {
@@ -175,7 +178,7 @@ fn main() {
     util::trace("Grafik bereit");
     // the GPU follows in the background; with a video it waits until mpv has started its own
     // device (two at once only queue up in the driver)
-    let av_first = open.as_deref().is_some_and(|p| media::is_url(p) || first_kind.is_some_and(|k| k.is_av()));
+    let av_first = open.as_deref().is_some_and(|p| is_url(p) || first_kind.is_some_and(|k| k.is_av()));
     if !av_first {
         app.start_gpu();
     } else {
@@ -243,15 +246,18 @@ fn wait_for_exit(pid: u32) {
     }
 }
 
-/// Relative paths as given on the command line, made absolute (URLs stay as they are).
+fn is_url(arg: &OsStr) -> bool {
+    media::is_url(&arg.to_string_lossy())
+}
+
 /// Several files are a list; a web address plays on its own: the first one given counts alone,
 /// one among files is left out (a list holds files).
-fn playable(mut open: Vec<String>) -> Vec<String> {
-    if open.first().is_some_and(|a| media::is_url(a)) {
+fn playable(mut open: Vec<OsString>) -> Vec<OsString> {
+    if open.first().is_some_and(|a| is_url(a)) {
         open.truncate(1);
     }
     if open.len() > 1 {
-        open.retain(|a| !media::is_url(a));
+        open.retain(|a| !is_url(a));
     }
     open
 }
@@ -260,7 +266,7 @@ fn playable(mut open: Vec<String>) -> Vec<String> {
 mod tests {
     #[test]
     fn web_addresses_and_files_on_the_command_line() {
-        let p = |v: &[&str]| super::playable(v.iter().map(|s| s.to_string()).collect());
+        let p = |v: &[&str]| super::playable(v.iter().map(|s| s.into()).collect());
         assert_eq!(p(&["https://a/1.mp4", "https://b/2.mp4"]), ["https://a/1.mp4"]);
         assert_eq!(p(&["C:\\a.mp4", "https://b/2.mp4"]), ["C:\\a.mp4"]);
         assert_eq!(p(&["a.jpg", "b.jpg"]), ["a.jpg", "b.jpg"]);
@@ -268,9 +274,10 @@ mod tests {
     }
 }
 
-fn absolute(arg: &str) -> String {
-    if media::is_url(arg) {
-        return arg.to_string();
+/// Relative paths as given on the command line, made absolute (URLs stay as they are).
+fn absolute(arg: &OsStr) -> OsString {
+    if is_url(arg) {
+        return arg.to_os_string();
     }
-    std::path::absolute(arg).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| arg.to_string())
+    std::path::absolute(arg).map(|p| p.into_os_string()).unwrap_or_else(|_| arg.to_os_string())
 }

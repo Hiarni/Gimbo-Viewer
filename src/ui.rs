@@ -2699,6 +2699,7 @@ impl App {
     fn draw_start(&mut self, g: &mut Gfx, reg: &mut Reg) {
         let (w, h) = g.size();
         let hv = self.ui.hover;
+        crate::settings::take_saved(&mut self.recent);
         let alive = self.recent_alive();
         // a network path is only asked for its picture once it answered in this check: one on a
         // NAS out of reach would hold up the one worker that makes all the pictures (filmstrip,

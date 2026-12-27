@@ -235,11 +235,14 @@ impl Settings {
         if test_run() {
             return Settings::default();
         }
-        let s = match std::fs::read_to_string(path()) {
+        let mut s = match std::fs::read_to_string(path()) {
             Ok(text) => Settings::parse(&text),
             Err(_) => Settings::default(),
         };
         *SEEN.lock().unwrap() = Some(s.to_text());
+        // (after that: it counts as this window's change and is written with the next save, or it
+        // would be decided anew, perhaps otherwise, at every start)
+        crate::keys::one_action_each(&mut s);
         s
     }
 
@@ -524,15 +527,20 @@ pub fn write_atomic(p: &Path, data: &[u8], synced: bool) -> bool {
 /// (all windows closed, signing out) would each merge with what was there before the other
 /// wrote, and one window's changes would be lost. Not had within two seconds (a window hanging
 /// while it saves), it is written all the same.
-struct FilesLock(windows::Win32::Foundation::HANDLE);
+pub struct FilesLock(windows::Win32::Foundation::HANDLE);
 
 fn lock_files() -> Option<FilesLock> {
     lock_files_within(2000)
 }
 
 fn lock_files_within(ms: u32) -> Option<FilesLock> {
+    lock_named("Local\\GimboViewer-files", ms)
+}
+
+/// One window at a time (one thread, to be exact): None when another holds it longer than `ms`.
+pub fn lock_named(name: &str, ms: u32) -> Option<FilesLock> {
     use windows::Win32::System::Threading::*;
-    let name = crate::util::wide("Local\\GimboViewer-files");
+    let name = crate::util::wide(name);
     unsafe {
         let h = CreateMutexW(None, false, windows::core::PCWSTR(name.as_ptr())).ok()?;
         let r = WaitForSingleObject(h, ms);
@@ -680,44 +688,95 @@ pub fn save_recent(mine: &mut Vec<Recent>, all: bool) {
     save_recent_with(mine, all);
 }
 
-/// The same while the program goes on (every minute during a film): skipped when another window
-/// is saving just now (waiting for it would hold up the picture), tried again later.
-pub fn save_recent_quick(mine: &mut Vec<Recent>) {
+/// Counts the saves begun: one in the background that a newer one has overtaken writes nothing.
+static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The same while the program goes on (every minute during a film), in the background: waiting
+/// for a slow disk (or another window saving) would hold up the picture. This window's list stays
+/// as it is until it asks for what other windows added (`take_saved`).
+pub fn save_recent_quick(mine: &[Recent]) {
+    use std::sync::atomic::Ordering::SeqCst;
     if test_run() {
         return;
     }
-    if let Some(lock) = lock_files_within(100) {
-        save_recent_locked(mine, false, Some(lock));
+    let mine = mine.to_vec();
+    let turn = SAVES.fetch_add(1, SeqCst) + 1;
+    std::thread::spawn(move || {
+        let Some(_other_windows_wait) = lock_files() else { return };
+        let mut seen = RECENT_SEEN.lock().unwrap();
+        // (this list is older than what was saved meanwhile)
+        if SAVES.load(SeqCst) != turn {
+            return;
+        }
+        if let Some((list, cleared, true)) = write_recent(&mine, false, &mut seen) {
+            *seen = seen_behind(&list, &mine, &seen);
+            *SAVED.lock().unwrap() = Some((turn, list, cleared));
+        }
+    });
+}
+
+/// What the last save in the background wrote: its number, the merged list, when it was cleared.
+static SAVED: std::sync::Mutex<Option<(u64, Vec<Recent>, u64)>> = std::sync::Mutex::new(None);
+
+/// The window's list gets what that save found of other windows: places in films they went on
+/// with, entries they removed. Never waits.
+pub fn take_saved(mine: &mut Vec<Recent>) {
+    let Some((turn, list, cleared)) = SAVED.lock().unwrap().take() else { return };
+    // (one begun since brings its own; it may hold the lock while it writes)
+    if SAVES.load(std::sync::atomic::Ordering::SeqCst) != turn {
+        return;
     }
+    let Ok(mut seen) = RECENT_SEEN.try_lock() else { return };
+    *mine = merge_recent(mine, &list, cleared, &seen, &FORGOTTEN.lock().unwrap());
+    *seen = seen_of(&list);
+}
+
+/// What counts as seen after a save the window's own list (`mine`) knows nothing of: the entries
+/// of others in `list` stay new to it, and those it has that others removed stay known, or they
+/// would come back with its next save.
+fn seen_behind(list: &[Recent], mine: &[Recent], seen: &[(String, u64)]) -> Vec<(String, u64)> {
+    let was = |r: &Recent| seen.iter().any(|(p, w)| *w == r.when && p.eq_ignore_ascii_case(&r.path));
+    let written = |r: &Recent| list.iter().any(|d| d.when == r.when && d.path.eq_ignore_ascii_case(&r.path));
+    mine.iter().filter(|r| written(r) || was(r)).map(|r| (r.path.clone(), r.when)).collect()
 }
 
 fn save_recent_with(mine: &mut Vec<Recent>, all: bool) {
     if test_run() {
         return;
     }
-    let lock = lock_files();
-    save_recent_locked(mine, all, lock);
+    SAVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _other_windows_wait = lock_files();
+    let mut seen = RECENT_SEEN.lock().unwrap();
+    // what this window has seen is what is on the disk: not written (a full drive, the file held
+    // by a backup), the old entries there stay unseen-for-new and the next save tries again
+    if let Some((list, _, written)) = write_recent(mine, all, &mut seen) {
+        if written {
+            *seen = seen_of(&list);
+        }
+        *mine = list;
+    }
 }
 
-fn save_recent_locked(mine: &mut Vec<Recent>, all: bool, _other_windows_wait: Option<FilesLock>) {
-    let mut seen = RECENT_SEEN.lock().unwrap();
+/// Merges `mine` with the list on the disk and writes it: the merged list, when it was last
+/// cleared and whether it was written. None: the one on the disk could not be read.
+fn write_recent(mine: &[Recent], all: bool, seen: &mut Vec<(String, u64)>) -> Option<(Vec<Recent>, u64, bool)> {
     use std::sync::atomic::Ordering::Relaxed;
     let (mut list, cleared) = if all {
         // the other windows drop what they had from before
         let now = unix_now();
         CLEARED_HERE.store(now, Relaxed);
-        (mine.clone(), now)
+        (mine.to_vec(), now)
     } else {
         // never written over a list that could not be read: the other windows would take what is
         // missing in it for removed. The next save tries again
-        let Some((disk, cleared)) = read_recent() else { return };
+        let (disk, cleared) = read_recent()?;
         // (no file at all, deleted by hand: nobody removed the entries one by one)
         if disk.is_empty() && !recent_path().exists() {
             seen.clear();
         }
         let now = unix_now();
         let cleared = past(cleared, now).max(past(CLEARED_HERE.load(Relaxed), now));
-        (merge_recent(mine, &disk, cleared, &seen, &FORGOTTEN.lock().unwrap()), cleared)
+        (merge_recent(mine, &disk, cleared, seen, &FORGOTTEN.lock().unwrap()), cleared)
     };
     trim_recent(&mut list);
     let mut t = String::new();
@@ -729,12 +788,8 @@ fn save_recent_locked(mine: &mut Vec<Recent>, all: bool, _other_windows_wait: Op
     }
     // always on the disk before it replaces the old one: a power cut right after must not leave
     // the history empty
-    // what this window has seen is what is on the disk: not written (a full drive, the file held
-    // by a backup), the old entries there stay unseen-for-new and the next save tries again
-    if write_atomic(&recent_path(), t.as_bytes(), true) {
-        *seen = seen_of(&list);
-    }
-    *mine = list;
+    let written = write_atomic(&recent_path(), t.as_bytes(), true);
+    Some((list, cleared, written))
 }
 
 /// A time noted while the clock was wrong (well in the future) counts as none: until it comes, no
@@ -834,6 +889,62 @@ mod tests {
         let disk = "# Gimbo Viewer\nlang=2\nfilmstrip=1\nkey.rotate=51\nkey.flip=46\n";
         let out = super::merge_text(base, mine, disk);
         assert_eq!(out, "# Gimbo Viewer\nlang=2\nfilmstrip=0\nkey.flip=46\n");
+    }
+
+    #[test]
+    fn a_save_in_the_background_hides_nothing_from_the_next_one() {
+        let r = |p: &str, when: u64| super::Recent { path: p.into(), pos: 0.0, duration: 0.0, aid: 0, sid: 0, when };
+        let names = |l: &[super::Recent]| l.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        // this window knows a and b; another one added c and took b off the list
+        let mine = [r("a", 300), r("b", 100)];
+        let seen = super::seen_of(&[r("a", 200), r("b", 100)]);
+        let disk = [r("c", 250), r("a", 200)];
+        let list = super::merge_recent(&mine, &disk, 0, &seen, &[]);
+        assert_eq!(names(&list), ["a", "c"]);
+        // the window's own list is still the old one when it saves in full
+        let seen = super::seen_behind(&list, &mine, &seen);
+        let next = super::merge_recent(&mine, &list, 0, &seen, &[]);
+        assert_eq!(names(&next), ["a", "c"]);
+        // or it takes over what the save found: a film another window went on with, further on
+        let mut far = r("a", 400);
+        far.pos = 3000.0;
+        let list = [far, r("c", 250)];
+        let taken = super::merge_recent(&[r("neu", 500), r("a", 300)], &list, 0, &super::seen_of(&[r("a", 300)]), &[]);
+        assert_eq!(names(&taken), ["neu", "a", "c"]);
+        assert_eq!(super::resume_pos(&taken, "a"), Some(3000.0));
+        // and with that as seen the entry that is new here is not taken for a removed one
+        let next = super::merge_recent(&taken, &list, 0, &super::seen_of(&list), &[]);
+        assert_eq!(names(&next), ["neu", "a", "c"]);
+    }
+
+    #[test]
+    fn a_key_given_twice_belongs_to_one_action() {
+        use crate::keys::{decode, index, keys_of, owner};
+        let q = decode("51").unwrap();
+        let load = |t: &str| {
+            let mut s = Settings::parse(t);
+            crate::keys::one_action_each(&mut s);
+            s
+        };
+        // two windows gave Q away, each to another action: the second has its own key back
+        let twice = "key.rotate=51\nkey.flip=51\n";
+        let s = load(twice);
+        let (rotate, flip) = (index("rotate").unwrap(), index("flip").unwrap());
+        assert_eq!(owner(&s, q), Some(rotate));
+        assert_eq!(keys_of(&s, flip), [decode("48").unwrap()]);
+        // an own key counts more than another action's default
+        let s = load("key.flip=52\n");
+        assert_eq!(owner(&s, decode("52").unwrap()), Some(flip));
+        // a switched-off action does not hold the key of one that is on
+        let s = load("key.rotate=51\nkey.flip=51\nkeys_off=rotate\n");
+        assert_eq!(owner(&s, q), Some(flip));
+        // no key on purpose stays so, and nothing given stays nothing
+        let s = load("key.flip=\n");
+        assert!(keys_of(&s, flip).is_empty());
+        assert!(load("").keys.is_empty());
+        // the next save writes it down
+        let out = super::merge_text(&Settings::parse(twice).to_text(), &load(twice).to_text(), twice);
+        assert!(out.contains("key.rotate=51\n") && out.contains("key.flip=48\n"), "{out}");
     }
 
     #[test]

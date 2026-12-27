@@ -1325,6 +1325,10 @@ impl App {
         gr.max = (total - view_h).max(0.0);
         gr.cols = cols;
         gr.rows_visible = ((view_h / (tile + gap)) as usize).max(1);
+        let step = tile + gap;
+        let to = gr.place.follow(&tiles, cols, step, gr.scroll).clamp(0.0, gr.max);
+        let followed = to != gr.scroll && !gr.reveal;
+        gr.scroll = to;
         if gr.reveal {
             gr.reveal = false;
             if let Some(&(_, _, ty)) = tiles.iter().find(|t| t.0 == gr.sel) {
@@ -1336,6 +1340,8 @@ impl App {
             }
         }
         gr.scroll = gr.scroll.clamp(0.0, gr.max);
+        gr.place.note(&tiles, cols, step, gr.scroll, followed, total);
+        gr.sel_shown = tiles.iter().find(|t| t.0 == gr.sel).is_none_or(|t| t.2 + tile > gr.scroll && t.2 < gr.scroll + view_h);
         // of equal files some went elsewhere: what is chosen has a tile
         if gr.dupes.is_some()
             && !order.contains(&gr.sel)

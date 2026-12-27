@@ -233,6 +233,43 @@ pub struct Grid {
     pub rows_visible: usize,
     /// the month groups of the last frame, with the list's fingerprint they were made from
     pub months: Option<(u64, Vec<(String, String, Vec<usize>)>)>,
+    /// what stands at the top, to stay there when the window or the tiles get another size
+    pub place: Place,
+    /// the chosen tile was in view in the last frame
+    pub sel_shown: bool,
+}
+
+/// The tile at the top of the overview, and the layout it was seen in.
+#[derive(Default, Clone, Copy)]
+pub struct Place {
+    file: usize,
+    /// how far that tile is scrolled out (in tiles; below zero: free room above it)
+    out: f32,
+    scroll: f32,
+    total: f32,
+    layout: (usize, f32),
+}
+
+impl Place {
+    /// Where to scroll to in this layout (`tiles`: list index, x, y; `step`: from row to row):
+    /// another number of columns or tile size keeps the same file at the top.
+    pub fn follow(&self, tiles: &[(usize, f32, f32)], cols: usize, step: f32, scroll: f32) -> f32 {
+        if self.layout == (cols, step) || self.layout.0 == 0 || scroll != self.scroll || scroll <= 0.0 {
+            return scroll;
+        }
+        tiles.iter().find(|t| t.0 == self.file).map_or(scroll, |t| t.2 + self.out * step)
+    }
+
+    /// Remembers what this frame shows at its top. While only the layout changes the file stays
+    /// the same one: taken anew each time, a window dragged wider would move up row by row.
+    pub fn note(&mut self, tiles: &[(usize, f32, f32)], cols: usize, step: f32, scroll: f32, followed: bool, total: f32) {
+        if !followed && (scroll != self.scroll || total != self.total)
+            && let Some(t) = tiles.iter().find(|t| t.2 + step > scroll)
+        {
+            (self.file, self.out) = (t.0, (scroll - t.2) / step);
+        }
+        (self.scroll, self.total, self.layout) = (scroll, total, (cols, step));
+    }
 }
 
 /// The tile to choose once the one of `sel` is gone: the next that is still shown, else the one
@@ -1478,7 +1515,7 @@ impl App {
             self.toggle_pause();
         }
         self.held = None;
-        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, scanning: false, order: Vec::new(), cells: Vec::new(), cols: 1, rows_visible: 1, months: None });
+        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, scanning: false, order: Vec::new(), cells: Vec::new(), cols: 1, rows_visible: 1, months: None, place: Place::default(), sel_shown: true });
         self.redraw();
     }
 
@@ -1510,8 +1547,9 @@ impl App {
         if v != self.s.grid_size {
             self.s.grid_size = v;
             self.s.save();
+            // (scrolled away from it, the view stays where it is)
             if let Some(gr) = &mut self.grid {
-                gr.reveal = true;
+                gr.reveal = gr.sel_shown;
             }
             self.redraw();
         }
@@ -6484,6 +6522,53 @@ mod turn_tests {
         assert!(near(same_place((0.0, 0.0), &turn_matrix(1, false), &up), (1.0, 0.0)));
         assert!(near(same_place((1.0, 0.0), &up, &turn_matrix(1, false)), (0.0, 0.0)));
         assert!(near(same_place((0.1, 0.3), &turn_matrix(0, true), &up), (0.9, 0.3)));
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::{Place, next_tile};
+
+    fn tiles(n: usize, cols: usize, step: f32) -> Vec<(usize, f32, f32)> {
+        (0..n).map(|i| (i, (i % cols) as f32 * step, 8.0 + (i / cols) as f32 * step)).collect()
+    }
+
+    #[test]
+    fn the_overview_stays_at_its_place() {
+        let mut p = Place::default();
+        let (t5, total) = (tiles(5000, 5, 160.0), 160_100.0);
+        let mut scroll = p.follow(&t5, 5, 160.0, 0.0);
+        p.note(&t5, 5, 160.0, scroll, false, total);
+        // scrolled to file 2500 with the wheel
+        scroll = 8.0 + 500.0 * 160.0;
+        p.note(&t5, 5, 160.0, scroll, false, total);
+        // wider step by step, with frames in between: always the row of that file
+        for cols in [6usize, 7, 9, 12, 7, 5] {
+            let step = 150.0 + cols as f32;
+            let t = tiles(5000, cols, step);
+            let to = p.follow(&t, cols, step, scroll);
+            p.note(&t, cols, step, to, to != scroll, step * 1000.0);
+            p.note(&t, cols, step, to, false, step * 1000.0);
+            scroll = to;
+            let top = t.iter().find(|t| t.2 + step > scroll + 1.0).unwrap().0;
+            assert_eq!(top, 2500 / cols * cols, "{cols}");
+        }
+        // at the very top it stays at the top
+        p.note(&t5, 5, 160.0, 0.0, false, total);
+        assert_eq!(p.follow(&tiles(5000, 9, 90.0), 9, 90.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn after_deleting_the_next_tile_is_chosen() {
+        // of four files the overview shows 0 and 3, then 1 and 2 (equal files)
+        let order = [0, 3, 1, 2];
+        assert_eq!(next_tile(&order, 0, |i| i != 0), Some(3));
+        // the pair of 0 is gone from view with it
+        assert_eq!(next_tile(&order, 0, |i| i == 1 || i == 2), Some(1));
+        assert_eq!(next_tile(&order, 2, |i| i != 2), Some(1));
+        assert_eq!(next_tile(&order, 1, |i| i == 0 || i == 3), Some(3));
+        assert_eq!(next_tile(&order, 0, |_| false), None);
+        assert_eq!(next_tile(&[], 0, |_| true), None);
     }
 }
 

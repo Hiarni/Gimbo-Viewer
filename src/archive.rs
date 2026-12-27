@@ -415,7 +415,13 @@ pub fn walk(dir: &Path, archive: &Path) -> Vec<Entry> {
             if name.starts_with('.') || name == "__MACOSX" || name.eq_ignore_ascii_case("thumbs.db") {
                 continue;
             }
-            if p.is_dir() {
+            // links from the archive are not followed: they can lead out of its folder (to the
+            // user's own files, to another computer) or round in circles without end
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_symlink() {
+                continue;
+            }
+            if t.is_dir() {
                 stack.push(p);
                 continue;
             }
@@ -425,7 +431,7 @@ pub fn walk(dir: &Path, archive: &Path) -> Vec<Entry> {
                 continue;
             }
             let keep = if only_pics { entry.kind.is_image() } else { entry.kind != Kind::Other };
-            if keep && found.len() < 20_000 {
+            if keep && found.len() < MAX_ENTRIES {
                 let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().to_lowercase();
                 found.push((util::wide(rel), entry));
             }
@@ -564,6 +570,24 @@ mod tests {
         let junk = d.join("muell.zip");
         std::fs::write(&junk, [0x13u8; 2048]).unwrap();
         assert!(may_unpack(&junk, &d, 0).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn links_in_an_archive_are_not_followed() {
+        let d = util::test_dir("gimbo-walk-links");
+        let _ = std::fs::remove_dir_all(&d);
+        let inside = d.join("innen");
+        std::fs::create_dir_all(inside.join("ordner")).unwrap();
+        std::fs::write(inside.join("ordner").join("bild.jpg"), b"x").unwrap();
+        std::fs::write(d.join("fremd.jpg"), b"x").unwrap();
+        // (making links needs a right: without it only the plain file is looked at)
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let _ = symlink_dir(".", inside.join("a"));
+        let _ = symlink_dir(".", inside.join("b"));
+        let _ = symlink_file(d.join("fremd.jpg"), inside.join("fremd.jpg"));
+        let found = walk(&inside, Path::new("t.zip"));
+        assert_eq!(found.iter().map(|e| util::file_name(&e.path)).collect::<Vec<_>>(), ["bild.jpg"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

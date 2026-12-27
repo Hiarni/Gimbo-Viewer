@@ -428,6 +428,14 @@ pub struct Track {
     pub samplerate: i64,
 }
 
+impl Play {
+    /// A damaged picture mpv takes for one: at its end (a good one repeats and never gets there)
+    /// without ever having shown anything.
+    fn shows_nothing(&self) -> bool {
+        self.still && self.loaded && self.eof && self.dw == 0
+    }
+}
+
 #[derive(Default)]
 pub struct Play {
     /// the last subtitle track's number before the first one was added by hand
@@ -4200,6 +4208,11 @@ impl App {
         for e in events {
             self.on_mpv_event(e);
         }
+        // (after all that had come in: the size of a good one may be the last of it)
+        if self.mode == Mode::Player && self.mpv_loads == 0 && self.play.shows_nothing() {
+            util::trace("mpv zeigt kein Bild");
+            self.fail(tx("Dieses Bildformat kann nicht gelesen werden", "This picture format cannot be read").into());
+        }
         self.sync_taskbar();
     }
 
@@ -6756,6 +6769,16 @@ mod boost_tests {
 #[cfg(test)]
 mod turn_tests {
     use super::{same_place, turn_matrix};
+
+    #[test]
+    fn only_a_picture_that_never_shows_counts_as_damaged() {
+        let play = |still, eof, dw| super::Play { still, loaded: true, eof, dw, ..Default::default() };
+        assert!(play(true, true, 0).shows_nothing());
+        // still being decoded; one that shows; a song at its end
+        assert!(!play(true, false, 0).shows_nothing());
+        assert!(!play(true, true, 100).shows_nothing());
+        assert!(!play(false, true, 0).shows_nothing());
+    }
 
     #[test]
     fn linked_zoom_shows_the_same_place_of_the_window() {

@@ -564,6 +564,11 @@ fn leftover(name: &str) -> bool {
 /// halfway, at worst a ".new" is left over, never a half copied program. On any error the old
 /// ones come back.
 fn swap_files(from: &Path, to: &Path) -> Result<(), String> {
+    // taken away since it was loaded (a virus scanner, an emptied cache): the old program stays
+    // whole instead of getting only the other half of the new one
+    if !from.join(OURS[0]).is_file() {
+        return Err(format!("{}: {}", OURS[0], tx("fehlt in den geladenen Dateien", "is missing from the loaded files")));
+    }
     let names: Vec<&str> = OURS.iter().copied().filter(|n| from.join(n).is_file()).collect();
     let new = |n: &str| to.join(format!("{n}.new"));
     let drop_new = || {
@@ -769,6 +774,16 @@ mod tests {
         assert_eq!(read(&to.join("GimboViewer.exe.old")), "alt");
         assert_eq!(read(&to.join("libmpv-2.dll")), "neu b");
         assert!(!to.join("GimboViewer.exe.new").exists() && !to.join("libmpv-2.dll.new").exists());
+        let _ = std::fs::remove_dir_all(to.parent().unwrap());
+    }
+
+    #[test]
+    fn swap_needs_the_program_itself() {
+        let (from, to) = folders("gimbo-swap-half");
+        std::fs::write(from.join("libmpv-2.dll"), "neu b").unwrap();
+        std::fs::write(to.join("libmpv-2.dll"), "alt b").unwrap();
+        assert!(swap_files(&from, &to).is_err());
+        assert_eq!(read(&to.join("libmpv-2.dll")), "alt b");
         let _ = std::fs::remove_dir_all(to.parent().unwrap());
     }
 

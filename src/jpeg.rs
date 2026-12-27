@@ -55,10 +55,13 @@ fn find_orientation(tiff: &[u8]) -> Option<(usize, bool)> {
     let n = u16_at(ifd)? as usize;
     for i in 0..n.min(512) {
         let e = ifd + 2 + i * 12;
-        if u16_at(e)? == 0x0112 && u16_at(e + 2)? == 3 {
+        // (a few programs write it as a 32 bit number)
+        let kind = u16_at(e + 2)?;
+        if u16_at(e)? == 0x0112 && (kind == 3 || kind == 4) {
             // the value itself must be inside the block: a cut-off entry would be written past it
-            u16_at(e + 8)?;
-            return Some((e + 8, be));
+            let at = if kind == 4 && be { e + 10 } else { e + 8 };
+            u16_at(at)?;
+            return Some((at, be));
         }
     }
     None
@@ -224,6 +227,20 @@ fn add_orientation(data: &[u8], pos: usize, len: usize, o: u16) -> Option<Vec<u8
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn orientation_as_a_32_bit_number() {
+        for (start, entry) in [(&b"MM\0*\0\0\0\x08\0\x01"[..], &b"\x01\x12\0\x04\0\0\0\x01\0\0\0\x06"[..]), (&b"II*\0\x08\0\0\0\x01\0"[..], &b"\x12\x01\x04\0\x01\0\0\0\x06\0\0\0"[..])] {
+            let exif = [&b"Exif\0\0"[..], start, entry, &[0; 4]].concat();
+            let mut d = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, exif.len() as u8 + 2];
+            d.extend_from_slice(&exif);
+            d.extend_from_slice(&[0xFF, 0xDA, 0, 2]);
+            assert_eq!(super::orientation_tag(&d), Some(6));
+            // changed in place, not a second entry beside it
+            let t = super::with_orientation(&d, 3).unwrap();
+            assert_eq!((super::orientation_tag(&t), t.len()), (Some(3), d.len()));
+        }
+    }
+
     #[test]
     fn cut_off_orientation_entry_is_not_written() {
         // EXIF whose only entry ends right after its type: the value lies past the block

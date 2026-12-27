@@ -23,11 +23,6 @@ pub fn container_for(ext: &str) -> Option<GUID> {
     })
 }
 
-/// EXIF orientation of a JPEG file's bytes (1 when there is none).
-fn jpeg_orientation(data: &[u8]) -> u16 {
-    jpeg::orientation_tag(data).unwrap_or(1)
-}
-
 /// Writes next to the target first, then replaces it: a failure leaves the old file whole.
 fn replace_with(target: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = target.with_extension("gimbo-tmp");
@@ -66,7 +61,9 @@ fn swap_in(tmp: &Path, target: &Path) -> Result<(), String> {
 pub fn save_rotation(path: &Path, rot: u8, flip: bool, color: bool) -> Result<bool, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     if jpeg::is_jpeg(&data) {
-        let o = jpeg::turned(jpeg_orientation(&data), rot, flip);
+        // (named only in the XMP: what Windows reads there is what the view shows)
+        let now = jpeg::orientation_tag(&data).or_else(|| crate::decode::file_orientation(path)).unwrap_or(1);
+        let o = jpeg::turned(now, rot, flip);
         let out = jpeg::with_orientation(&data, o).ok_or_else(|| tx("JPEG-Aufbau nicht lesbar", "JPEG structure not readable").to_string())?;
         replace_with(path, &out)?;
         return Ok(true);
@@ -812,11 +809,11 @@ mod tests {
     #[test]
     fn orientation_from_file_bytes() {
         let plain = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x02];
-        assert_eq!(super::jpeg_orientation(&plain), 1);
+        assert_eq!(crate::jpeg::orientation_tag(&plain), None);
         let turned = crate::jpeg::with_orientation(&plain, 6).unwrap();
-        assert_eq!(super::jpeg_orientation(&turned), 6);
+        assert_eq!(crate::jpeg::orientation_tag(&turned), Some(6));
         let again = crate::jpeg::with_orientation(&turned, 3).unwrap();
-        assert_eq!(super::jpeg_orientation(&again), 3);
+        assert_eq!(crate::jpeg::orientation_tag(&again), Some(3));
         assert_eq!(again.len(), turned.len());
     }
 }

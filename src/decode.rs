@@ -346,6 +346,16 @@ pub(crate) fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
     q_u32(frame, "System.Photo.Orientation").map(|v| v as u16).filter(|v| (1..=8).contains(v)).unwrap_or(1)
 }
 
+/// The orientation the view shows a file in.
+pub(crate) fn file_orientation(path: &Path) -> Option<u16> {
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let w = WStr::new(path);
+        let dec = f.CreateDecoderFromFilename(w.p(), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        Some(orientation(&dec.GetFrame(0).ok()?))
+    }
+}
+
 fn container_name(g: &GUID) -> Option<&'static str> {
     let list: [(&GUID, &str); 11] = [
         (&GUID_ContainerFormatJpeg, "JPEG"),

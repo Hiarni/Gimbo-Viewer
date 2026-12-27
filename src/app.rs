@@ -391,6 +391,8 @@ pub struct Track {
 
 #[derive(Default)]
 pub struct Play {
+    /// the last subtitle track's number before the first one was added by hand
+    pub subs_before: Option<i64>,
     pub loaded: bool,
     /// put out by the media key Stop: "Play" loads the file again
     pub stopped: bool,
@@ -778,6 +780,8 @@ pub struct App {
     pub pip_rect: Option<windows::Win32::Foundation::RECT>,
     /// the window is down in the taskbar
     pub minimized: bool,
+    /// names of the subtitle files mpv is reading
+    pub sub_adding: std::collections::VecDeque<String>,
     pub saved_style: isize,
     pub first_media: bool,
     pub user_sized: bool,
@@ -915,6 +919,23 @@ const LOAD_REPLY: u64 = 0x4C4F_4144;
 /// a still of the video written for the clipboard, or to keep
 const FRAME_COPY_REPLY: u64 = 0x4652_4331;
 const FRAME_SAVE_REPLY: u64 = 0x4652_5331;
+const SUB_REPLY: u64 = 0x5355_4231;
+
+/// The subtitle track to remember for a film: one added by hand (`before`: the last number until
+/// then) is not there the next time, asking for its number would show none at all.
+fn own_track(sid: i64, before: Option<i64>) -> i64 {
+    if before.is_some_and(|b| sid > b) { 0 } else { sid }
+}
+
+/// The name a still is saved under, without the ending: a web address or a title may hold signs
+/// no file name can have.
+fn still_name(name: &str, url: bool, title: &str) -> String {
+    let s = if url { title.to_string() } else { Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() };
+    let s: String = s.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).take(120).collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let s = s.trim_end_matches(['.', ' ']);
+    if s.is_empty() { "Video".into() } else { s.into() }
+}
 pub const PROP_TIME: u64 = 1;
 const PROP_DURATION: u64 = 2;
 const PROP_PAUSE: u64 = 3;
@@ -1073,6 +1094,7 @@ impl App {
             saved_rect: None,
             pip_rect: None,
             minimized: false,
+            sub_adding: Default::default(),
             saved_style: 0,
             first_media: true,
             user_sized: false,
@@ -4219,6 +4241,11 @@ impl App {
             Event::CommandReply { id, error, result } => {
                 if id == FRAME_COPY_REPLY || id == FRAME_SAVE_REPLY {
                     self.frame_written(id, error >= 0);
+                } else if id == SUB_REPLY {
+                    if let Some(name) = self.sub_adding.pop_front() {
+                        let (text, icon) = if error >= 0 { (tx("Untertitel:", "Subtitles:"), '\u{E7F0}') } else { (tx("Untertitel nicht lesbar:", "Subtitles cannot be read:"), '\u{E783}') };
+                        self.osd_text(format!("{text} {name}"), icon);
+                    }
                 } else if id == LOAD_REPLY {
                     // every load gets exactly one answer, in the order sent: the last one names
                     // the file now wanted (a playlist file's entries come after it)
@@ -4636,7 +4663,7 @@ impl App {
         let subs: Vec<&Track> = t.iter().filter(|t| t.kind == "sub").collect();
         let aid = if audio.len() > 1 { audio.iter().find(|t| t.selected).map(|t| t.id).unwrap_or(0) } else { 0 };
         let sid = if subs.is_empty() { 0 } else { subs.iter().find(|t| t.selected).map(|t| t.id).unwrap_or(-1) };
-        (aid, sid)
+        (aid, own_track(sid, self.play.subs_before))
     }
 
     /// B: start of the loop, then its end, then off.
@@ -4679,14 +4706,14 @@ impl App {
         let Some(m) = &self.mpv else { return };
         let dir = match self.s.frame_dir {
             1 => util::desktop_dir(),
-            2 => self.home_of(c).parent().map(Path::to_path_buf).unwrap_or_else(util::desktop_dir),
+            2 if c.url.is_none() => self.home_of(c).parent().map(Path::to_path_buf).unwrap_or_else(util::desktop_dir),
             _ => util::pictures_dir().join("Gimbo Viewer"),
         };
         if std::fs::create_dir_all(&dir).is_err() {
             self.osd(tx("Zielordner nicht beschreibbar", "Target folder is not writable"), '\u{E783}');
             return;
         }
-        let stem = Path::new(&c.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Video".into());
+        let stem = still_name(&c.name, c.url.is_some(), if self.play.title.starts_with("http") { "" } else { &self.play.title });
         let at = util::fmt_time(self.play.time).replace(':', "-");
         let mut path = dir.join(format!("{stem} {at}.png"));
         let mut n = 2;
@@ -4713,7 +4740,10 @@ impl App {
                 unsafe {
                     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
                 }
-                Read::Copied(win::dib_of(p, 0, false, false), true, seq)
+                let d = win::dib_of(p, 0, false, false);
+                // (only on its way to the clipboard)
+                let _ = std::fs::remove_file(p);
+                Read::Copied(d, true, seq)
             });
         } else {
             self.osd_text(format!("{} {}", tx("Gespeichert:", "Saved:"), path.to_string_lossy()), '\u{E74E}');
@@ -4859,6 +4889,9 @@ impl App {
         }
         self.slideshow = Some(made_full);
         unsafe {
+            // the screen stays on, as with a film
+            use windows::Win32::System::Power::*;
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
             let _ = SetTimer(Some(self.hwnd), TIMER_SLIDE, (self.s.slide_secs * 1000.0) as u32, None);
         }
         self.osd_text(format!("{} · {} s · {}", tx("Diashow", "Slideshow"), trim_secs(self.s.slide_secs), tx("Esc beendet", "Esc ends")), '\u{E786}');
@@ -4867,6 +4900,8 @@ impl App {
     pub fn stop_slideshow(&mut self) {
         let Some(made_full) = self.slideshow.take() else { return };
         unsafe {
+            use windows::Win32::System::Power::*;
+            SetThreadExecutionState(ES_CONTINUOUS);
             let _ = KillTimer(Some(self.hwnd), TIMER_SLIDE);
         }
         if made_full && self.fullscreen {
@@ -5388,8 +5423,12 @@ impl App {
             return false;
         }
         let Some(m) = &self.mpv else { return false };
-        m.command(&["sub-add", &p.to_string_lossy(), "select"]);
-        self.osd_text(format!("{} {}", tx("Untertitel:", "Subtitles:"), util::file_name(p)), '\u{E7F0}');
+        if self.play.subs_before.is_none() {
+            self.play.subs_before = Some(self.play.tracks.iter().filter(|t| t.kind == "sub").map(|t| t.id).max().unwrap_or(0));
+        }
+        // said once mpv has read it (or not)
+        m.command_reply(SUB_REPLY, &["sub-add", &p.to_string_lossy(), "select"]);
+        self.sub_adding.push_back(util::file_name(p));
         true
     }
 
@@ -5693,6 +5732,8 @@ impl App {
         self.leave_current();
         self.drop_checksum();
         if self.turning.is_some() || self.saving_as.is_some() {
+            // (Windows does not wait that long when it shuts down: the rest is safe before)
+            self.save_state();
             if let Some(m) = &self.mpv {
                 m.set_flag("pause", true);
             }
@@ -5701,6 +5742,11 @@ impl App {
         if swap {
             crate::update::apply_staged(&self.upd);
         }
+        self.save_state();
+    }
+
+    /// The history, the settings and the window's place.
+    fn save_state(&mut self) {
         settings::save_recent(&mut self.recent, false);
         // in full screen or picture in picture: the place from before counts, not the corner
         let before = if self.pip.is_some() { self.pip.as_ref() } else { self.saved_place.as_ref() };
@@ -6594,6 +6640,28 @@ mod turn_tests {
         assert!(near(same_place((0.0, 0.0), &turn_matrix(1, false), &up), (1.0, 0.0)));
         assert!(near(same_place((1.0, 0.0), &up, &turn_matrix(1, false)), (0.0, 0.0)));
         assert!(near(same_place((0.1, 0.3), &turn_matrix(0, true), &up), (0.9, 0.3)));
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::{own_track, still_name};
+
+    #[test]
+    fn stills_get_a_name_windows_takes() {
+        assert_eq!(still_name("Urlaub 2026.mkv", false, "x"), "Urlaub 2026");
+        assert_eq!(still_name("https://www.youtube.com/watch?v=abc", true, "Wien: Teil 1/2?"), "Wien Teil 1 2");
+        assert_eq!(still_name("https://www.youtube.com/watch?v=abc", true, ""), "Video");
+        assert_eq!(still_name("https://x", true, "Und dann ..."), "Und dann");
+        assert_eq!(still_name("https://x", true, &"ä".repeat(500)).chars().count(), 120);
+    }
+
+    #[test]
+    fn subtitles_added_by_hand_are_not_remembered() {
+        assert_eq!(own_track(2, None), 2);
+        assert_eq!(own_track(2, Some(1)), 0);
+        assert_eq!(own_track(1, Some(1)), 1);
+        assert_eq!(own_track(-1, Some(1)), -1);
     }
 }
 

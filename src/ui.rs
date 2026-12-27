@@ -4706,6 +4706,17 @@ impl App {
         self.osd_text(format!("{} {p} %", tx("Größe der Oberfläche:", "Interface size:")), '\u{E8E9}');
     }
 
+    /// Every picture is read anew, the one shown keeps its turn and its place in the window.
+    fn read_pictures_again(&mut self) {
+        self.pics.clear();
+        self.crop_mode = false;
+        self.crop = None;
+        if let Some(p) = self.cur.as_ref().filter(|_| self.mode == Mode::Picture).map(|c| c.path.clone()) {
+            self.request(&p, true, true);
+            self.prefetch();
+        }
+    }
+
     pub fn apply_settings(&mut self, before: &Settings) {
         let s = self.s.clone();
         if s.lang != before.lang {
@@ -4727,10 +4738,7 @@ impl App {
             crate::decode::LIVE_PHOTOS.store(s.live_photos, std::sync::atomic::Ordering::Relaxed);
             if s.live_photos {
                 // the pictures read so far were not looked at: read them again
-                self.pics.clear();
-                if self.mode == Mode::Picture {
-                    self.reload_current();
-                }
+                self.read_pictures_again();
             } else if !self.live_playing() {
                 self.live = None;
             }
@@ -4749,7 +4757,10 @@ impl App {
         }
         if s.vol_max != before.vol_max {
             if self.play.volume > s.vol_max as f64 {
+                // (turning the volume ends the silence, this does not)
+                let muted = std::mem::take(&mut self.play.muted);
                 self.set_volume(s.vol_max as f64);
+                self.play.muted = muted;
             }
         }
         if s.on_top != before.on_top {
@@ -4759,6 +4770,8 @@ impl App {
             if s.watch_folder {
                 if let Some(d) = self.list_dir.clone() {
                     self.watch(&d);
+                    // what changed while nobody looked
+                    self.list_in_background(d, true);
                 }
             } else {
                 self.stop_watching();
@@ -4794,12 +4807,22 @@ impl App {
             self.prefetch();
         }
         if s.color_manage != before.color_manage {
-            self.pics.clear();
-            if let Some(c) = self.cur.clone() {
-                if self.mode == Mode::Picture {
-                    self.show_entry(crate::media::entry_for(&c.path));
-                }
+            if let Some(c) = &mut self.compare {
+                (c.bmp, c.asked_again) = (None, false);
             }
+            self.read_pictures_again();
+        }
+        // what was turned off (or on) for the kind of file shown counts for this one as well
+        let c = self.cur.as_ref().filter(|c| c.url.is_none());
+        let again = c.is_some_and(|c| match c.kind {
+            Kind::Model => s.models != before.models,
+            Kind::Archive => s.archives != before.archives,
+            Kind::Doc if util::ext_lower(&c.path) == "pdf" => s.pdf_own != before.pdf_own || (!s.pdf_own && s.preview_handlers != before.preview_handlers),
+            Kind::Doc | Kind::Other => s.preview_handlers != before.preview_handlers,
+            _ => false,
+        });
+        if again && self.mode != Mode::Player {
+            self.reload_current();
         }
         self.s.save();
         self.redraw();

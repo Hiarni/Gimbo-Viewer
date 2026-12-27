@@ -100,6 +100,18 @@ fn options() -> Vec<(&'static str, String)> {
     .collect()
 }
 
+/// Closes the file open in the player.
+fn close(m: &Mpv) {
+    m.command_wait(&["stop"]);
+    // take the end of the file off the queue, or the next load would read it as its own
+    let until = util::now() + 0.5;
+    while util::now() < until {
+        if matches!(m.wait_event(0.05), Some(Event::EndFile { .. })) {
+            break;
+        }
+    }
+}
+
 fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32) {
     let mut player: Option<(Mpv, SwRender)> = None;
     let mut loaded: Option<PathBuf> = None;
@@ -123,14 +135,7 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
         if let_go {
             loaded = None;
             if std::mem::take(&mut open) {
-                m.command_wait(&["stop"]);
-                // take the end of the file off the queue, or the next load would read it as its own
-                let until = util::now() + 0.5;
-                while util::now() < until {
-                    if matches!(m.wait_event(0.05), Some(Event::EndFile { .. })) {
-                        break;
-                    }
-                }
+                close(m);
             }
             if req.path.as_os_str().is_empty() {
                 continue;
@@ -138,6 +143,10 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Option<Frame>>>, h: isize, msg: u32)
         }
         let t0 = util::now();
         if loaded.as_ref() != Some(&req.path) {
+            // (the file before: its end, or a load that took too long, is not this one's)
+            if std::mem::take(&mut open) {
+                close(m);
+            }
             sw.reset_ready();
             let p = req.path.to_string_lossy().into_owned();
             let start = format!("start={:.2}", req.t);

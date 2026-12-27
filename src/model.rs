@@ -343,10 +343,72 @@ fn stl(b: &[u8]) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
     Some((pos, idx))
 }
 
+/// Cuts a face with any number of corners into triangles. A fan from its first corner is right
+/// only for a bulging one; one with a notch (a U, a frame cut open) is cut ear by ear. `work`
+/// limits that over the whole file: a crafted one would otherwise take hours.
+fn cut_face(face: &[u32], pos: &[[f32; 3]], idx: &mut Vec<u32>, work: &mut u64) {
+    let fan = |rest: &[u32], idx: &mut Vec<u32>| {
+        for k in 1..rest.len().saturating_sub(1) {
+            idx.extend_from_slice(&[rest[0], rest[k], rest[k + 1]]);
+        }
+    };
+    let n = face.len();
+    if n < 4 || *work < n as u64 || face.iter().any(|&i| i as usize >= pos.len()) {
+        return fan(face, idx);
+    }
+    *work -= n as u64;
+    let p = |i: usize| pos[face[i] as usize].map(f64::from);
+    // the face's normal (Newell); seen along its largest part the face is flat
+    let mut m = [0f64; 3];
+    for i in 0..n {
+        let (a, b) = (p(i), p((i + 1) % n));
+        for k in 0..3 {
+            let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+            m[k] += (a[u] - b[u]) * (a[v] + b[v]);
+        }
+    }
+    let k = (0..3).max_by(|&a, &b| m[a].abs().total_cmp(&m[b].abs())).unwrap_or(2);
+    if !m[k].is_finite() || m[k] == 0.0 {
+        return fan(face, idx);
+    }
+    let (u, v) = if m[k] > 0.0 { ((k + 1) % 3, (k + 2) % 3) } else { ((k + 2) % 3, (k + 1) % 3) };
+    let q: Vec<[f64; 2]> = (0..n).map(|i| [p(i)[u], p(i)[v]]).collect();
+    let turn = |a: usize, b: usize, c: usize| (q[b][0] - q[a][0]) * (q[c][1] - q[a][1]) - (q[b][1] - q[a][1]) * (q[c][0] - q[a][0]);
+    // (rounding: a corner that is nearly straight does not count as a notch)
+    let tiny = m[k].abs() * 1e-9;
+    if (0..n).all(|i| turn(i, (i + 1) % n, (i + 2) % n) >= -tiny) {
+        return fan(face, idx);
+    }
+    let mut left: Vec<usize> = (0..n).collect();
+    let mut at = 0;
+    let mut tried = 0;
+    while left.len() > 3 && tried < left.len() && *work > left.len() as u64 {
+        let l = left.len();
+        let (a, b, c) = (left[(at + l - 1) % l], left[at % l], left[(at + 1) % l]);
+        *work -= l as u64;
+        let ear = turn(a, b, c) > 0.0 && !left.iter().any(|&i| i != a && i != b && i != c && turn(a, b, i) >= 0.0 && turn(b, c, i) >= 0.0 && turn(c, a, i) >= 0.0);
+        if ear {
+            idx.extend_from_slice(&[face[a], face[b], face[c]]);
+            left.remove(at % l);
+            tried = 0;
+        } else {
+            tried += 1;
+            at += 1;
+        }
+        at %= left.len();
+    }
+    let rest: Vec<u32> = left.iter().map(|&i| face[i]).collect();
+    fan(&rest, idx);
+}
+
+/// Corners looked at while cutting faces, over a whole file.
+const CUT_WORK: u64 = 500_000_000;
+
 fn obj(text: &str) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
     let mut pos: Vec<[f32; 3]> = Vec::new();
     let mut idx = Vec::new();
     let mut face: Vec<u32> = Vec::new();
+    let mut work = CUT_WORK;
     // a line ending in a backslash goes on in the next one
     let joined;
     let text = if text.contains('\\') {
@@ -376,9 +438,7 @@ fn obj(text: &str) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
                     }
                     face.push(i as u32);
                 }
-                for k in 1..face.len().saturating_sub(1) {
-                    idx.extend_from_slice(&[face[0], face[k], face[k + 1]]);
-                }
+                cut_face(&face, &pos, &mut idx, &mut work);
             }
             _ => {}
         }
@@ -443,6 +503,7 @@ fn ply(b: &[u8]) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
     }
     let mut pos = Vec::new();
     let mut idx = Vec::new();
+    let mut work = CUT_WORK;
     let mut words = if format == "a" { Some(std::str::from_utf8(&b[body..]).ok()?.split_ascii_whitespace()) } else { None };
     let mut o = body;
     for (name, count, props) in &elems {
@@ -469,9 +530,7 @@ fn ply(b: &[u8]) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
                             f.push(val(ty)? as u32);
                         }
                         if name == "face" && (pname == "vertex_indices" || pname == "vertex_index") {
-                            for k in 1..n.saturating_sub(1) {
-                                idx.extend_from_slice(&[f[0], f[k], f[k + 1]]);
-                            }
+                            cut_face(&f, &pos, &mut idx, &mut work);
                         }
                     }
                     None => {
@@ -1146,6 +1205,39 @@ mod tests {
         assert_eq!((p.len(), i.len()), (3, 3));
         // the size as in the file: X × Y × Z
         assert_eq!(build("STL", p, i, true, &|| true).unwrap().unwrap().dims, [100.0, 50.0, 10.0]);
+    }
+    #[test]
+    fn a_notched_face_keeps_its_notch() {
+        let u = [[0, 0], [3, 0], [3, 3], [2, 3], [2, 1], [1, 1], [1, 3], [0, 3]];
+        // lying in each plane, and wound both ways
+        for turned in 0..3 {
+            for back in [false, true] {
+                let mut t = String::new();
+                for [x, y] in u {
+                    let mut p = [x, y, 0];
+                    p.rotate_right(turned);
+                    t += &format!("v {} {} {}\n", p[0], p[1], p[2]);
+                }
+                t += if back { "f 8 7 6 5 4 3 2 1\n" } else { "f 1 2 3 4 5 6 7 8\n" };
+                let (_, idx) = obj(&t).unwrap();
+                assert_eq!(idx.len(), 18);
+                let mut area = 0.0;
+                for f in idx.chunks_exact(3) {
+                    let [a, b, c] = [f[0], f[1], f[2]].map(|i| u[i as usize].map(|v| v as f64));
+                    let s = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                    area += s(a, b, c).abs() / 2.0;
+                    let q = [1.9, 2.5];
+                    let side = [s(a, b, q), s(b, c, q), s(c, a, q)];
+                    assert!(side.iter().any(|v| *v > 0.0) && side.iter().any(|v| *v < 0.0), "{f:?}");
+                }
+                assert_eq!(area, 7.0);
+            }
+        }
+        // no end of corners: a fan once the work is used up
+        let many: Vec<u32> = (0..8).collect();
+        let (mut idx, mut work) = (Vec::new(), 0);
+        cut_face(&many, &[[0.0; 3]; 8], &mut idx, &mut work);
+        assert_eq!(idx.len(), 18);
     }
     #[test]
     fn obj_comments_and_long_lines() {

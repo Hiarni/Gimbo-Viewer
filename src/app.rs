@@ -5199,6 +5199,9 @@ impl App {
                     list.push(media::entry_for(&p));
                 }
             }
+            // a folder and a file out of it: that file once
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|e| seen.insert(e.path.clone()));
             let _ = tx.send((key, list));
             unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));

@@ -36,8 +36,10 @@ pub fn find(files: Vec<(PathBuf, u64)>, stop: Arc<AtomicBool>, id: u64, out: Sen
 pub fn groups(files: Vec<(PathBuf, u64)>, stop: &AtomicBool) -> Option<Found> {
     let stopped = || stop.load(Ordering::Relaxed);
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    // (a file named twice is not its own double: deleting "one of them" would delete the only one)
+    let mut seen = std::collections::HashSet::new();
     for (p, s) in files {
-        if s > 0 {
+        if s > 0 && seen.insert(p.clone()) {
             by_size.entry(s).or_default().push(p);
         }
     }
@@ -116,6 +118,16 @@ mod tests {
         assert_eq!(crate::update::sha256_file(&f, &|| asked.fetch_add(1, Ordering::Relaxed) >= 2), None);
         assert_eq!(asked.load(Ordering::Relaxed), 3);
         assert_eq!(crate::update::sha256_file(&f, &|| false).map(|s| s.len()), Some(64));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_is_not_its_own_double() {
+        let d = crate::util::test_dir("gimbo-dupes-self");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a.bin");
+        std::fs::write(&f, b"inhalt").unwrap();
+        assert!(groups(vec![(f.clone(), 6), (f.clone(), 6)], &AtomicBool::new(false)).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

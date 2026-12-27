@@ -162,7 +162,11 @@ fn build(format: &'static str, mut pos: Vec<[f32; 3]>, mut idx: Vec<u32>, z_up: 
     for p in &mut pos {
         *p = [p[0] / r, p[1] / r, p[2] / r];
     }
-    let dims = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    let mut dims = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    // told as the file has them: X × Y × Z, the height last
+    if z_up {
+        dims.swap(1, 2);
+    }
     // edges sharper than about 45° stay hard (CAD parts), the rest is smooth; very large
     // models are smoothed only (splitting costs time and memory there)
     let points = pos.len();
@@ -300,32 +304,39 @@ fn u32le(b: &[u8], o: usize) -> u32 {
 }
 
 fn stl(b: &[u8]) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
-    if b.len() >= 84 {
-        let n = u32le(b, 80) as usize;
-        if n > 0 && 84 + n.checked_mul(50)? == b.len() {
-            let mut pos = Vec::with_capacity(n * 3);
-            for t in 0..n {
-                let o = 84 + t * 50 + 12;
-                for v in 0..3 {
-                    let q = o + v * 12;
-                    pos.push([f32le(b, q), f32le(b, q + 4), f32le(b, q + 8)]);
-                }
+    // binary: a count and 50 bytes per triangle
+    let count = if b.len() >= 84 { u32le(b, 80) as usize } else { 0 };
+    let size = 84 + count.checked_mul(50)?;
+    let binary = || {
+        let mut pos = Vec::with_capacity(count * 3);
+        for t in 0..count {
+            let o = 84 + t * 50 + 12;
+            for v in 0..3 {
+                let q = o + v * 12;
+                pos.push([f32le(b, q), f32le(b, q + 4), f32le(b, q + 8)]);
             }
-            let idx = (0..pos.len() as u32).collect();
-            return Some((pos, idx));
         }
+        let idx = (0..pos.len() as u32).collect();
+        Some((pos, idx))
+    };
+    if count > 0 && size == b.len() {
+        return binary();
     }
-    // text STL: "vertex x y z" three times per facet
-    let text = std::str::from_utf8(b).ok()?;
+    // text STL: "vertex x y z" three times per facet (its name may be in any encoding)
+    let text = String::from_utf8_lossy(b);
     let mut pos = Vec::new();
     for line in text.lines() {
         let mut it = line.split_whitespace();
-        if it.next() == Some("vertex") {
+        if it.next().is_some_and(|w| w.eq_ignore_ascii_case("vertex")) {
             let v: Vec<f32> = it.take(3).filter_map(|s| s.parse().ok()).collect();
             if v.len() == 3 {
                 pos.push([v[0], v[1], v[2]]);
             }
         }
+    }
+    // binary with something after the triangles
+    if pos.is_empty() && count > 0 && size < b.len() {
+        return binary();
     }
     pos.truncate(pos.len() / 3 * 3);
     let idx = (0..pos.len() as u32).collect();
@@ -336,7 +347,16 @@ fn obj(text: &str) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
     let mut pos: Vec<[f32; 3]> = Vec::new();
     let mut idx = Vec::new();
     let mut face: Vec<u32> = Vec::new();
+    // a line ending in a backslash goes on in the next one
+    let joined;
+    let text = if text.contains('\\') {
+        joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
+        &joined
+    } else {
+        text
+    };
     for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("");
         let mut it = line.split_whitespace();
         match it.next() {
             Some("v") => {
@@ -368,7 +388,7 @@ fn obj(text: &str) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
 
 fn ply(b: &[u8]) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
     let end = b.windows(10).position(|w| w == b"end_header")?;
-    let head = std::str::from_utf8(&b[..end]).ok()?;
+    let head = String::from_utf8_lossy(&b[..end]);
     let mut body = end + 10;
     while body < b.len() && (b[body] == b'\r' || b[body] == b'\n') {
         body += 1;
@@ -1109,6 +1129,30 @@ mod tests {
         let (p, i) = stl(&b).unwrap();
         assert_eq!(p[1], [1.0, 0.0, 0.0]);
         assert_eq!(i, vec![0, 1, 2]);
+    }
+    #[test]
+    fn stl_as_other_programs_write_it() {
+        let text = b"solid Geh\xe4use\nFACET NORMAL 0 0 1\nOUTER LOOP\nVERTEX 0 0 0\nvertex 1 0 0\nVertex 0 1 0\nendloop\nendfacet\nendsolid\n";
+        assert_eq!(stl(text).unwrap().1, vec![0, 1, 2]);
+        let mut b = vec![0u8; 80];
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&[0u8; 12]);
+        for x in [0f32, 0., 0., 100., 0., 0., 0., 50., 10.] {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+        // (attribute bytes of the triangle, then two that belong to nothing)
+        b.extend_from_slice(&[0; 4]);
+        let (p, i) = stl(&b).unwrap();
+        assert_eq!((p.len(), i.len()), (3, 3));
+        // the size as in the file: X × Y × Z
+        assert_eq!(build("STL", p, i, true, &|| true).unwrap().unwrap().dims, [100.0, 50.0, 10.0]);
+    }
+    #[test]
+    fn obj_comments_and_long_lines() {
+        let v = "v 0 0 0\nv 1 0 0 # rechts\nv 1 1 0\nv 0 1 0\nv -1 0.5 0\n";
+        assert_eq!(obj(&format!("{v}f 1 2 3 # Deckel\n")).unwrap().1, vec![0, 1, 2]);
+        assert_eq!(obj(&format!("{v}f 1 2 3 \\\n4 5\n")).unwrap().1.len(), 9);
+        assert_eq!(obj(&format!("{v}f 1 2 3 \\\r\n4 5\r\n")).unwrap().1.len(), 9);
     }
     #[test]
     fn ply_ascii() {

@@ -235,6 +235,13 @@ pub struct Grid {
     pub months: Option<(u64, Vec<(String, String, Vec<usize>)>)>,
 }
 
+/// The tile to choose once the one of `sel` is gone: the next that is still shown, else the one
+/// before it. `order`: list indices in the order of the tiles.
+fn next_tile(order: &[usize], sel: usize, shown: impl Fn(usize) -> bool) -> Option<usize> {
+    let at = order.iter().position(|&i| i == sel)?;
+    order[at + 1..].iter().chain(order[..at].iter().rev()).copied().find(|&i| shown(i))
+}
+
 pub const MODEL_YAW: f32 = 0.6;
 pub const MODEL_PITCH: f32 = 0.35;
 
@@ -1539,6 +1546,13 @@ impl App {
             gr.scanning = false;
             gr.scroll = 0.0;
             let n = found.len();
+            // what was chosen may have no tile now: the first one shown is
+            let chosen = self.list.get(gr.sel).map(|e| &e.path);
+            if !found.iter().flatten().any(|p| Some(p) == chosen)
+                && let Some(i) = found.first().and_then(|g| self.list.iter().position(|e| g.contains(&e.path)))
+            {
+                gr.sel = i;
+            }
             gr.dupes = Some(found);
             if n == 0 {
                 self.osd(tx("Keine doppelten Dateien gefunden", "No equal files found"), '\u{E73E}');
@@ -1576,7 +1590,9 @@ impl App {
             VK_END => n - 1,
             VK_RETURN | VK_SPACE => {
                 let i = gr.sel;
-                self.grid_open(i);
+                if self.list.get(i).is_some_and(|e| self.on_tile(&e.path)) {
+                    self.grid_open(i);
+                }
                 return true;
             }
             VK_ESCAPE | VK_G => {
@@ -2237,7 +2253,14 @@ impl App {
     /// The chosen tile while the overview is open: the menu's file actions are about it.
     pub fn grid_target(&self) -> Option<PathBuf> {
         let gr = self.grid.as_ref()?;
-        self.list.get(gr.sel).filter(|e| e.url_free()).map(|e| e.path.clone())
+        self.list.get(gr.sel).filter(|e| e.url_free() && self.on_tile(&e.path)).map(|e| e.path.clone())
+    }
+
+    /// Whether the overview has a tile for this file (of equal files it shows nothing else).
+    fn on_tile(&self, path: &Path) -> bool {
+        let Some(gr) = &self.grid else { return false };
+        let listed = |p: &PathBuf| self.list.iter().any(|e| e.path == *p);
+        gr.dupes.as_ref().is_none_or(|d| d.iter().any(|g| g.iter().any(|p| p == path) && g.iter().filter(|p| listed(p)).count() > 1))
     }
 
     pub fn open_external(&mut self) {
@@ -2547,8 +2570,12 @@ impl App {
     /// After the list changed: the same file stays chosen (gone: the tile now at its place).
     pub fn grid_choose(&mut self, path: Option<PathBuf>) {
         let n = self.list.len();
-        let i = path.and_then(|p| self.list.iter().position(|e| e.path == p));
+        let i = path.as_ref().and_then(|p| self.list.iter().position(|e| e.path == *p));
         if let Some(g) = self.grid.as_mut() {
+            // a menu open for a file that is gone would act on the one after it
+            if path.is_some() && i.is_none() {
+                self.ui.menu = None;
+            }
             g.sel = i.unwrap_or(g.sel).min(n.saturating_sub(1));
         }
     }
@@ -4750,6 +4777,10 @@ impl App {
             }
             return;
         }
+        // Windows asks something about the picture shown (see `win::recycle`)
+        if !unsafe { IsWindowEnabled(self.hwnd) }.as_bool() {
+            return;
+        }
         // a folder or network file opened meanwhile is on its way: it takes the window, the
         // slideshow waits
         if self.opening_dir.is_some() || self.reaching.is_some() {
@@ -5828,16 +5859,21 @@ impl App {
             // an archive still being unpacked is held open by tar
             crate::archive::stop_and_let_go();
         }
-        if !win::recycle(path) {
+        let done = win::recycle(self.hwnd, path);
+        // (Windows may have asked meanwhile, and another file may have come up)
+        let is_cur = is_cur && self.cur.as_ref().is_none_or(|c| c.path == path);
+        if !done {
             self.osd(tx("Nicht gelöscht", "Not deleted"), '\u{E783}');
             // declined (no recycle bin there) or failed: the file plays on (is shown) where it was
-            if stopped || closed {
+            if is_cur && (stopped || closed) {
                 self.hold_next(self.idx);
                 self.go_to(self.idx);
             }
             return;
         }
         self.pics.retain(|p| p.path != path);
+        // (a new file of that name is another picture)
+        self.thumb_cache.retain(|(p, _), _| p != path);
         // its place was noted in case Windows refused: a deleted file has none
         let gone = path.to_string_lossy();
         self.recent.retain(|r| !r.path.eq_ignore_ascii_case(&gone));
@@ -5849,6 +5885,15 @@ impl App {
                 d.retain(|grp| grp.len() > 1);
             }
         }
+        // the overview goes on with the tile after it, which need not be the next file of the list
+        let next = self.grid.as_ref().and_then(|gr| {
+            let chosen = &self.list.get(gr.sel)?.path;
+            if chosen != path {
+                return Some(chosen.clone());
+            }
+            let shown = |i: usize| self.list.get(i).is_some_and(|e| e.path != path && self.on_tile(&e.path));
+            next_tile(&gr.order, gr.sel, shown).map(|i| self.list[i].path.clone())
+        });
         let removed = self.list.iter().position(|e| e.path == path);
         if let Some(i) = removed {
             self.list.remove(i);
@@ -5856,7 +5901,9 @@ impl App {
         self.osd(tx("In den Papierkorb verschoben", "Moved to the recycle bin"), '\u{E74D}');
         if let Some(gr) = &mut self.grid {
             gr.sel = gr.sel.min(self.list.len().saturating_sub(1));
+            gr.reveal = true;
         }
+        self.grid_choose(next);
         if !is_cur {
             // the list moved up under the current file
             if removed.is_some_and(|i| i < self.idx) {

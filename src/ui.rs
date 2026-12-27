@@ -1336,6 +1336,13 @@ impl App {
             }
         }
         gr.scroll = gr.scroll.clamp(0.0, gr.max);
+        // of equal files some went elsewhere: what is chosen has a tile
+        if gr.dupes.is_some()
+            && !order.contains(&gr.sel)
+            && let Some(&i) = order.iter().min_by_key(|i| i.abs_diff(gr.sel))
+        {
+            gr.sel = i;
+        }
         gr.order = order;
         gr.cells = cells;
         let (scroll, sel) = (gr.scroll, gr.sel);

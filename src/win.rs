@@ -944,6 +944,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_COPYDATA => {
                 let cds = &*(lp.0 as *const COPYDATASTRUCT);
+                // (still starting, or going already: the other program opens a window of its own)
+                if app().is_none() {
+                    return LRESULT(0);
+                }
                 if cds.dwData == COPYDATA_OPEN && !cds.lpData.is_null() {
                     let data = std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2);
                     let s = String::from_utf16_lossy(data).trim_end_matches('\0').to_string();
@@ -951,7 +955,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if IsIconic(hwnd).as_bool() {
                             let _ = ShowWindow(hwnd, SW_RESTORE);
                         }
-                        a.open_arg(&s);
+                        // several files at once are a list of their own, as when dropped
+                        if s.contains('\0') {
+                            a.open_many(s.split('\0').map(PathBuf::from).collect());
+                        } else {
+                            a.open_arg(&s);
+                        }
                     }
                 }
                 return LRESULT(1);
@@ -1085,6 +1094,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 return LRESULT(0);
             }
             WM_CLOSE => {
+                // a file opened from now on needs a new window (see `find_running`)
+                let _ = SetPropW(hwnd, CLOSING, Some(HANDLE(1 as *mut _)));
                 // gone from the screen at once, the cleanup happens unseen
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 if let Some(a) = app() {
@@ -1183,7 +1194,45 @@ fn drop_files(h: HDROP) -> Vec<PathBuf> {
 // ---------------------------------------------------------------- single instance
 
 pub fn find_running() -> Option<HWND> {
-    unsafe { FindWindowW(MAIN_CLASS, None).ok().filter(|h| !h.is_invalid()) }
+    let mut last = None;
+    // (one that is closing still saves, unseen: a file given to it would be lost)
+    while let Some(h) = unsafe { FindWindowExW(None, last, MAIN_CLASS, None) }.ok().filter(|h| !h.is_invalid()) {
+        if unsafe { GetPropW(h, CLOSING) }.is_invalid() {
+            return Some(h);
+        }
+        last = Some(h);
+    }
+    None
+}
+
+/// Set on a window that is closing.
+const CLOSING: PCWSTR = w!("GimboViewerClosing");
+
+/// Held while a program looks for an open window until its own can be found: several files
+/// opened at once start as many programs, and all but the first are to find that one's window.
+pub struct Starting(HANDLE);
+
+pub fn starting() -> Option<Starting> {
+    use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    unsafe {
+        let m = CreateMutexW(None, false, w!("Local\\GimboViewer-start")).ok()?;
+        // (never for long: a program that hangs there must not keep the next from starting)
+        let got = WaitForSingleObject(m, 3000);
+        if got == WAIT_OBJECT_0 || got == WAIT_ABANDONED {
+            return Some(Starting(m));
+        }
+        let _ = CloseHandle(m);
+        None
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Threading::ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 /// Whether another Gimbo Viewer window than `me` is open.
@@ -1197,7 +1246,7 @@ pub fn send_open(hwnd: HWND, arg: &str) -> bool {
     unsafe {
         let mut res = 0usize;
         let ok = SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut res));
-        if ok.0 == 0 {
+        if ok.0 == 0 || res == 0 {
             return false;
         }
         let _ = SetForegroundWindow(hwnd);
@@ -1539,5 +1588,20 @@ mod tests {
         assert_eq!(super::fit_into(wa, (1500, 100, 800, 600)), (1120, 100, 800, 600));
         // inside: unchanged
         assert_eq!(super::fit_into(wa, (10, 20, 800, 600)), (10, 20, 800, 600));
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    #[test]
+    fn a_second_start_waits_for_the_first() {
+        let first = super::starting();
+        assert!(first.is_some());
+        let t = std::time::Instant::now();
+        let second = std::thread::spawn(move || (super::starting().is_some(), t.elapsed()));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(first);
+        let (got, after) = second.join().unwrap();
+        assert!(got && after.as_millis() >= 290, "{after:?}");
     }
 }

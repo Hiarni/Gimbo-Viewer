@@ -33,7 +33,7 @@ use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetP
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 struct Args {
-    open: Option<String>,
+    open: Vec<String>,
     shot: Option<std::path::PathBuf>,
     keys: String,
     new_window: bool,
@@ -42,7 +42,7 @@ struct Args {
 }
 
 fn args() -> Args {
-    let mut a = Args { open: None, shot: None, keys: String::new(), new_window: false, updated: None };
+    let mut a = Args { open: Vec::new(), shot: None, keys: String::new(), new_window: false, updated: None };
     let mut it = std::env::args_os().skip(1);
     while let Some(x) = it.next() {
         let s = x.to_string_lossy().to_string();
@@ -55,8 +55,7 @@ fn args() -> Args {
             }
             "--shot" => a.shot = it.next().map(|p| std::path::absolute(&p).unwrap_or_else(|_| p.into())),
             "--keys" => a.keys = it.next().map(|k| k.to_string_lossy().to_string()).unwrap_or_default(),
-            _ if a.open.is_none() => a.open = Some(s),
-            _ => {}
+            _ => a.open.push(s),
         }
     }
     a
@@ -93,9 +92,12 @@ fn main() {
     });
 
     // a second start hands its file to the open window
-    if s.single_instance && !a.new_window && a.shot.is_none() {
-        if let (Some(arg), Some(h)) = (&a.open, win::find_running()) {
-            if win::send_open(h, &absolute(arg)) {
+    let given: Vec<String> = a.open.iter().map(|p| absolute(p)).collect();
+    let alone = s.single_instance && !a.new_window && a.shot.is_none();
+    let starting = if alone { win::starting() } else { None };
+    if alone && !given.is_empty() {
+        if let Some(h) = win::find_running() {
+            if win::send_open(h, &given.join("\0")) {
                 return;
             }
         }
@@ -103,7 +105,8 @@ fn main() {
 
     // a picture decodes from the start on, while window and graphics are made; its size is
     // known first, so the window opens at the right size
-    let open = a.open.as_deref().map(absolute);
+    // (several files are read as a list once the window is there)
+    let open = if given.len() == 1 { given.first().cloned() } else { None };
     // from here on nothing is looked up in the folder the program was started from (a double
     // click in Downloads makes that the working folder; mpv's helpers start programs by name)
     if let Some(sys) = std::env::var_os("SystemRoot") {
@@ -145,6 +148,8 @@ fn main() {
 
     let mut app = Box::new(app::App::new(hwnd, video, s));
     win::set_app(&mut *app);
+    // from here on this window takes the files of the next programs started
+    drop(starting);
     if let Some(e) = &early {
         e.hand_over(app.dec_tx.clone(), hwnd, app::WM_DECODED);
         app.early = Some(e.path.clone());
@@ -198,6 +203,8 @@ fn main() {
             }
         }
         app.open_arg_now(arg, early.is_some());
+    } else if given.len() > 1 {
+        app.open_many(given.iter().map(std::path::PathBuf::from).collect());
     }
     unsafe {
         if app.shot.is_some() {

@@ -379,6 +379,8 @@ fn cut_face(face: &[u32], pos: &[[f32; 3]], idx: &mut Vec<u32>, work: &mut u64) 
     if (0..n).all(|i| turn(i, (i + 1) % n, (i + 2) % n) >= -tiny) {
         return fan(face, idx);
     }
+    // (where a frame is cut open, two corners lie on the same spot: neither is in the other's way)
+    let same = |i: usize, k: usize| i == k || q[i] == q[k];
     let mut left: Vec<usize> = (0..n).collect();
     let mut at = 0;
     let mut tried = 0;
@@ -386,7 +388,7 @@ fn cut_face(face: &[u32], pos: &[[f32; 3]], idx: &mut Vec<u32>, work: &mut u64) 
         let l = left.len();
         let (a, b, c) = (left[(at + l - 1) % l], left[at % l], left[(at + 1) % l]);
         *work -= l as u64;
-        let ear = turn(a, b, c) > 0.0 && !left.iter().any(|&i| i != a && i != b && i != c && turn(a, b, i) >= 0.0 && turn(b, c, i) >= 0.0 && turn(c, a, i) >= 0.0);
+        let ear = turn(a, b, c) > 0.0 && !left.iter().any(|&i| !same(i, a) && !same(i, b) && !same(i, c) && turn(a, b, i) >= 0.0 && turn(b, c, i) >= 0.0 && turn(c, a, i) >= 0.0);
         if ear {
             idx.extend_from_slice(&[face[a], face[b], face[c]]);
             left.remove(at % l);
@@ -412,7 +414,15 @@ fn obj(text: &str) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
     // a line ending in a backslash goes on in the next one
     let joined;
     let text = if text.contains('\\') {
-        joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
+        // (not a comment that happens to end in one, a folder's name for example)
+        let mut t = String::with_capacity(text.len() + 1);
+        for line in text.lines() {
+            match line.strip_suffix('\\').filter(|l| !l.contains('#')) {
+                Some(l) => t.extend([l, " "]),
+                None => t.extend([line, "\n"]),
+            }
+        }
+        joined = t;
         &joined
     } else {
         text
@@ -717,6 +727,9 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
     let nodes = doc.get("nodes").arr();
     let mut pos: Vec<[f32; 3]> = Vec::new();
     let mut idx: Vec<u32> = Vec::new();
+    // what is read over the whole file: strips that never make a triangle, or parts asked for
+    // again and again, let neither list grow and would go on for days
+    let mut read = 0usize;
     // Err(true): too large, Err(false): broken
     let mut add_mesh = |mi: usize, m: &[f64; 16]| -> Result<(), bool> {
         // the parts of a mesh often share their points and differ in the faces only
@@ -739,6 +752,7 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
                 Some(&h) => h,
                 None => {
                     let p = read_acc(pa, 3).ok_or(false)?;
+                    read += p.len() / 3;
                     let first = pos.len() as u32;
                     for v in p.chunks_exact(3) {
                         let (x, y, z) = (v[0], v[1], v[2]);
@@ -757,6 +771,10 @@ fn gltf(b: &[u8], path: &Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
                 Json::Null => (first..first + n).collect(),
                 ia => read_acc(ia.num() as usize, 1).ok_or(false)?.iter().map(|i| first.saturating_add(*i as u32)).collect(),
             };
+            read += ii.len();
+            if read > 9 * MAX_TRIS {
+                return Err(true);
+            }
             match mode {
                 // (whole triangles only: a count of 4 would shift every later one, and the
                 // normals would reach past the end of the faces)
@@ -1293,6 +1311,17 @@ mod tests {
                 assert_eq!(area, 7.0);
             }
         }
+        // a frame, cut open from corner 1 to 5: the hole stays open
+        let (p, idx) = obj("v 0 0 0\nv 3 0 0\nv 3 3 0\nv 0 3 0\nv 1 1 0\nv 2 1 0\nv 2 2 0\nv 1 2 0\nf 1 2 3 4 1 5 8 7 6 5\n").unwrap();
+        let mut area = 0.0;
+        for f in idx.chunks_exact(3) {
+            let [a, b, c] = [f[0], f[1], f[2]].map(|i| p[i as usize]);
+            let s = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            area += s(a, b, c) / 2.0;
+            let q = [1.4, 1.6, 0.0];
+            assert!([s(a, b, q), s(b, c, q), s(c, a, q)].iter().any(|v| *v < 0.0), "{f:?}");
+        }
+        assert_eq!(area, 8.0);
         // no end of corners: a fan once the work is used up
         let many: Vec<u32> = (0..8).collect();
         let (mut idx, mut work) = (Vec::new(), 0);
@@ -1379,6 +1408,32 @@ mod tests {
         assert_eq!(i, [0, 1, 2, 0, 2, 3]);
         let (p, _) = read(r#""meshes":[{"primitives":[{"attributes":{"POSITION":1}}]}]}"#).unwrap();
         assert_eq!(p, [[0.0; 3], [5.0, 6.0, 7.0], [0.0; 3]]);
+    }
+
+    #[test]
+    fn gltf_that_never_makes_a_triangle_ends_in_time() {
+        let part = r#"{"attributes":{"POSITION":0},"indices":1,"mode":5}"#;
+        let g = format!(
+            r#"{{"accessors":[{{"componentType":5126,"count":1,"type":"VEC3"}},{{"componentType":5125,"count":1000000,"type":"SCALAR"}}],"meshes":[{{"primitives":[{}]}}]}}"#,
+            vec![part; 2000].join(",")
+        );
+        let t = std::time::Instant::now();
+        assert!(gltf(g.as_bytes(), Path::new("C:/m/x.gltf")).is_err());
+        assert!(t.elapsed().as_secs() < 20);
+        // many parts that share a million points are no reason to stop
+        let part = r#"{"attributes":{"POSITION":0},"indices":1}"#;
+        let g = format!(
+            r#"{{"accessors":[{{"componentType":5126,"count":1000000,"type":"VEC3"}},{{"componentType":5125,"count":3,"type":"SCALAR"}}],"meshes":[{{"primitives":[{}]}}]}}"#,
+            vec![part; 120].join(",")
+        );
+        let (p, i) = gltf(g.as_bytes(), Path::new("C:/m/x.gltf")).unwrap();
+        assert_eq!((p.len(), i.len()), (1_000_000, 360));
+    }
+
+    #[test]
+    fn obj_comment_ending_in_a_backslash() {
+        let (p, i) = obj("# C:\\x\\\nv 0 0 0\nv 1 0 \\\r\n0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        assert_eq!((p.len(), i), (3, vec![0, 1, 2]));
     }
 
     #[test]

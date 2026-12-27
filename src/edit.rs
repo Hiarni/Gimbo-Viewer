@@ -596,6 +596,71 @@ mod tests {
     }
 
     #[test]
+    fn every_line_gets_its_own_white() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let d = crate::util::test_dir("gimbo-on-white-lines");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // 3 x 130, more than one strip and lines that need padding: each line its own colour and
+        // transparency (stored from the bottom up)
+        let small = bmp_v5(true);
+        let mut b = small[..small.len() - 16].to_vec();
+        b[18..22].copy_from_slice(&3i32.to_le_bytes());
+        b[22..26].copy_from_slice(&130i32.to_le_bytes());
+        let line = |y: u32| [(y * 7 % 256) as u8, (y * 3 % 256) as u8, (y % 256) as u8, if y % 2 == 0 { 255 } else { 0 }];
+        for y in (0..130).rev() {
+            for _ in 0..3 {
+                b.extend_from_slice(&line(y));
+            }
+        }
+        let size = (b.len() as u32).to_le_bytes();
+        b[2..6].copy_from_slice(&size);
+        b[34..38].copy_from_slice(&(3u32 * 130 * 4).to_le_bytes());
+        let (from, to) = (d.join("a.bmp"), d.join("b.bmp"));
+        std::fs::write(&from, b).unwrap();
+        super::save_as(&from, &to, None, 0, false, false).unwrap();
+        let (w, h, px) = super::upright_bgra(&to, 0, false, false).unwrap();
+        assert_eq!((w, h), (3, 130));
+        for (i, p) in px.chunks_exact(4).enumerate() {
+            let c = line(i as u32 / 3);
+            let want = if c[3] == 255 { [c[0], c[1], c[2]] } else { [255; 3] };
+            assert_eq!(p[..3], want, "{i}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_turn_named_only_in_the_xmp_is_gone_on_from() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let d = crate::util::test_dir("gimbo-xmp-turn");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (bmp, f) = (d.join("a.bmp"), d.join("a.jpg"));
+        std::fs::write(&bmp, bmp_v5(false)).unwrap();
+        super::save_as(&bmp, &f, None, 0, false, false).unwrap();
+        let plain = std::fs::read(&f).unwrap();
+        let mut seg = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+        seg.extend_from_slice(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="6"/></rdf:RDF></x:xmpmeta>"#);
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        j.extend_from_slice(&(seg.len() as u16 + 2).to_be_bytes());
+        j.extend_from_slice(&seg);
+        j.extend_from_slice(&plain[2..]);
+        assert_eq!(crate::jpeg::orientation_tag(&j), None);
+        std::fs::write(&f, &j).unwrap();
+        assert_eq!(crate::decode::file_orientation(&f), Some(6));
+        assert_eq!(super::save_rotation(&f, 1, false, true), Ok(true));
+        let want = crate::jpeg::turned(6, 1, false);
+        assert_ne!(want, crate::jpeg::turned(1, 1, false));
+        assert_eq!(crate::jpeg::orientation_tag(&std::fs::read(&f).unwrap()), Some(want));
+        assert_eq!(crate::decode::file_orientation(&f), Some(want));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn transparent_bmp_is_not_turned_in_place() {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);

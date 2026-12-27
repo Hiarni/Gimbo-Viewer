@@ -773,6 +773,11 @@ pub struct App {
     pub ui: Ui,
     pub fullscreen: bool,
     pub saved_place: Option<WINDOWPLACEMENT>,
+    /// the window's place on the screen from before full screen and picture in picture
+    pub saved_rect: Option<windows::Win32::Foundation::RECT>,
+    pub pip_rect: Option<windows::Win32::Foundation::RECT>,
+    /// the window is down in the taskbar
+    pub minimized: bool,
     pub saved_style: isize,
     pub first_media: bool,
     pub user_sized: bool,
@@ -1065,6 +1070,9 @@ impl App {
             },
             fullscreen: false,
             saved_place: None,
+            saved_rect: None,
+            pip_rect: None,
+            minimized: false,
             saved_style: 0,
             first_media: true,
             user_sized: false,
@@ -4785,7 +4793,8 @@ impl App {
     /// After opening the first media file: window to the picture size, at most 90 % of the screen.
     /// Fits the window to the first media of the session; true if it did.
     pub fn fit_window_to(&mut self, w: u32, h: u32) -> bool {
-        if !self.first_media {
+        // (minimised, it has no size to fit: the first one seen counts)
+        if !self.first_media || unsafe { IsIconic(self.hwnd) }.as_bool() {
             return false;
         }
         self.first_media = false;

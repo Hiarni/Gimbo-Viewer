@@ -258,6 +258,9 @@ pub fn reset_window(a: &mut App) {
     if a.fullscreen {
         toggle_fullscreen(a);
     }
+    if a.pip.is_some() {
+        toggle_pip(a);
+    }
     let hwnd = a.hwnd;
     unsafe {
         if IsZoomed(hwnd).as_bool() {
@@ -371,7 +374,9 @@ pub fn placement(hwnd: HWND, fullscreen: bool, saved: Option<&WINDOWPLACEMENT>) 
     // workspace → screen coordinates (they differ when the taskbar is at the top or left)
     let wa = monitor_info(hwnd);
     let (ox, oy) = (wa.rcWork.left - wa.rcMonitor.left, wa.rcWork.top - wa.rcMonitor.top);
-    Some((r.left + ox, r.top + oy, r.right - r.left, r.bottom - r.top, wp.showCmd == SW_SHOWMAXIMIZED.0 as u32))
+    // (closed while minimised: maximised, if that is what it comes back to)
+    let max = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || (wp.showCmd == SW_SHOWMINIMIZED.0 as u32 && wp.flags.contains(WPF_RESTORETOMAXIMIZED));
+    Some((r.left + ox, r.top + oy, r.right - r.left, r.bottom - r.top, max))
 }
 
 pub fn layout_children(a: &mut App) {
@@ -406,7 +411,8 @@ pub fn update_ui_size(a: &mut App) {
     let Some(k) = set_ui_size(a.hwnd, a.s.ui_size) else { return };
     a.keep_zoom(k);
     resized(a);
-    if !a.fullscreen && a.pip.is_none() && !unsafe { IsZoomed(a.hwnd).as_bool() } {
+    // (minimised it has no size of its own: made up for when it comes back)
+    if !a.fullscreen && a.pip.is_none() && !unsafe { IsZoomed(a.hwnd).as_bool() || IsIconic(a.hwnd).as_bool() } {
         at_least_min(a.hwnd);
     }
     a.redraw();
@@ -452,6 +458,49 @@ fn fit_into(wa: RECT, (x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32
     (x, y, w, h)
 }
 
+/// Where the window is now, unless it is maximised or minimised: Windows' own note of its place
+/// (`WINDOWPLACEMENT`) does not know a window snapped to half the screen.
+fn rect_now(hwnd: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    unsafe { (!IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok()).then_some(r) }
+}
+
+/// Back to that place, if its screen is still there.
+fn put_back(hwnd: HWND, r: Option<RECT>) {
+    if let Some(r) = r {
+        unsafe {
+            if !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() {
+                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+}
+
+/// In full screen: over the whole screen the window is on.
+fn cover_screen(hwnd: HWND) {
+    let r = monitor_info(hwnd).rcMonitor;
+    unsafe {
+        let mut now = RECT::default();
+        if !IsIconic(hwnd).as_bool() && GetWindowRect(hwnd, &mut now).is_ok() && now != r {
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// The edges of a screen (left, top, right, bottom) where a taskbar that hides itself waits.
+fn hidden_bars(screen: RECT) -> [bool; 4] {
+    unsafe {
+        let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, ..Default::default() };
+        if SHAppBarMessage(ABM_GETSTATE, &mut d) as u32 & ABS_AUTOHIDE == 0 {
+            return [false; 4];
+        }
+        [ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM].map(|edge| {
+            let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, uEdge: edge, rc: screen, ..Default::default() };
+            SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut d) != 0
+        })
+    }
+}
+
 pub fn toggle_fullscreen(a: &mut App) {
     let hwnd = a.hwnd;
     unsafe {
@@ -459,6 +508,7 @@ pub fn toggle_fullscreen(a: &mut App) {
             let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             let _ = GetWindowPlacement(hwnd, &mut wp);
             a.saved_place = Some(wp);
+            a.saved_rect = rect_now(hwnd);
             a.saved_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
             a.fullscreen = true;
             let style = (a.saved_style as u32 & !WS_OVERLAPPEDWINDOW.0) | WS_POPUP.0;
@@ -471,6 +521,7 @@ pub fn toggle_fullscreen(a: &mut App) {
             if let Some(wp) = a.saved_place.take() {
                 let _ = SetWindowPlacement(hwnd, &wp);
             }
+            put_back(hwnd, a.saved_rect.take());
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
         }
     }
@@ -487,11 +538,13 @@ pub fn toggle_pip(a: &mut App) {
     unsafe {
         if let Some(wp) = a.pip.take() {
             let _ = SetWindowPlacement(hwnd, &wp);
+            put_back(hwnd, a.pip_rect.take());
             set_on_top(hwnd, a.s.on_top);
             a.osd(tx("Bild in Bild aus", "Picture in picture off"), '\u{E944}');
         } else {
             let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             let _ = GetWindowPlacement(hwnd, &mut wp);
+            a.pip_rect = rect_now(hwnd);
             if IsZoomed(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
@@ -555,6 +608,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     p.rgrc[0].right -= f;
                     p.rgrc[0].top += fy;
                     p.rgrc[0].bottom -= fy;
+                    // a taskbar that hides itself comes back only where the screen's edge is free
+                    let screen = monitor_info(hwnd).rcMonitor;
+                    let r = &mut p.rgrc[0];
+                    let [left, top, right, bottom] = hidden_bars(screen);
+                    if left {
+                        r.left = r.left.max(screen.left + 2);
+                    }
+                    if top {
+                        r.top = r.top.max(screen.top + 2);
+                    }
+                    if right {
+                        r.right = r.right.min(screen.right - 2);
+                    }
+                    if bottom {
+                        r.bottom = r.bottom.min(screen.bottom - 2);
+                    }
                 }
                 return LRESULT(0);
             }
@@ -623,6 +692,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_SIZE => {
                 if let Some(a) = app() {
+                    // back from the taskbar: the screen may have another resolution by now, or the
+                    // interface another size
+                    if wp.0 as u32 == SIZE_RESTORED && std::mem::take(&mut a.minimized) {
+                        if a.fullscreen {
+                            cover_screen(hwnd);
+                        } else if a.pip.is_none() {
+                            at_least_min(hwnd);
+                        }
+                    }
+                    a.minimized |= wp.0 as u32 == SIZE_MINIMIZED;
                     resized(a);
                     // draw right away: resizing stays smooth
                     if a.shown && wp.0 as u32 != SIZE_MINIMIZED {
@@ -652,6 +731,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 if let Some(a) = app() {
+                    // (a window that keeps its size gets no WM_SIZE: drawn in the old scale, its
+                    // buttons would lie beside where the mouse finds them)
+                    resized(a);
+                    a.redraw();
                     update_ui_size(a);
                 }
                 return LRESULT(0);
@@ -659,8 +742,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // the screen's resolution changed (or a screen went): full screen covers it again
             WM_DISPLAYCHANGE => {
                 if app().is_some_and(|a| a.fullscreen) {
-                    let r = monitor_info(hwnd).rcMonitor;
-                    let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                    cover_screen(hwnd);
                 }
                 if let Some(a) = app() {
                     update_ui_size(a);
@@ -675,6 +757,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let before = SCREEN.swap(m, std::sync::atomic::Ordering::Relaxed);
                     if before != 0 && before != m {
                         if let Some(a) = app() {
+                            if a.fullscreen {
+                                cover_screen(hwnd);
+                            }
                             update_ui_size(a);
                         }
                     }
@@ -814,6 +899,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return LRESULT(0);
             }
+            // the magnifier goes with the Alt key, also when that is let go in another window
+            WM_KILLFOCUS => {
+                if let Some(a) = app() {
+                    a.redraw();
+                }
+            }
             WM_TIMER => {
                 if let Some(a) = app() {
                     match wp.0 {
@@ -842,7 +933,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     } else if files.len() > 1 {
                         a.open_many(files);
                     } else if let Some(f) = files.into_iter().next() {
-                        a.open_path(f);
+                        // (one from a sleeping NAS is reached by a worker)
+                        match f.to_str().filter(|s| util::on_network(s)) {
+                            Some(s) => a.open_arg(s),
+                            None => a.open_path(f),
+                        }
                     }
                 }
                 return LRESULT(0);
@@ -1128,10 +1223,10 @@ pub fn open_dialog(hwnd: HWND, folder: bool) -> Option<PathBuf> {
     use media::Kind::*;
     unsafe {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        if folder {
-            let o = d.GetOptions().ok()?;
-            d.SetOptions(o | FOS_PICKFOLDERS).ok()?;
-        } else {
+        // (only what has a path: a phone's pictures cannot be opened from there)
+        let o = d.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
+        d.SetOptions(if folder { o | FOS_PICKFOLDERS } else { o }).ok()?;
+        if !folder {
             let names = [
                 util::wide(tx("Alle Medien", "All media")),
                 util::wide(tx("Bilder", "Pictures")),
@@ -1198,14 +1293,23 @@ pub fn save_dialog(hwnd: HWND, suggest: &Path) -> Option<PathBuf> {
 }
 
 pub fn show_in_folder(path: &Path) {
+    let path = path.to_path_buf();
+    // on a thread of its own: a sleeping NAS answers late, the window goes on meanwhile
     unsafe {
-        let w = WStr::plain(path);
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    std::thread::spawn(move || unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let w = WStr::plain(&path);
         let pidl = ILCreateFromPathW(w.p());
         if !pidl.is_null() {
             let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
             ILFree(Some(pidl));
         }
-    }
+        if com.is_ok() {
+            CoUninitialize();
+        }
+    });
 }
 
 /// Into the recycle bin (undo possible), no dialogs; where there is no bin (USB stick, memory

@@ -5012,8 +5012,9 @@ fn trim_num(v: f64) -> String {
 }
 
 fn alt_held() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_MENU};
-    unsafe { GetKeyState(VK_MENU.0 as i32) < 0 }
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, VK_MENU};
+    // (let go in another window, the key is still down for this one)
+    unsafe { !GetFocus().is_invalid() && GetKeyState(VK_MENU.0 as i32) < 0 }
 }
 
 fn weight_label(w: u32) -> &'static str {

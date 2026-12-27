@@ -1726,6 +1726,16 @@ impl App {
                     self.fail(tx("In diesem Archiv ist nichts, das sich anzeigen lässt", "There is nothing to show in this archive").into());
                     return;
                 };
+                // an archive opens at its first page, not at another archive lying in it: that one
+                // would open at once, and what lies beside it could not be reached
+                let first_at = list.iter().position(|e| !matches!(e.kind, Kind::Archive | Kind::Disc));
+                let nested = self.archive.as_ref().is_some_and(|(_, d)| arc.starts_with(d));
+                if first_at.is_none() && nested {
+                    self.fail(tx("In diesem Archiv sind nur weitere Archive", "There are only more archives in this archive").into());
+                    return;
+                }
+                let idx = first_at.unwrap_or(0);
+                let first = list.get(idx).cloned().unwrap_or(first);
                 self.close_grid();
                 // an archive inside an archive is a copy in the cache itself: the one the user
                 // has on the disk stays the place to save next to and to open again
@@ -1739,7 +1749,7 @@ impl App {
                 }
                 self.stop_watching();
                 self.list = list;
-                self.idx = 0;
+                self.idx = idx;
                 self.list_dir = None;
                 self.show_entry(first);
                 self.prefetch();
@@ -2665,6 +2675,11 @@ impl App {
             if cur.path.parent() != Some(dir.as_path()) {
                 continue;
             }
+            // files dropped together are a list of their own: a folder read before does not
+            // replace it
+            if self.own_list() {
+                continue;
+            }
             // a folder opened meanwhile is being read (or a network file is on its way): the old
             // one is listed again only if that one brings nothing
             if self.opening_dir.is_some() || self.reaching.is_some() {
@@ -2685,6 +2700,20 @@ impl App {
             }
             let mut found = list.iter().position(|e| e.path == cur_path);
             let mut gone = false;
+            // the only file of the folder was deleted outside: nothing is left to show
+            if list.is_empty() && self.list.iter().any(|o| o.path == cur_path) && !cur_path.exists() && dir.is_dir() {
+                self.leave_current();
+                self.stop_player();
+                self.close_doc();
+                self.close_grid();
+                self.pics.clear();
+                self.list.clear();
+                self.idx = 0;
+                self.cur = None;
+                self.mode = Mode::Start;
+                self.redraw();
+                continue;
+            }
             // only a file that was in the list and is gone now (a hidden file, one of an unknown
             // kind or one written in other letters is simply not listed)
             let left = found.is_none() && !list.is_empty() && self.list.iter().any(|o| o.path == cur_path) && !cur_path.exists();
@@ -2700,8 +2729,11 @@ impl App {
                         || self.list.iter().any(|o| o.path == cur_path && o.size == size && o.mtime == mtime);
                     if list[i].kind == ck && same {
                         let to = list[i].path.clone();
+                        // (what is being read of it comes under the old name and is not taken)
                         for p in self.pics.iter_mut().filter(|p| p.path == cur_path) {
                             p.path = to.clone();
+                            p.pending = None;
+                            p.full_pending = None;
                         }
                         if let Some(c) = &mut self.cur {
                             c.name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2713,6 +2745,7 @@ impl App {
                         gone = matches!(self.doc, Some(Doc::Busy(_)))
                             || (self.mode == Mode::Svg && self.svg.is_none())
                             || (self.mode == Mode::Doc && self.doc.is_none())
+                            || (self.mode == Mode::Picture && self.cur_pic().is_none_or(|p| p.bmp.is_none()))
                             || self.turning.as_ref() == Some(&cur_path);
                     }
                 }
@@ -2726,8 +2759,16 @@ impl App {
             // of it is old; the shown picture is read again (not a playing video or a document)
             let old: HashMap<&PathBuf, (u64, u64)> = self.list.iter().map(|o| (&o.path, (o.size, o.mtime))).collect();
             let changed: Vec<PathBuf> = list.iter().filter(|e| old.get(&e.path).is_some_and(|&v| v != (e.size, e.mtime))).map(|e| e.path.clone()).collect();
+            // a file new in a folder already read: a thumbnail of its name is of one deleted since
+            if self.list_dir.as_ref() == Some(&dir) {
+                let new: std::collections::HashSet<&PathBuf> = list.iter().map(|e| &e.path).filter(|p| !old.contains_key(p)).collect();
+                if !new.is_empty() {
+                    self.thumb_cache.retain(|(p, _), _| !new.contains(p));
+                }
+            }
             drop(old);
             for p in &changed {
+                self.thumb_cache.retain(|(x, _), _| x != p);
                 if *p == cur_path {
                     self.forget_content();
                 }
@@ -2740,7 +2781,6 @@ impl App {
                     continue;
                 }
                 self.pics.retain(|x| x.path != *p);
-                self.thumb_cache.retain(|(x, _), _| x != p);
                 if *p == cur_path && !gone && found.is_some() {
                     util::trace(&format!("außen geändert, neu gelesen: {}", p.display()));
                     gone = true;
@@ -2765,11 +2805,17 @@ impl App {
                 }
                 if gone {
                     let e = self.list[i].clone();
+                    self.hold_next(i);
                     self.show_entry(e);
                 }
                 self.redraw();
             }
         }
+    }
+
+    /// Whether the list was put together by the user (files dropped together), not by a folder.
+    pub fn own_list(&self) -> bool {
+        self.list_dir.is_none() && self.archive.is_none() && self.list.len() > 1
     }
 
     pub fn go(&mut self, delta: i64) {

@@ -4759,7 +4759,8 @@ impl App {
         if s.info_panel != before.info_panel || s.upscale_small != before.upscale_small || s.info_all != before.info_all {
             self.after_layout_change();
         }
-        if s.sort != before.sort && !self.list.is_empty() {
+        // (files dropped together keep the order they came in)
+        if s.sort != before.sort && !self.list.is_empty() && !self.own_list() {
             let cur = self.cur.as_ref().map(|c| c.path.clone());
             let chosen = self.grid_chosen();
             crate::media::sort_entries(&mut self.list, s.sort);

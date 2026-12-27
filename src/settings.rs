@@ -584,15 +584,27 @@ pub fn load_recent() -> Vec<Recent> {
         let list = std::env::var("GIMBO_VIEWER_TEST_RECENT").unwrap_or_default();
         return list.split(';').filter(|p| !p.is_empty()).map(|p| Recent { path: p.to_string(), pos: 0.0, duration: 0.0, aid: 0, sid: 0, when: 0 }).collect();
     }
-    let (list, _) = read_recent();
+    let (list, _) = read_recent().unwrap_or_default();
     *RECENT_SEEN.lock().unwrap() = seen_of(&list);
     list
 }
 
-/// The list on the disk and when a window last cleared it (unix seconds, 0: never).
-fn read_recent() -> (Vec<Recent>, u64) {
-    let Ok(text) = std::fs::read_to_string(recent_path()) else { return (Vec::new(), 0) };
-    parse_recent(&text)
+/// The list on the disk and when a window last cleared it (unix seconds, 0: never). None: it is
+/// there but cannot be read just now (held by a backup or a virus scanner).
+fn read_recent() -> Option<(Vec<Recent>, u64)> {
+    recent_from(|| std::fs::read(recent_path()))
+}
+
+fn recent_from(read: impl Fn() -> std::io::Result<Vec<u8>>) -> Option<(Vec<Recent>, u64)> {
+    for again in 0..4 {
+        match read() {
+            Ok(b) => return Some(parse_recent(&String::from_utf8_lossy(&b))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some((Vec::new(), 0)),
+            Err(_) if again < 3 => std::thread::sleep(std::time::Duration::from_millis(15)),
+            Err(_) => {}
+        }
+    }
+    None
 }
 
 fn parse_recent(text: &str) -> (Vec<Recent>, u64) {
@@ -642,9 +654,8 @@ pub fn forget_recent(list: &mut Vec<Recent>, i: usize) {
 /// entries on the disk this window has not seen. Entries opened before another window cleared
 /// the list (`cleared`) go.
 fn merge_recent(mine: &[Recent], disk: &[Recent], cleared: u64, seen: &[(String, u64)], forgotten: &[(String, u64)]) -> Vec<Recent> {
-    // (what was on the disk at the last look and is not now, another window took off the list;
-    // an empty list may as well be one that could not be read)
-    let taken = |r: &Recent| !disk.is_empty() && seen.iter().any(|(p, w)| *w == r.when && p.eq_ignore_ascii_case(&r.path)) && !disk.iter().any(|d| d.path.eq_ignore_ascii_case(&r.path));
+    // (what was on the disk at the last look and is not now, another window took off the list)
+    let taken = |r: &Recent| seen.iter().any(|(p, w)| *w == r.when && p.eq_ignore_ascii_case(&r.path)) && !disk.iter().any(|d| d.path.eq_ignore_ascii_case(&r.path));
     let mut out: Vec<Recent> = mine.iter().filter(|r| r.when > cleared && !taken(r)).cloned().collect();
     let new = |d: &&Recent| !seen.iter().any(|(p, w)| *w == d.when && p.eq_ignore_ascii_case(&d.path));
     let gone = |d: &&Recent| forgotten.iter().any(|(f, at)| d.when <= *at && f.eq_ignore_ascii_case(&d.path));
@@ -697,7 +708,13 @@ fn save_recent_locked(mine: &mut Vec<Recent>, all: bool, _other_windows_wait: Op
         CLEARED_HERE.store(now, Relaxed);
         (mine.clone(), now)
     } else {
-        let (disk, cleared) = read_recent();
+        // never written over a list that could not be read: the other windows would take what is
+        // missing in it for removed. The next save tries again
+        let Some((disk, cleared)) = read_recent() else { return };
+        // (no file at all, deleted by hand: nobody removed the entries one by one)
+        if disk.is_empty() && !recent_path().exists() {
+            seen.clear();
+        }
         let now = unix_now();
         let cleared = past(cleared, now).max(past(CLEARED_HERE.load(Relaxed), now));
         (merge_recent(mine, &disk, cleared, &seen, &FORGOTTEN.lock().unwrap()), cleared)
@@ -872,8 +889,23 @@ mod tests {
         // opened here again since: it is back
         let again = [r("weg", 400), r("da", 90)];
         assert_eq!(names(super::merge_recent(&again, &[r("da", 90)], 0, &seen, &[])), ["weg", "da"]);
-        // the file could not be read: nothing is lost
-        assert_eq!(super::merge_recent(&mine, &[], 0, &seen, &[]).len(), 3);
+        // the last one removed there: an empty list is one as well
+        assert_eq!(names(super::merge_recent(&mine[1..2], &[], 0, &seen, &[])), Vec::<String>::new());
+        // no file at all (the save forgets what it had seen): nothing is lost
+        assert_eq!(super::merge_recent(&mine, &[], 0, &[], &[]).len(), 3);
+    }
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_an_empty_one() {
+        use std::io::{Error, ErrorKind};
+        assert!(super::recent_from(|| Err(Error::from(ErrorKind::PermissionDenied))).is_none());
+        assert_eq!(super::recent_from(|| Err(Error::from(ErrorKind::NotFound))).unwrap().0.len(), 0);
+        // held for a moment only, and a damaged letter in it
+        let n = std::cell::Cell::new(0);
+        let read = || {
+            n.set(n.get() + 1);
+            if n.get() < 3 { Err(Error::from(ErrorKind::PermissionDenied)) } else { Ok(b"600\t1.0\t2.0\t0\t0\tC:\\\xff.mp4\n".to_vec()) }
+        };
+        assert_eq!(super::recent_from(read).unwrap().0.len(), 1);
     }
     #[test]
     fn a_time_in_the_future_counts_as_none() {

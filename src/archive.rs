@@ -331,6 +331,7 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
                 let size = listed.as_ref().map(|(s, _)| *s).unwrap_or(0);
                 let ended = untar_while_wanted(&archive, &work, run, size);
                 drop(reading);
+                drop_links(&work);
                 let (untarred, harmless, errors) = match ended {
                     Untar::Done(ok, harmless, errors) => (ok, harmless, errors),
                     Untar::Stopped => {
@@ -398,6 +399,23 @@ pub fn unpack(archive: PathBuf, out: Sender<Done>, hwnd: HWND, msg: u32) {
             }
         })
         .ok();
+}
+
+/// Takes the links out of an unpacked archive: they can lead out of its folder, and more than the
+/// list looks beside a file (the video of a live photo, a cover, the data of a 3D model).
+fn drop_links(dir: &Path) {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_symlink() {
+                // (the link itself goes, not what it leads to; one to a folder is a folder)
+                let _ = std::fs::remove_file(e.path()).or_else(|_| std::fs::remove_dir(e.path()));
+            } else if t.is_dir() {
+                stack.push(e.path());
+            }
+        }
+    }
 }
 
 /// Everything viewable inside, in the order of the archive's folders and names.
@@ -601,6 +619,15 @@ mod tests {
         let _ = symlink_file(d.join("fremd.jpg"), inside.join("fremd.jpg"));
         let found = walk(&inside, Path::new("t.zip"));
         assert_eq!(found.iter().map(|e| util::file_name(&e.path)).collect::<Vec<_>>(), ["bild.jpg"]);
+        // a junction needs no right
+        std::fs::create_dir_all(d.join("fremd")).unwrap();
+        std::fs::write(d.join("fremd").join("cover.jpg"), b"x").unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(inside.join("c")).arg(d.join("fremd")).output().unwrap();
+        assert!(made.status.success() && inside.join("c").join("cover.jpg").exists());
+        drop_links(&inside);
+        assert_eq!(std::fs::read_dir(&inside).unwrap().count(), 1);
+        assert!(inside.join("ordner").join("bild.jpg").exists());
+        assert!(d.join("fremd").join("cover.jpg").exists() && d.join("fremd.jpg").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

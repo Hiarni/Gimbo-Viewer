@@ -5817,7 +5817,7 @@ impl App {
     pub fn on_update(&mut self) {
         let (checked, settled) = {
             let u = self.upd.lock().unwrap();
-            (u.checked, crate::update::settled(&u.status, self.s.update_mode == 0))
+            (u.checked, crate::update::settled(&u.status, self.s.update_mode == 0, u.loaded))
         };
         if settled && checked > settings::past(self.s.update_checked, checked) {
             self.s.update_checked = checked;
@@ -5862,8 +5862,8 @@ impl App {
             Status::Available(r) if r.signed => {
                 // a page of an archive is a copy in the cache: the archive itself opens again
                 let reopen = match (&self.cur, &self.archive) {
-                    (Some(c), Some((arc, _))) if self.in_archive(&c.path) => Some(arc.to_string_lossy().into_owned()),
-                    (Some(c), _) => Some(c.url.clone().unwrap_or_else(|| c.path.to_string_lossy().into_owned())),
+                    (Some(c), Some((arc, _))) if self.in_archive(&c.path) => Some(arc.clone().into_os_string()),
+                    (Some(c), _) => Some(c.url.clone().map(Into::into).unwrap_or_else(|| c.path.clone().into_os_string())),
                     _ => None,
                 };
                 self.save_all(false);

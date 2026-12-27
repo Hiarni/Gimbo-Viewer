@@ -50,12 +50,14 @@ pub struct State {
     /// unix seconds of the last finished check
     pub checked: u64,
     pub stop: Arc<AtomicBool>,
+    /// the package was loaded to its end (whatever came of it)
+    pub loaded: bool,
 }
 
 pub type Shared = Arc<Mutex<State>>;
 
 pub fn shared() -> Shared {
-    Arc::new(Mutex::new(State { status: Status::Idle, checked: 0, stop: Arc::new(AtomicBool::new(false)) }))
+    Arc::new(Mutex::new(State { status: Status::Idle, checked: 0, stop: Arc::new(AtomicBool::new(false)), loaded: false }))
 }
 
 pub fn parse_version(s: &str) -> Option<Ver> {
@@ -126,11 +128,13 @@ pub fn check(state: &Shared, hwnd: HWND, msg: u32, quiet: bool, delay_secs: u64)
 }
 
 /// Whether the check is done for the day. Loading on its own (`auto`), only once the update is
-/// loaded: a window closed before that would put it off for a day, every day.
-pub fn settled(status: &Status, auto: bool) -> bool {
+/// ready: a window closed before that (also while it unpacks) would put it off for a day, every
+/// day. One that was `loaded` but is no good does count: it would be loaded at every start.
+pub fn settled(status: &Status, auto: bool, loaded: bool) -> bool {
     match status {
         Status::Available(r) => !auto || !r.signed,
-        Status::Loading { .. } | Status::Failed(_) => !auto,
+        Status::Loading { .. } | Status::Installing => !auto,
+        Status::Failed(_) => !auto || loaded,
         _ => true,
     }
 }
@@ -362,7 +366,7 @@ pub fn news(notes: &str, german: bool) -> Vec<String> {
 // ---------------------------------------------------------------- installing
 
 /// Downloads, checks and puts the new version in place; then starts it and closes this one.
-pub fn install(state: &Shared, rel: Release, hwnd: HWND, msg: u32, reopen: Option<String>) {
+pub fn install(state: &Shared, rel: Release, hwnd: HWND, msg: u32, reopen: Option<std::ffi::OsString>) {
     let st = state.clone();
     let stop = {
         let mut s = st.lock().unwrap();
@@ -382,11 +386,7 @@ pub fn install(state: &Shared, rel: Release, hwnd: HWND, msg: u32, reopen: Optio
                     util::trace(&format!("Update {} nicht eingesetzt, {} ist schon da", ver_text(rel.version), ver_text(have)));
                     Ok(exe)
                 }
-                None => stage(&st, &rel, h, msg, &stop).and_then(|root| {
-                    swap_files(&root, &util::exe_dir())?;
-                    set_display_version(&ver_text(rel.version));
-                    Ok(exe)
-                }),
+                None => stage(&st, &rel, h, msg, &stop).and_then(|root| put_in_place(&root, &util::exe_dir(), rel.version)).map(|_| exe),
             };
             match r {
                 Ok(exe) => {
@@ -446,20 +446,34 @@ pub fn apply_staged(state: &Shared) {
         _ => None,
     };
     if let Some((v, root)) = staged {
-        // another window may have put a newer one in place meanwhile: it stays
-        if let Some(have) = util::file_version(&util::exe_dir().join("GimboViewer.exe")).filter(|have| *have >= v) {
-            util::trace(&format!("Update {} nicht eingesetzt, {} ist schon da", ver_text(v), ver_text(have)));
-            return;
-        }
-        match swap_files(&root, &util::exe_dir()) {
-            Ok(()) => set_display_version(&ver_text(v)),
-            Err(e) => util::trace(&format!("Update beim Schließen: {e}")),
+        if let Err(e) = put_in_place(&root, &util::exe_dir(), v) {
+            util::trace(&format!("Update beim Schließen: {e}"));
         }
     }
 }
 
+/// Held while the program's files are changed: two windows closing at once would copy over each
+/// other's ".new" files and both give up.
+const SWAP_LOCK: &str = "Local\\GimboViewer-update";
+
+/// Swaps the new files in, one window at a time. One that finds the same or a newer version
+/// there by now leaves it.
+fn put_in_place(from: &Path, to: &Path, v: Ver) -> Result<(), String> {
+    let Some(_one_window) = crate::settings::lock_named(SWAP_LOCK, 30_000) else {
+        return Err(tx("Ein anderes Fenster setzt gerade ein Update ein", "Another window is putting an update in place").into());
+    };
+    if let Some(have) = util::file_version(&to.join(OURS[0])).filter(|have| *have >= v) {
+        util::trace(&format!("Update {} nicht eingesetzt, {} ist schon da", ver_text(v), ver_text(have)));
+        return Ok(());
+    }
+    swap_files(from, to)?;
+    set_display_version(&ver_text(v));
+    Ok(())
+}
+
 /// Download, SHA-256, signature, unpack, version: the checked new files, nothing changed yet.
 fn stage(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> Result<PathBuf, String> {
+    st.lock().unwrap().loaded = false;
     // without the Gimbo signature nothing is loaded: a taken-over GitHub account alone must not
     // be able to spread an update
     if !rel.signed {
@@ -499,7 +513,11 @@ fn stage(st: &Shared, rel: &Release, h: isize, msg: u32, stop: &AtomicBool) -> R
         },
         &|| stop.load(Ordering::Relaxed),
     )?;
-    st.lock().unwrap().status = Status::Installing;
+    {
+        let mut s = st.lock().unwrap();
+        s.loaded = true;
+        s.status = Status::Installing;
+    }
     post(h, msg);
     if sha256_file(&zip, &|| false).as_deref() != Some(want.as_str()) {
         return Err(tx("Prüfsumme stimmt nicht, nichts geändert", "Checksum mismatch, nothing changed").into());
@@ -656,13 +674,16 @@ pub fn cleanup(me: HWND) {
     let me = me.0 as isize;
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(3));
-        if let Ok(rd) = std::fs::read_dir(util::exe_dir()) {
+        // (not while another window is just putting an update in place: its ".new" files)
+        let free = crate::settings::lock_named(SWAP_LOCK, 0);
+        if let (Some(_), Ok(rd)) = (&free, std::fs::read_dir(util::exe_dir())) {
             for e in rd.flatten() {
                 if leftover(&e.file_name().to_string_lossy()) {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
         }
+        drop(free);
         // another window may have an update loaded or be loading one: it is its to keep
         if !crate::win::other_running(HWND(me as *mut _)) {
             // (this window's own folder stays: it may have begun loading already)
@@ -756,13 +777,42 @@ mod tests {
     fn an_update_not_loaded_yet_is_asked_for_again() {
         let rel = |signed| Release { version: (9, 0, 0), zip_name: String::new(), zip_url: String::new(), size: 0, sha256: None, signed, news: Vec::new() };
         // loading on its own: only the loaded one counts, or one that is never loaded
-        assert!(!settled(&Status::Available(rel(true)), true));
-        assert!(!settled(&Status::Loading { done: 1, total: 2 }, true));
-        assert!(!settled(&Status::Failed("x".into()), true));
-        assert!(settled(&Status::Staged(rel(true), PathBuf::new()), true));
-        assert!(settled(&Status::Available(rel(false)), true) && settled(&Status::Current, true));
+        assert!(!settled(&Status::Available(rel(true)), true, false));
+        assert!(!settled(&Status::Loading { done: 1, total: 2 }, true, false));
+        // (closed while it unpacks)
+        assert!(!settled(&Status::Installing, true, true));
+        assert!(!settled(&Status::Failed("x".into()), true, false));
+        // a package that is no good is not loaded again at every start
+        assert!(settled(&Status::Failed("x".into()), true, true));
+        assert!(settled(&Status::Staged(rel(true), PathBuf::new()), true, true));
+        assert!(settled(&Status::Available(rel(false)), true, false) && settled(&Status::Current, true, false));
         // only told about: told is done
-        assert!(settled(&Status::Available(rel(true)), false));
+        assert!(settled(&Status::Available(rel(true)), false, false) && settled(&Status::Installing, false, true));
+    }
+
+    #[test]
+    fn two_windows_swapping_at_once_do_not_disturb_each_other() {
+        let (from, to) = folders("swap-two");
+        std::fs::write(to.join(OURS[0]), "alt").unwrap();
+        let windows: Vec<_> = (0..4)
+            .map(|w| {
+                let (from, to) = (from.join(w.to_string()), to.clone());
+                std::fs::create_dir_all(&from).unwrap();
+                for n in OURS {
+                    std::fs::write(from.join(n), format!("neu{w}").repeat(50_000)).unwrap();
+                }
+                std::thread::spawn(move || (0..5).map(|_| put_in_place(&from, &to, (0, 0, 1))).collect::<Vec<_>>())
+            })
+            .collect();
+        for w in windows {
+            for r in w.join().unwrap() {
+                assert_eq!(r, Ok(()));
+            }
+        }
+        // both files from one window, nothing half done left over
+        assert_eq!(read(&to.join(OURS[0])), read(&to.join(OURS[1])));
+        assert!(!to.join(format!("{}.new", OURS[0])).exists());
+        let _ = std::fs::remove_dir_all(from.parent().unwrap());
     }
 
     #[test]

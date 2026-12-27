@@ -298,13 +298,33 @@ pub fn untar(archive: &Path, dest: &Path) -> bool {
 /// (`stop` says when nobody waits for it any more: a large packed archive on the network lists for
 /// minutes; it also ends with this program.) Owners show as numbers: a name with spaces would
 /// shift the size column.
-pub fn tar_list(archive: &Path, stop: impl Fn() -> bool) -> Option<(String, bool)> {
-    let mut child = tar().arg("-tv").arg("--numeric-owner").arg("-f").arg(archive).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+/// More than `lines` entries (or 64 MB of names): `Err`, and tar is ended there. A small packed
+/// archive of nothing but empty entries would otherwise fill the memory.
+pub fn tar_list(archive: &Path, lines: usize, stop: impl Fn() -> bool) -> Result<Option<(String, bool)>, TooMany> {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let child = tar().arg("-tv").arg("--numeric-owner").arg("-f").arg(archive).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn();
+    let Ok(mut child) = child else { return Ok(None) };
     end_with_us(&child);
-    let mut out = child.stdout.take()?;
+    let Some(mut out) = child.stdout.take() else { return Ok(None) };
+    let over = std::sync::Arc::new(AtomicBool::new(false));
+    let too_many = over.clone();
     let reader = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut out, &mut b);
+        let (mut b, mut n, mut part) = (Vec::new(), 0usize, vec![0u8; 64 * 1024]);
+        loop {
+            match std::io::Read::read(&mut out, &mut part) {
+                Ok(0) => break,
+                Ok(k) => {
+                    n += part[..k].iter().filter(|&&c| c == b'\n').count();
+                    b.extend_from_slice(&part[..k]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+            if n > lines || b.len() > 64 << 20 {
+                too_many.store(true, Relaxed);
+                break;
+            }
+        }
         b
     });
     let ok = loop {
@@ -313,17 +333,25 @@ pub fn tar_list(archive: &Path, stop: impl Fn() -> bool) -> Option<(String, bool
             Ok(None) => {}
             Err(_) => break false,
         }
-        if stop() {
+        let full = over.load(Relaxed);
+        if full || stop() {
             let _ = child.kill();
             let _ = child.wait();
             let _ = reader.join();
-            return None;
+            return if full { Err(TooMany) } else { Ok(None) };
         }
         std::thread::sleep(std::time::Duration::from_millis(30));
     };
-    let b = reader.join().ok()?;
-    Some((String::from_utf8_lossy(&b).into_owned(), ok))
+    let Ok(b) = reader.join() else { return Ok(None) };
+    if over.load(Relaxed) {
+        return Err(TooMany);
+    }
+    Ok(Some((String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()), ok)))
 }
+
+/// An archive lists more entries than asked for.
+#[derive(Debug)]
+pub struct TooMany;
 
 /// Free bytes on the drive of `dir` (for the user, quotas included).
 /// A Windows event (to wake a waiting worker), closed with its last owner.

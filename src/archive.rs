@@ -94,12 +94,10 @@ fn unreadable() -> String {
 fn unpacked_size(archive: &Path, run: u32) -> Result<(u64, bool), String> {
     // a broken archive unpacks what comes before the damage: count that; one that lists
     // nothing at all is not unpacked blind (it could be any size)
-    let Some((list, whole)) = util::tar_list(archive, || stopped(run)) else { return Err(unreadable()) };
+    let list = util::tar_list(archive, MAX_ENTRIES, || stopped(run)).map_err(|_| util::tx("Das Archiv hat zu viele Dateien zum Durchblättern", "The archive has too many files to browse").to_string())?;
+    let Some((list, whole)) = list else { return Err(unreadable()) };
     if !whole && list.trim().is_empty() {
         return Err(unreadable());
-    }
-    if list.lines().count() > MAX_ENTRIES {
-        return Err(util::tx("Das Archiv hat zu viele Dateien zum Durchblättern", "The archive has too many files to browse").to_string());
     }
     Ok((listed_size(&list), whole))
 }
@@ -563,13 +561,28 @@ mod tests {
         t.extend_from_slice(&[0x55; 4096]);
         let p = d.join("kaputt.zip.tar");
         std::fs::write(&p, &t).unwrap();
-        let (list, whole) = util::tar_list(&p, || false).unwrap();
+        let (list, whole) = util::tar_list(&p, MAX_ENTRIES, || false).unwrap().unwrap();
         assert!(!whole, "{list}");
         assert!(listed_size(&list) > MAX_UNPACKED, "{list}");
         // nothing readable at all: not unpacked
         let junk = d.join("muell.zip");
         std::fs::write(&junk, [0x13u8; 2048]).unwrap();
         assert!(may_unpack(&junk, &d, 0).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn listing_ends_at_too_many_entries() {
+        let d = util::test_dir("gimbo-list-many");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut t: Vec<u8> = (0..3000).flat_map(|i| tar_entry(&format!("{i}.jpg"), b"", None)).collect();
+        t.extend_from_slice(&[0; 1024]);
+        let p = d.join("viele.tar");
+        std::fs::write(&p, &t).unwrap();
+        assert!(util::tar_list(&p, 2999, || false).is_err());
+        let (list, whole) = util::tar_list(&p, 3000, || false).unwrap().unwrap();
+        assert_eq!((list.lines().count(), whole), (3000, true));
         let _ = std::fs::remove_dir_all(&d);
     }
 

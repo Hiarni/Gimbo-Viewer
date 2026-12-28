@@ -70,6 +70,10 @@ pub enum Read {
     /// files were moved, renamed or deleted (true: the end of sorting out)
     /// what was done, whether it ends the sorting out, and the files that are back
     Filed(Vec<crate::filing::Done>, bool, Vec<media::Entry>),
+    /// marked files that seem to be others, as they are now
+    Marked(Vec<media::Entry>),
+    /// deleted at that time, but not in the recycle bin
+    NoBin(u64),
     /// how large the smaller copy would be (none: it cannot be made)
     Tried(crate::edit::Shrink, Option<(u32, u32, u64)>),
     /// smaller copies: their folder, those made, those that failed and why
@@ -1701,6 +1705,11 @@ impl App {
                     None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
                 },
                 Read::Turned(r) => self.turned(path, r),
+                Read::Marked(files) => self.marks_checked(&files),
+                Read::NoBin(since) => {
+                    self.undo.retain(|u| u.since != since || u.bin.len() != 1 || u.bin[0] != path);
+                    self.osd(tx("Gelöscht, nicht im Papierkorb", "Deleted, not in the recycle bin"), '\u{E74D}');
+                }
                 Read::Filed(done, cull, came) => self.filed(done, cull, came),
                 Read::Lyrics(l) => {
                     if is_cur && l.is_some() {
@@ -5126,23 +5135,19 @@ impl App {
         } else if next && !self.play.loop_file && self.dialog_open() {
             self.eof_waits = true;
         } else if next && !self.play.loop_file {
-            // the next file of the same kind in the folder
-            let n = self.list.len();
-            for d in 1..n {
-                let i = self.idx + d;
-                if i >= n && !self.s.wrap_around {
-                    break;
-                }
-                let i = i % n;
-                let k = self.list[i].kind;
-                if (audio && k == Kind::Audio) || (!audio && k == Kind::Video) {
-                    self.play.eof = false;
-                    self.go_to(i);
-                    return;
-                }
+            if let Some(i) = self.next_alike(self.idx, if audio { Kind::Audio } else { Kind::Video }) {
+                self.play.eof = false;
+                self.go_to(i);
+                return;
             }
         }
         self.redraw();
+    }
+
+    /// The next file of that kind (song or film) in the list.
+    pub fn next_alike(&self, at: usize, kind: Kind) -> Option<usize> {
+        let n = self.list.len();
+        (1..n).map(|d| at + d).take_while(|i| *i < n || self.s.wrap_around).map(|i| i % n).find(|i| self.list[*i].kind == kind)
     }
 
     /// A dialog about this file: going on to the next one would close it, and what is typed would
@@ -6799,12 +6804,18 @@ impl App {
         }
         if win::no_bin(path) {
             self.osd(tx("Endgültig gelöscht", "Deleted for good"), '\u{E74D}');
-        } else if crate::filing::in_a_bin(path, since) == Some(false) {
-            // (too large for the bin: Windows has asked)
-            self.osd(tx("Gelöscht, nicht im Papierkorb", "Deleted, not in the recycle bin"), '\u{E74D}');
         } else {
             self.undo.push(crate::filing::Undo { bin: vec![path.to_path_buf()], since, ..Default::default() });
             self.osd(tx("In den Papierkorb verschoben", "Moved to the recycle bin"), '\u{E74D}');
+            // (too large for the bin, Windows has asked: looked up by a worker, a full bin takes a while)
+            let (tx_, hwnd, path) = (self.read_tx.clone(), self.hwnd.0 as isize, path.to_path_buf());
+            std::thread::spawn(move || {
+                if crate::filing::in_a_bin(&path, since) == Some(false) && tx_.send((path, Read::NoBin(since))).is_ok() {
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_READ, WPARAM(0), LPARAM(0));
+                    }
+                }
+            });
         }
         self.taken_away(&[path.to_path_buf()], self.cur.is_none());
         self.redraw();

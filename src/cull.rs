@@ -151,22 +151,39 @@ impl App {
             return;
         }
         let odd: Vec<PathBuf> = self.list.iter().filter(|e| self.marks.get(&e.path).is_some_and(|m| !m.fits(e))).map(|e| e.path.clone()).collect();
-        let mut dropped = false;
-        for p in odd {
-            // (a list read before this window saved the file itself says the old: asked once more)
-            let own = self.turning.as_ref() == Some(&p) || self.saving_as.as_ref() == Some(&p);
-            if !own && std::fs::metadata(&p).is_ok() && !self.marks[&p].fits(&media::entry_for(&p)) {
-                self.marks.remove(&p);
-                dropped = true;
+        if odd.is_empty() {
+            return;
+        }
+        // (a list read before this window saved the file itself says the old: asked once more, by
+        // a worker, on a network drive each takes its time)
+        self.read_in_background(Path::new(""), move |_| Read::Marked(odd.iter().filter(|p| std::fs::metadata(p).is_ok()).map(|p| media::entry_for(p)).collect()));
+    }
+
+    /// What those files are now.
+    pub fn marks_checked(&mut self, files: &[media::Entry]) {
+        let before = self.marks.len();
+        for e in files {
+            let own = self.turning.as_ref() == Some(&e.path) || self.saving_as.as_ref() == Some(&e.path);
+            if !own && self.marks.get(&e.path).is_some_and(|m| !m.fits(e)) {
+                self.marks.remove(&e.path);
             }
         }
-        if dropped {
+        if self.marks.len() != before {
             self.save_marks();
+            self.redraw();
+        }
+    }
+
+    /// Its size and time in the list as they are now.
+    fn entry_again(&mut self, p: &Path) {
+        if let Some(e) = self.list.iter_mut().find(|e| e.path == p) {
+            *e = media::entry_for(p);
         }
     }
 
     /// This window wrote the file anew (turned, saved over): its mark stays.
     pub fn mark_again(&mut self, p: &Path) {
+        self.entry_again(p);
         if let Some(m) = self.marks.get_mut(p) {
             *m = Mark::of(m.keep, &media::entry_for(p));
             self.save_marks();
@@ -221,6 +238,18 @@ impl App {
             return;
         }
         let Some(new) = self.list.iter().find(|e| e.path == p).map(|e| Mark::of(keep, e)) else { return };
+        // (a list nobody watches may be old: what is marked has to be what was seen)
+        if std::fs::metadata(&p).is_ok() && !new.fits(&media::entry_for(&p)) {
+            self.entry_again(&p);
+            self.pics.retain(|x| x.path != p);
+            self.thumb_cache.retain(|(x, _), _| *x != p);
+            if self.mode == Mode::Picture && self.cur.as_ref().is_some_and(|c| c.path == p) {
+                self.reload_current();
+            }
+            self.osd(tx("Die Datei wurde inzwischen geändert: bitte noch einmal ansehen", "The file has changed meanwhile: please look again"), '\u{E783}');
+            self.redraw();
+            return;
+        }
         self.cull_on = true;
         // the controls with the count come up, also without the mouse
         self.ui.last_move = util::now();
@@ -467,11 +496,8 @@ impl App {
         }
         if cull {
             // (those it did not work for stay marked, but for one that is another file now)
-            let failed: Vec<PathBuf> = done.iter().flat_map(|d| &d.failed).map(|f| f.0.clone()).collect();
-            for p in failed {
-                if std::fs::metadata(&p).is_ok() && self.marks.get(&p).is_some_and(|m| !m.fits(&media::entry_for(&p))) {
-                    self.marks.remove(&p);
-                }
+            for (p, _) in done.iter().filter(|d| d.is_none()).flat_map(|d| &d.failed) {
+                self.marks.remove(p);
             }
             for (from, _) in done.iter().flat_map(|d| &d.files) {
                 self.marks.remove(from);
@@ -491,7 +517,12 @@ impl App {
         if let Some((p, at, paused)) = let_go {
             let now = done.iter().filter(|d| matches!(d.what, What::Rename(_) | What::Back(_))).flat_map(|d| &d.files).find(|f| f.0 == p).map(|f| f.1.clone()).unwrap_or(p);
             if let Some(i) = self.list.iter().position(|e| e.path == now).filter(|_| self.cur.as_ref().is_some_and(|c| c.path == now)) {
-                self.back_at = Some((now, at, paused));
+                // (a song that ended meanwhile: on to the one that waited for the name)
+                let next = Some(i).filter(|_| std::mem::take(&mut self.eof_waits)).and_then(|i| self.next_alike(i, self.list[i].kind));
+                if next.is_none() {
+                    self.back_at = Some((now, at, paused));
+                }
+                let i = next.unwrap_or(i);
                 self.hold_next(i);
                 self.go_to(i);
             }

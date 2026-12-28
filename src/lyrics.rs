@@ -24,18 +24,18 @@ impl Lyrics {
 }
 
 /// "03:12.45" (also "3:12", "1:02:03.4").
-fn time(s: &str) -> Option<f64> {
+/// `small`: the third part are hundredths (see `parse`).
+fn time(s: &str, small: bool) -> Option<f64> {
     let mut t = 0.0;
     let mut n = 0;
     let mut parts: Vec<&str> = s.trim().split(':').take(4).collect();
-    // (some programs put a colon before the hundredths: 03:12:45; hours come with a fraction, or
-    // the last part would be a whole second of an hour-long song: 1:02:03)
-    let mut small = 0.0;
-    if let [m, _, x] = parts[..] {
-        if m.trim().len() == 2 && x.len() == 2 && x.bytes().all(|b| b.is_ascii_digit()) {
-            small = x.parse::<f64>().ok()? / 100.0;
-            parts.pop();
-        }
+    let mut rest = 0.0;
+    if let [_, _, x] = parts[..]
+        && small
+        && !x.contains(['.', ','])
+    {
+        rest = x.trim().parse::<u8>().ok()? as f64 / 100.0;
+        parts.pop();
     }
     for p in parts {
         // (written with a comma by some)
@@ -43,7 +43,7 @@ fn time(s: &str) -> Option<f64> {
         t = t * 60.0 + v;
         n += 1;
     }
-    (n >= 2 && n <= 3).then_some(t + small)
+    (n >= 2 && n <= 3).then_some(t + rest)
 }
 
 /// What the head of an .lrc says ("[Chorus: Name]" belongs to the text).
@@ -57,13 +57,16 @@ pub fn parse(text: &str) -> Option<Lyrics> {
     let mut timed: Vec<(f64, String)> = Vec::new();
     let mut plain: Vec<String> = Vec::new();
     let mut offset = 0.0;
+    // Some programs put a colon before the hundredths ([03:12:45]), an audiobook has hours there
+    // ([01:02:03]): no minute has 60 seconds, so one time beyond that tells for the whole text.
+    let small = text.split(['[', '<']).filter_map(|t| t.split([']', '>']).next()?.rsplit_once(':')).any(|(a, x)| a.contains(':') && x.len() == 2 && x.parse::<u8>().is_ok_and(|x| x > 59));
     for line in text.trim_start_matches('\u{FEFF}').lines() {
         // (a file made to hold up the window: one line of a million brackets)
         let mut rest = line.char_indices().nth(4000).map_or(line, |(i, _)| &line[..i]).trim();
         let mut times = Vec::new();
         let mut tag = false;
         while let Some((t, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
-            if let Some(t) = time(t) {
+            if let Some(t) = time(t, small) {
                 // (a file made to burst the memory: thousands of times before one text)
                 if times.len() < 100 {
                     times.push(t);
@@ -85,7 +88,7 @@ pub fn parse(text: &str) -> Option<Lyrics> {
         while let Some((a, b)) = r.split_once('<') {
             words.push_str(a);
             match b.split_once('>') {
-                Some((t, after)) if time(t).is_some() => r = after,
+                Some((t, after)) if time(t, small).is_some() => r = after,
                 _ => {
                     words.push('<');
                     r = b;
@@ -253,19 +256,21 @@ mod tests {
         assert!(!l.timed && l.at(10.0).is_none());
         assert_eq!(l.lines.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["[Refrain]", "La la", "", "Ende <3"]);
         assert_eq!(parse("  \n[ti:nur Kopf]\n"), None);
-        assert_eq!(time("nan:3"), None);
+        assert_eq!(time("nan:3", false), None);
     }
 
     #[test]
     fn times_as_different_programs_write_them() {
-        let near = |s, t: f64| assert!((time(s).unwrap() - t).abs() < 1e-9, "{s}");
-        near("00:12:45", 12.45);
-        near("03:12.45", 192.45);
-        near("3:12", 192.0);
-        // with hours
-        near("1:02:03.4", 3723.4);
-        near("1:02:03", 3723.0);
-        assert_eq!(time("1:2:3:4"), None);
+        let near = |s, small, t: f64| assert!((time(s, small).unwrap() - t).abs() < 1e-9, "{s}");
+        near("03:12.45", false, 192.45);
+        near("03:12,45", true, 192.45);
+        near("3:12", true, 192.0);
+        near("1:02:03.4", false, 3723.4);
+        assert_eq!(time("1:2:3:4", false), None);
+        // hundredths or hours: the whole text tells
+        let at = |t: &str| parse(t).unwrap().lines.iter().map(|l| (l.0 * 100.0).round()).collect::<Vec<_>>();
+        assert_eq!(at("[00:12:45]a\n[00:15:80]b"), [1245.0, 1580.0]);
+        assert_eq!(at("[00:59:58]a\n[01:02:03]b"), [359_800.0, 372_300.0]);
     }
 
     #[test]

@@ -47,6 +47,9 @@ impl Done {
     pub fn none(failed: Vec<(PathBuf, String)>) -> Option<Done> {
         (!failed.is_empty()).then(|| Done { what: What::Copy(PathBuf::new()), files: Vec::new(), failed, lost: Vec::new(), since: 0, again: Undo::default() })
     }
+    pub fn is_none(&self) -> bool {
+        self.what == What::Copy(PathBuf::new())
+    }
 }
 
 /// Now, as Windows notes the time of a deletion; a moment earlier, to be sure.
@@ -107,7 +110,14 @@ pub fn work(jobs: Vec<Job>, bin: impl Fn(&[PathBuf])) -> Vec<Done> {
             let mut bins = Bins::default();
             let stopped = || util::STOP.load(Ordering::Relaxed);
             if d.what == What::Bin {
-                bin(&j.files);
+                // (some at a time: each batch done is a sign that it goes on)
+                for some in j.files.chunks(200) {
+                    if stopped() {
+                        break;
+                    }
+                    util::going();
+                    bin(some);
+                }
                 for f in j.files {
                     // (asked for each: Windows says only "all of it" or "not all of it")
                     if !gone(&f) {
@@ -120,6 +130,9 @@ pub fn work(jobs: Vec<Job>, bin: impl Fn(&[PathBuf])) -> Vec<Done> {
                     d.files.push((f.clone(), f));
                 }
                 return d;
+            }
+            if let What::Move(dir) | What::Copy(dir) = &d.what {
+                clean_left(dir);
             }
             for f in j.files {
                 util::going();
@@ -264,6 +277,19 @@ fn copy_raw(from: &Path, to: &Path, stop: &AtomicBool) -> windows::core::Result<
         drop_file(&tmp);
     }
     r
+}
+
+/// Half copies of a program that was ended (Windows shut down) go, a day later at the earliest: a
+/// younger one may be another window's.
+fn clean_left(dir: &Path) {
+    let ours = |n: &str| n.strip_prefix('~').and_then(|n| n.strip_suffix(".gimbo-tmp")).and_then(|n| n.split_once('-')).is_some_and(|(a, b)| [a, b].iter().all(|x| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit())));
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| ours(&f.file_name().to_string_lossy())) {
+        // (when it was made; the time of its data is that of the original)
+        let old = f.metadata().and_then(|m| m.created()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 86_400);
+        if old {
+            drop_file(&f.path());
+        }
+    }
 }
 
 /// Waits until the drive has it all.
@@ -588,6 +614,39 @@ mod tests {
         assert!(b.exists() && !d.join("ziel/b.bin").exists());
         drop(held);
         set_read_only(&to, false);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn many_go_to_the_bin_in_batches() {
+        let d = util::test_dir("filing-many");
+        let _ = std::fs::remove_dir_all(&d);
+        let files: Vec<PathBuf> = (0..450).map(|i| put(&d.join(format!("{i}.txt")), "x")).collect();
+        let sizes = std::cell::RefCell::new(Vec::new());
+        let r = work(vec![Job { what: What::Bin, files }], |f| {
+            sizes.borrow_mut().push(f.len());
+            f.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        });
+        assert_eq!(*sizes.borrow(), [200, 200, 50]);
+        assert_eq!((r[0].files.len(), r[0].failed.len()), (450, 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_old_half_copies_of_ours_go() {
+        use std::os::windows::fs::FileTimesExt;
+        let d = util::test_dir("filing-left");
+        let _ = std::fs::remove_dir_all(&d);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(90_000);
+        for n in ["~12-0.gimbo-tmp", "~a-0.gimbo-tmp", "~12-0.jpg", "x.gimbo-tmp"] {
+            let f = std::fs::File::create(put(&d.join(n), "x")).unwrap();
+            f.set_times(std::fs::FileTimes::new().set_created(old)).unwrap();
+        }
+        put(&d.join("~13-0.gimbo-tmp"), "x");
+        clean_left(&d);
+        let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|f| util::file_name(&f.path())).collect();
+        left.sort();
+        assert_eq!(left, ["x.gimbo-tmp", "~12-0.jpg", "~13-0.gimbo-tmp", "~a-0.gimbo-tmp"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

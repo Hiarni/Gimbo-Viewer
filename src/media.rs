@@ -160,9 +160,6 @@ pub fn list_tree(dir: &Path, sort: Sort) -> Option<Result<Vec<Entry>, Vec<Entry>
     };
     let mut todo = vec![(dir.to_path_buf(), 0)];
     let mut broken = false;
-    // (a folder one may not read, or gone since, is left out; any other trouble is the drive's, and
-    // a part of the list must not stand for all of it)
-    let trouble = |e: &std::io::Error| !matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound);
     while let Some((d, depth)) = todo.pop() {
         let files = match std::fs::read_dir(&d) {
             Ok(f) => Some(f),
@@ -206,6 +203,13 @@ pub fn list_tree(dir: &Path, sort: Sort) -> Option<Result<Vec<Entry>, Vec<Entry>
     // (the drive gone altogether: everything in it is "not found")
     broken |= !dir.is_dir();
     Some(if broken { Err(out) } else { Ok(out) })
+}
+
+/// A folder one may not read, gone since, damaged or of a cloud that is not running is left out;
+/// any other trouble is the drive's, and a part of the list must not stand for all of it.
+fn trouble(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    !matches!(e.kind(), PermissionDenied | NotFound) && !matches!(e.raw_os_error(), Some(362 | 1392 | 1920))
 }
 
 /// One folder, or with all folders in it.

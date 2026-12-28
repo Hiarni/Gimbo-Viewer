@@ -26,7 +26,7 @@
 - Overview: include subfolders and search by name (Ctrl+F)
 
 <details>
-<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-3.svg" alt="3 bug fixes – Show list"></picture></summary>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-4.svg" alt="4 bug fixes – Show list"></picture></summary>
 
 <br>
 
@@ -35,6 +35,7 @@
 | <picture><img src="https://img.shields.io/badge/Deleting-EF4444?style=flat-square" alt="Deleting"></picture> | Where the recycle bin is switched off for a drive, or there is none, it says “delete for good” and always asks; before, it said “recycle bin” |
 | <picture><img src="https://img.shields.io/badge/Menu-EC4899?style=flat-square" alt="Menu"></picture> | “Open with the default app” is no longer cut off in the right-click menu |
 | <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | “LIVE” no longer flashes beside the buttons while a file loads |
+| <picture><img src="https://img.shields.io/badge/Sound-E879F9?style=flat-square" alt="Sound"></picture> | Volume above 100 %: after seeking it stays as loud as set; before, it fell back to the value the boost had started with |
 
 </details>
 

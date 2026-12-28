@@ -26,7 +26,7 @@
 - Übersicht: Unterordner einbeziehen und nach Namen suchen (Strg+F)
 
 <details>
-<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-3.svg" alt="3 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-4.svg" alt="4 Fehlerbehebungen – Liste anzeigen"></picture></summary>
 
 <br>
 
@@ -35,6 +35,7 @@
 | <picture><img src="https://img.shields.io/badge/L%C3%B6schen-EF4444?style=flat-square" alt="Löschen"></picture> | Ist der Papierkorb für ein Laufwerk abgeschaltet oder gibt es dort keinen, heißt es „endgültig löschen“ und es wird immer gefragt; bisher stand dort „In den Papierkorb“ |
 | <picture><img src="https://img.shields.io/badge/Men%C3%BC-EC4899?style=flat-square" alt="Menü"></picture> | „Mit Standard-App öffnen“ wird im Rechtsklick-Menü nicht mehr abgeschnitten |
 | <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Beim Laden steht nicht mehr kurz „LIVE“ neben den Knöpfen |
+| <picture><img src="https://img.shields.io/badge/Ton-E879F9?style=flat-square" alt="Ton"></picture> | Lautstärke über 100 %: nach dem Spulen bleibt es so laut wie eingestellt; bisher fiel es auf den Wert zurück, mit dem die Verstärkung begonnen hat |
 
 </details>
 

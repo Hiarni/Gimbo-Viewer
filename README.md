@@ -37,19 +37,20 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 
 | Bereich | Was es tut |
 |---|---|
-| **Bilder** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW vieler Kameras (auch ohne Codec über die eingebettete Vorschau) und mehr; zoomen am Mauszeiger, 1:1, einpassen, drehen, spiegeln, Lupe mit Pixelfarbe; richtige Farben auch mit eigenem Farbprofil (Display P3, Adobe RGB) |
-| **Bearbeiten** | Drehung verlustfrei ins JPEG speichern, zuschneiden, *Speichern unter*, als Hintergrundbild setzen |
+| **Bilder** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW vieler Kameras (auch ohne Codec über die eingebettete Vorschau) und mehr; zoomen am Mauszeiger, 1:1, einpassen, drehen, spiegeln, Lupe mit Pixelfarbe; richtige Farben auch mit eigenem Farbprofil (Display P3, Adobe RGB); HDR-Fotos in voller Helligkeit auf HDR-Bildschirmen |
+| **Bearbeiten** | Drehung verlustfrei ins JPEG speichern, zuschneiden, Größe ändern (ein Bild oder alle im Ordner, auf Wunsch mit höchster Dateigröße und ohne Aufnahmedaten und Ort), *Speichern unter*, drucken, als Hintergrundbild setzen |
+| **Aufräumen** | Aussortieren mit V (behalten) und X (weg), am Ende alles auf einmal in den Papierkorb oder in einen Ordner; umbenennen (F2), in Ordner verschieben oder kopieren (Strg+M), Dateiaktionen rückgängig machen (Strg+Z) |
 | **Fotos** | Live- und Bewegungsfotos von iPhone, Pixel und Galaxy abspielen (L), Aufnahmeort auf der Karte, zwei Bilder gekoppelt vergleichen (K), Diashow (F5), Text im Bild kopieren (Rechtsklick) |
-| **Video** | Fast jedes Format mit Hardware-Dekodierung und HDR; Vorschaubild über der Suchleiste, Kapitelmarken, Untertitel und Tonspuren, Tempo, Lautstärke bis 200 % wie bei VLC, Einzelbilder, A–B-Schleife, Videobild speichern, Bild in Bild, Schlaf-Timer; DVD und Blu-ray als Ordner oder Abbild |
-| **Musik** | Cover mit unscharfem Hintergrund, Titel, Künstler, Album, Format; Lautstärke angleichen, Wiedergabeliste aus mehreren Dateien, der nächste Titel im Ordner |
+| **Video** | Fast jedes Format mit Hardware-Dekodierung und HDR; Vorschaubild über der Suchleiste, Kapitelmarken, Untertitel und Tonspuren (verschieben, Größe und Lage, zwei Untertitel zugleich), Tempo, Lautstärke bis 200 % wie bei VLC, Einzelbilder, A–B-Schleife, Ausschnitt ohne Verlust oder als GIF speichern, Videobild speichern, Bild in Bild, Schlaf-Timer; DVD und Blu-ray als Ordner oder Abbild |
+| **Musik** | Cover mit unscharfem Hintergrund, Titel, Künstler, Album, Format; mitlaufende Liedtexte aus `.lrc`-Dateien und Tags (Y), Equalizer mit zehn Reglern (E, auch für Filme), Lautstärke angleichen, Wiedergabeliste aus mehreren Dateien, der nächste Titel im Ordner |
 | **Dokumente** | PDF mit der PDF-Engine von Windows, Text und Quelltext, Schriften als Vorschau, Office und XPS über die Windows-Vorschau; Text markieren und kopieren, in PDFs (auch eingescannten) über die Texterkennung von Windows; gezoomte PDFs und lange Zeilen seitlich verschieben |
 | **Archive** | ZIP, 7z, RAR, TAR, CBZ, CBR und EPUB wie einen Ordner durchblättern, ohne selbst zu entpacken |
 | **3D-Modelle** | STL, OBJ, PLY, glTF und GLB mit Direct3D: drehen, verschieben, zoomen, mit sauberen Kanten |
-| **Übersicht** | Alle Dateien des Ordners als Kacheln, nach Monat geordnet (G); gleiche Dateien finden und aufräumen (D) |
+| **Übersicht** | Alle Dateien des Ordners als Kacheln, nach Monat geordnet (G), auf Wunsch mit allen Unterordnern; nach Namen suchen (Strg+F), gleiche Dateien finden und aufräumen (D) |
 | **Info-Leiste** | Größe, Datei, Farbprofil, Kamera, Histogramm; auf Wunsch alle Details: jede Spur, Tags, Kapitel, Windows-Eigenschaften, Prüfsumme, Werte per Klick kopieren; fest oder nur, solange die Maus am rechten Rand ist |
 | **Filmstreifen** | Nachbardateien unten im Fenster, mit T ein- und ausblenden |
 | **Weitermachen** | Videos und Lieder setzen dort fort, wo du aufgehört hast, mit den Spuren von damals; die Startansicht zeigt die zuletzt geöffneten Dateien. Der Verlauf lässt sich abschalten, ganz löschen oder Eintrag für Eintrag entfernen |
-| **Fenster** | Startet wie zuletzt, passend zum ersten Medium oder in einer eigenen Größe; Snap-Layouts, Vollbild, immer im Vordergrund, Fortschritt und Knöpfe in der Taskleiste; mehrere Fenster teilen sich Einstellungen und Verlauf, auch klein bleibt alles erreichbar. Die Oberfläche passt ihre Größe dem Bildschirm an oder bleibt fest bei 100 bis 175 % |
+| **Fenster** | Startet wie zuletzt, passend zum ersten Medium oder in einer eigenen Größe; Snap-Layouts, Vollbild, immer im Vordergrund, Fortschritt und Knöpfe in der Taskleiste, Medientasten und Windows-Mediensteuerung; mehrere Fenster teilen sich Einstellungen und Verlauf, auch klein bleibt alles erreichbar. Die Oberfläche passt ihre Größe dem Bildschirm an oder bleibt fest bei 100 bis 175 % |
 | **Bedienung** | Jede Aktion frei auf eine oder zwei Tasten legen oder abschalten, Mausrad, Klick, Doppelklick, mittlere und Seitentasten wählen (Reiter *Tasten & Maus*); jeder Knopf nennt beim Darüberfahren, was er tut, und seine Taste; Einstellungen in Reitern mit Suche (Strg+F); das Rechtsklick-Menü lässt sich auch im kleinen Fenster durchblättern |
 | **Updates** | Prüft auf neue Versionen mit Gimbo-Signatur; automatisch beim Schließen, nur als Hinweis oder aus; die Änderungen stehen in den Einstellungen |
 | **Links** | Direkte Video- und Audio-Links; Seiten wie YouTube mit [yt-dlp](https://github.com/yt-dlp/yt-dlp) im PATH |
@@ -67,6 +68,10 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 <td><img src="docs/screenshots/info.png" alt="Bild mit Info-Leiste und Histogramm"></td>
 <td><img src="docs/screenshots/einstellungen.png" alt="Einstellungen"></td>
 </tr>
+<tr>
+<td><img src="docs/screenshots/liedtext.png" alt="Lied mit mitlaufendem Liedtext"></td>
+<td><img src="docs/screenshots/aussortieren.png" alt="Fotos aussortieren mit Behalten und Weg"></td>
+</tr>
 </table>
 
 ## Tasten
@@ -81,19 +86,24 @@ Fenster in unter 0,1 Sekunden · über 180 Formate · PDF, Comics, Text und 3D-M
 | 0 · 1 · F | einpassen · 1:1 · füllen | — · — · Vollbild |
 | R · Umschalt+R · H | rechts drehen · links drehen · spiegeln | drehen |
 | C · K · L · F5 | zuschneiden · vergleichen · Live-Foto · Diashow | — |
+| V · X | aussortieren: behalten · weg | aussortieren: behalten · weg |
+| Strg+R | Größe ändern | — |
 | Alt (halten) | Lupe mit Pixelfarbe | — |
 | M · L · A · S | — | stumm · wiederholen · Tonspur · Untertitel |
 | B · Z | — | A–B-Schleife · Schlaf-Timer |
+| E · Y | — | Klang (Equalizer) · Liedtext |
+| J · N (Umschalt: früher) | — | Untertitel · Ton 0,1 s später |
 | , . · [ ] | — | Einzelbild zurück / vor · langsamer / schneller |
 | Pos1 · Ende | erste · letzte Datei | Anfang · letzte Datei |
 | Entf | in den Papierkorb (mit Rückfrage) | in den Papierkorb |
 | I · Umschalt+I · T · G | Info-Leiste · alle Details · Filmstreifen · Übersicht | |
-| D (in der Übersicht) | gleiche Dateien suchen | |
+| D · Strg+F (in der Übersicht) | gleiche Dateien suchen · nach Namen suchen | |
+| F2 · Strg+M · Strg+Z | umbenennen · in Ordner verschieben oder kopieren · rückgängig | |
 | F11 oder Eingabe · Esc | Vollbild ein/aus · Vollbild verlassen, sonst schließen | |
 | Strg+O · Strg+Umschalt+O | Datei öffnen · Ordner öffnen | |
 | Strg+S · Strg+Umschalt+S | Drehung speichern · speichern unter | Videobild speichern |
 | Strg+C · Strg+Umschalt+C | Bild kopieren · Pfad kopieren | Videobild kopieren · Pfad kopieren |
-| Strg+P | — | Bild in Bild |
+| Strg+P | drucken (auch PDF) | Bild in Bild |
 | Strg+V · Strg+E · Strg+, | Datei oder Link einfügen · im Ordner zeigen · Einstellungen | |
 
 Das ist die Grundbelegung: Im Reiter **Tasten & Maus** der Einstellungen bekommt jede Aktion eigene Tasten oder wird abgeschaltet; Hinweise und Menü zeigen dann die eigene Belegung.
@@ -102,7 +112,7 @@ In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet b
 
 ## Warum es so schnell ist
 
-- **Natives Programm:** Rust, Win32, Direct2D und Direct3D, keine Laufzeitumgebung; die EXE ist unter 3 MB groß.
+- **Natives Programm:** Rust, Win32, Direct2D und Direct3D, keine Laufzeitumgebung; die EXE ist nur gut 3 MB groß.
 - **Fenster in unter 0,1 Sekunden:** Das Bild wird schon dekodiert, während das Fenster entsteht. Das Zeichnen beginnt auf dem Prozessor, die Grafikkarte übernimmt nahtlos, sobald ihr Treiber geladen ist.
 - **JPEG doppelt so schnell:** zune-jpeg statt des Windows-Decoders, ein 9-Megapixel-Foto in rund 24 statt 52 ms; Fotos mit Farbprofil und Sonderfälle bleiben bei Windows.
 - **Nur so viele Pixel wie nötig:** Große JPEGs werden gleich beim Dekodieren auf Fenstergröße verkleinert; beim Hineinzoomen kommt die volle Auflösung nach.
@@ -113,6 +123,9 @@ In PDF und Text blättern Bild auf / Bild ab und die Leertaste, **W** schaltet b
 ## Was geht und was nicht
 
 - **Formate:** Bilder öffnet Gimbo Viewer über die Codecs von Windows. Fehlt einer (zum Beispiel HEIC ohne die *HEIF-Bilderweiterung*), übernimmt FFmpeg in libmpv. Animierte GIF und WebP laufen über mpv. EPS/AI, MIDI und DICOM öffnet Gimbo Viewer nicht.
+- **HDR-Fotos:** JPEG mit Gain-Map (Pixel, Galaxy und andere), HDR-AVIF, HDR-HEIC und JPEG XR. HEIC-Fotos vom iPhone erscheinen ohne den HDR-Anteil, Windows gibt ihn nicht heraus.
+- **Ausschnitte** ohne Verlust beginnen am Schlüsselbild vor A. Filme aus MKV und einigen anderen Formaten enden auch erst am nächsten Schlüsselbild und werden dadurch etwas länger.
+- **Papierkorb:** Ist er in Windows für ein Laufwerk abgeschaltet oder gibt es dort keinen (USB-Stick, Netzlaufwerk), löscht Windows endgültig; der Viewer sagt das und fragt vorher.
 - **Office-Dateien** zeigt Gimbo Viewer über die Vorschau, die Windows dafür hat; ohne Office oder einen passenden Vorschau-Handler bleibt die Fläche leer.
 - **Updates:** Gimbo Viewer installiert nur Pakete, die mit dem Gimbo-Schlüssel signiert sind. Im portablen Ordner tauscht es sich selbst aus, wenn der Ordner beschreibbar ist.
 - **Einstellungen** liegen in `%APPDATA%\Gimbo Viewer`, Vorschaubilder, entpackte Archive (bis 8 GB, nach drei Tagen ohne Öffnen gelöscht) und der Shader-Speicher von mpv in `%LOCALAPPDATA%\Gimbo Viewer\cache`. Zum Entfernen deinstallieren (oder den Programmordner löschen) und diese beiden Ordner löschen.

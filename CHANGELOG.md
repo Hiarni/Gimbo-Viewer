@@ -12,6 +12,32 @@
 
 </div>
 
+## 1.7.0
+
+- Aussortieren: V behält, X legt weg, am Ende geht alles auf einmal in den Papierkorb oder in einen Ordner
+- Dateien umbenennen (F2), in Ordner verschieben oder kopieren (Strg+M) und Dateiaktionen rückgängig machen (Strg+Z)
+- Größe ändern (Strg+R): ein Bild oder alle im Ordner, auf Wunsch mit höchster Dateigröße und ohne Aufnahmedaten und Ort
+- Bilder und PDFs drucken (Strg+P)
+- Ausschnitt speichern: das Stück zwischen A und B als Video oder Musik ohne Verlust oder als GIF
+- Untertitel und Ton verschieben, Untertitel größer, kleiner oder höher, zweiter Untertitel zugleich
+- Equalizer mit zehn Reglern und fertigen Einstellungen (E) und mitlaufende Liedtexte, ein Klick auf eine Zeile springt dorthin (Y)
+- Medientasten, Kopfhörer und die Windows-Mediensteuerung bedienen den Viewer, mit Titel und Cover
+- HDR-Fotos leuchten auf HDR-Bildschirmen in voller Helligkeit (JPEG mit Gain-Map, HDR-AVIF, HDR-HEIC, JPEG XR)
+- Übersicht: Unterordner einbeziehen und nach Namen suchen (Strg+F)
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-de-3.svg" alt="3 Fehlerbehebungen – Liste anzeigen"></picture></summary>
+
+<br>
+
+| Bereich | Was jetzt besser ist |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/L%C3%B6schen-EF4444?style=flat-square" alt="Löschen"></picture> | Ist der Papierkorb für ein Laufwerk abgeschaltet oder gibt es dort keinen, heißt es „endgültig löschen“ und es wird immer gefragt; bisher stand dort „In den Papierkorb“ |
+| <picture><img src="https://img.shields.io/badge/Men%C3%BC-EC4899?style=flat-square" alt="Menü"></picture> | „Mit Standard-App öffnen“ wird im Rechtsklick-Menü nicht mehr abgeschnitten |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | Beim Laden steht nicht mehr kurz „LIVE“ neben den Knöpfen |
+
+</details>
+
 ## 1.6.2
 
 - Das Fenster reagiert weiter auf Tasten und Maus, solange etwas lädt, etwa ein sehr großes PDF

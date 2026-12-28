@@ -101,6 +101,11 @@ fn draw(dc: HDC, w: u32, h: u32, mut px: Vec<u8>, pw: i32, ph: i32) -> bool {
 
 /// Prints on the caller's thread (a worker's); whether it all went to the printer.
 pub fn run(what: What, to: Printer) -> bool {
+    run_to(what, to, None)
+}
+
+/// As `run`; with a file, what the printer would get goes there instead.
+fn run_to(what: What, to: Printer, file: Option<&Path>) -> bool {
     let dc = HDC(to.dc as *mut _);
     let ok = unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -109,7 +114,13 @@ pub fn run(what: What, to: Printer) -> bool {
             What::Picture { path, .. } | What::Pdf(path) => path,
         };
         let name = util::wide(Path::new(&util::file_name(path)));
-        let doc = DOCINFOW { cbSize: size_of::<DOCINFOW>() as i32, lpszDocName: PCWSTR(name.as_ptr()), ..Default::default() };
+        let file = file.map(util::wide);
+        let doc = DOCINFOW {
+            cbSize: size_of::<DOCINFOW>() as i32,
+            lpszDocName: PCWSTR(name.as_ptr()),
+            lpszOutput: file.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr())),
+            ..Default::default()
+        };
         let page = |w: u32, h: u32, px: Vec<u8>| StartPage(dc) > 0 && draw(dc, w, h, px, pw, ph) && EndPage(dc) > 0;
         match &what {
             What::Picture { path, rot, flip, color } => match crate::edit::upright_bgra(path, *rot, *flip, *color) {
@@ -157,6 +168,26 @@ mod tests {
         // a square and a tiny one: in the middle, never outside
         assert_eq!(place(100, 100, 2480, 3508), (false, 0, 514, 2480, 2480));
         assert_eq!(place(1, 10_000, 2480, 3508).3, 1);
+    }
+
+    /// Through a real printer driver into files, no paper:
+    /// GIMBO_VIEWER_TEST_PRINT = printer;folder for the output;picture or PDF;…
+    #[test]
+    #[ignore]
+    fn files_go_through_a_printer_driver() {
+        let all = std::env::var("GIMBO_VIEWER_TEST_PRINT").unwrap();
+        let mut it = all.split(';');
+        let (printer, dir) = (it.next().unwrap(), Path::new(it.next().unwrap()));
+        for f in it.map(Path::new) {
+            let name = util::wide(Path::new(printer));
+            let dc = unsafe { CreateDCW(PCWSTR::null(), PCWSTR(name.as_ptr()), PCWSTR::null(), None) };
+            assert!(!dc.is_invalid(), "{printer}");
+            let pdf = f.extension().is_some_and(|e| e == "pdf");
+            let what = if pdf { What::Pdf(f.into()) } else { What::Picture { path: f.into(), rot: 0, flip: false, color: true } };
+            let out = dir.join(format!("{}.prn", util::file_name(f)));
+            assert!(run_to(what, Printer { dc: dc.0 as isize, pages: pdf.then_some((1, 2)) }, Some(&out)), "{}", f.display());
+            assert!(std::fs::metadata(&out).unwrap().len() > 10_000, "{}", out.display());
+        }
     }
 
     #[test]

@@ -12,6 +12,32 @@
 
 </div>
 
+## 1.7.0
+
+- Sorting out: V keeps, X puts away, at the end everything goes to the recycle bin or into a folder at once
+- Rename files (F2), move or copy them to folders (Ctrl+M) and undo file actions (Ctrl+Z)
+- Resize (Ctrl+R): one picture or all in the folder, if you like with a largest file size and without photo data and place
+- Print pictures and PDFs (Ctrl+P)
+- Save a piece: the part between A and B as video or music without loss, or as a GIF
+- Shift subtitles and sound, make subtitles larger, smaller or higher, a second subtitle at the same time
+- Equaliser with ten sliders and ready-made settings (E) and song texts that follow the music, a click on a line jumps there (Y)
+- Media keys, headphones and the Windows media controls work the viewer, with title and cover
+- HDR photos shine at full brightness on HDR screens (JPEG with gain map, HDR AVIF, HDR HEIC, JPEG XR)
+- Overview: include subfolders and search by name (Ctrl+F)
+
+<details>
+<summary><picture><img align="absmiddle" src="https://cdn.jsdelivr.net/gh/Hiarni/Gimbo-Viewer@main/docs/badges/fix-en-3.svg" alt="3 bug fixes – Show list"></picture></summary>
+
+<br>
+
+| Area | What is better now |
+|:--|:--|
+| <picture><img src="https://img.shields.io/badge/Deleting-EF4444?style=flat-square" alt="Deleting"></picture> | Where the recycle bin is switched off for a drive, or there is none, it says “delete for good” and always asks; before, it said “recycle bin” |
+| <picture><img src="https://img.shields.io/badge/Menu-EC4899?style=flat-square" alt="Menu"></picture> | “Open with the default app” is no longer cut off in the right-click menu |
+| <picture><img src="https://img.shields.io/badge/Video-3B82F6?style=flat-square" alt="Video"></picture> | “LIVE” no longer flashes beside the buttons while a file loads |
+
+</details>
+
 ## 1.6.2
 
 - The window keeps answering keys and mouse while something loads, a very large PDF for example

@@ -1,10 +1,12 @@
 //! Moving, copying, renaming and deleting files, and taking it back. The work is done on a
 //! worker (a file on another drive or a NAS takes seconds); the window hears of it in `filed`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_SHARING_VIOLATION};
-use windows::Win32::Storage::FileSystem::{COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, MOVE_FILE_FLAGS, MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH, MoveFileExW};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_NOT_SAME_DEVICE, ERROR_REQUEST_ABORTED, ERROR_SHARING_VIOLATION, HANDLE};
+use windows::Win32::Storage::FileSystem::{COPY_FILE_FAIL_IF_EXISTS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW, LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVEFILE_WRITE_THROUGH, MoveFileExW, PROGRESS_CANCEL, PROGRESS_CONTINUE};
 
 use crate::util::{self, WStr, tx};
 
@@ -32,6 +34,8 @@ pub struct Done {
     pub what: What,
     pub files: Vec<(PathBuf, PathBuf)>,
     pub failed: Vec<(PathBuf, String)>,
+    /// deleted, but not in the recycle bin (too large for it, or there is none)
+    pub lost: Vec<PathBuf>,
     /// when it was begun
     pub since: u64,
     /// what of an undo did not work and may still: kept for the next Ctrl+Z
@@ -41,7 +45,7 @@ pub struct Done {
 /// Now, as Windows notes the time of a deletion; a moment earlier, to be sure.
 pub fn since_now() -> u64 {
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    116_444_736_000_000_000 + (unix.as_nanos() / 100) as u64 - 20_000_000
+    116_444_736_000_000_000 + (unix.as_nanos() / 100) as u64 - 2_000_000
 }
 
 /// What Ctrl+Z takes back: files that are elsewhere now (now, before), and deleted ones.
@@ -70,7 +74,8 @@ impl Undo {
             match d.what {
                 What::Rename(_) | What::Move(_) => u.moved.extend(d.files.iter().map(|(from, to)| (to.clone(), from.clone()))),
                 What::Bin => {
-                    u.bin.extend(d.files.iter().map(|f| f.0.clone()));
+                    let lost: std::collections::HashSet<&PathBuf> = d.lost.iter().collect();
+                    u.bin.extend(d.files.iter().filter(|f| !lost.contains(&f.0)).map(|f| f.0.clone()));
                     u.since = d.since;
                 }
                 _ => {}
@@ -91,34 +96,41 @@ impl Undo {
 pub fn work(jobs: Vec<Job>, bin: impl Fn(&[PathBuf])) -> Vec<Done> {
     jobs.into_iter()
         .map(|j| {
-            let mut d = Done { what: j.what, files: Vec::new(), failed: Vec::new(), since: since_now(), again: Undo::default() };
+            let mut d = Done { what: j.what, files: Vec::new(), failed: Vec::new(), lost: Vec::new(), since: since_now(), again: Undo::default() };
+            let mut bins = Bins::default();
+            let stopped = || util::STOP.load(Ordering::Relaxed);
             if d.what == What::Bin {
                 bin(&j.files);
                 for f in j.files {
                     // (asked for each: Windows says only "all of it" or "not all of it")
-                    if std::fs::symlink_metadata(&f).is_ok() {
+                    if !gone(&f) {
                         d.failed.push((f, tx("nicht gelöscht", "not deleted").into()));
-                    } else {
-                        d.files.push((f.clone(), f));
+                        continue;
                     }
+                    if matches!(bins.find(&f, d.since), Ok(None)) {
+                        d.lost.push(f.clone());
+                    }
+                    d.files.push((f.clone(), f));
                 }
                 return d;
             }
             for f in j.files {
+                util::going();
                 let r = match &d.what {
+                    _ if stopped() => Err(tx("abgebrochen", "stopped").into()),
                     What::Rename(to) => move_file(&f, to).map(|_| to.clone()),
                     What::Move(dir) => into(&f, dir, true),
                     What::Copy(dir) => into(&f, dir, false),
                     What::Back(to) => back(&f, to),
-                    What::Restore(since) => restore(&f, *since),
+                    What::Restore(since) => restore(&mut bins, &f, *since),
                     What::Bin => unreachable!(),
                 };
                 match r {
                     Ok(to) => d.files.push((f, to)),
                     Err(e) => {
                         match &d.what {
-                            What::Back(before) if std::fs::symlink_metadata(&f).is_ok() => d.again.moved.push((f.clone(), before.clone())),
-                            What::Restore(since) if deleted(&f, *since).is_some() => {
+                            What::Back(before) if !gone(&f) => d.again.moved.push((f.clone(), before.clone())),
+                            What::Restore(since) if !matches!(bins.find(&f, *since), Ok(None)) => {
                                 d.again.bin.push(f.clone());
                                 d.again.since = *since;
                             }
@@ -133,9 +145,20 @@ pub fn work(jobs: Vec<Job>, bin: impl Fn(&[PathBuf])) -> Vec<Done> {
         .collect()
 }
 
+/// Certainly not there any more. (A drive pulled out or a NAS that does not answer says "not
+/// found" as well: then its root is missing too.)
+pub fn gone(p: &Path) -> bool {
+    match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => p.ancestors().last().is_none_or(|r| r.as_os_str().is_empty() || std::fs::metadata(r).is_ok()),
+        _ => false,
+    }
+}
+
 fn why(e: &windows::core::Error) -> String {
     let c = e.code();
-    if c == ERROR_ALREADY_EXISTS.to_hresult() || c == ERROR_FILE_EXISTS.to_hresult() {
+    if c == ERROR_REQUEST_ABORTED.to_hresult() {
+        tx("abgebrochen", "stopped").into()
+    } else if c == ERROR_ALREADY_EXISTS.to_hresult() || c == ERROR_FILE_EXISTS.to_hresult() {
         tx("den Namen gibt es dort schon", "that name is taken there").into()
     } else if c == ERROR_SHARING_VIOLATION.to_hresult() {
         tx("ein anderes Programm benutzt die Datei", "another program is using the file").into()
@@ -159,21 +182,97 @@ fn tries(mut f: impl FnMut() -> windows::core::Result<()>) -> windows::core::Res
     r
 }
 
+fn read_only(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.permissions().readonly())
+}
+
+#[allow(clippy::permissions_set_readonly_false)]
+fn set_read_only(p: &Path, on: bool) {
+    if let Ok(m) = std::fs::metadata(p) {
+        let mut r = m.permissions();
+        r.set_readonly(on);
+        let _ = std::fs::set_permissions(p, r);
+    }
+}
+
 /// Moves a file, never over another one (`std::fs::rename` would replace it).
 fn move_raw(from: &Path, to: &Path) -> windows::core::Result<()> {
     let (a, b) = (WStr::new(from), WStr::new(to));
     // (another letter case of the same name is no other file)
-    let flags: MOVE_FILE_FLAGS = MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH;
-    tries(|| unsafe { MoveFileExW(a.p(), b.p(), flags) })
+    match tries(|| unsafe { MoveFileExW(a.p(), b.p(), MOVEFILE_WRITE_THROUGH) }) {
+        Err(e) if e.code() == ERROR_NOT_SAME_DEVICE.to_hresult() => move_over(from, to, &util::STOP),
+        r => r,
+    }
+}
+
+/// To another drive: a copy, and once that is whole and written the old file goes.
+fn move_over(from: &Path, to: &Path, stop: &AtomicBool) -> windows::core::Result<()> {
+    copy_raw(from, to, stop)?;
+    let protected = read_only(from);
+    if protected {
+        set_read_only(from, false);
+    }
+    let r = tries(|| std::fs::remove_file(from).map_err(windows::core::Error::from));
+    // (it stays where it was: then not in two places; gone some other way, the copy is all there is)
+    if r.is_err() && !gone(from) {
+        if protected {
+            set_read_only(from, true);
+        }
+        drop_file(to);
+        return r;
+    }
+    Ok(())
 }
 
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     move_raw(from, to).map_err(|e| why(&e))
 }
 
-fn copy_raw(from: &Path, to: &Path) -> windows::core::Result<()> {
-    let (a, b) = (WStr::new(from), WStr::new(to));
-    tries(|| unsafe { CopyFileExW(a.p(), b.p(), None, None, None, COPY_FILE_FAIL_IF_EXISTS) })
+fn drop_file(p: &Path) {
+    if std::fs::remove_file(p).is_err() && read_only(p) {
+        set_read_only(p, false);
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+unsafe extern "system" fn copying(_: i64, _: i64, _: i64, _: i64, _: u32, _: LPPROGRESS_ROUTINE_CALLBACK_REASON, _: HANDLE, _: HANDLE, stop: *const core::ffi::c_void) -> COPYPROGRESSROUTINE_PROGRESS {
+    util::going();
+    if unsafe { &*(stop as *const AtomicBool) }.load(Ordering::Relaxed) { PROGRESS_CANCEL } else { PROGRESS_CONTINUE }
+}
+
+/// Copies a file, never over another one. It has a name of its own until it is whole: broken off
+/// (the drive full, the program ended, the power gone), no half file stands under the right name.
+fn copy_raw(from: &Path, to: &Path, stop: &AtomicBool) -> windows::core::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(windows::core::Error::from(ERROR_ALREADY_EXISTS.to_hresult()));
+    }
+    static NTH: AtomicU32 = AtomicU32::new(0);
+    let tmp = to.with_file_name(format!("~{}-{}.gimbo-tmp", std::process::id(), NTH.fetch_add(1, Ordering::Relaxed)));
+    let (a, t, b) = (WStr::new(from), WStr::new(&tmp), WStr::new(to));
+    let r = tries(|| unsafe { CopyFileExW(a.p(), t.p(), Some(copying), Some(stop as *const AtomicBool as *const _), None, COPY_FILE_FAIL_IF_EXISTS) })
+        .and_then(|()| written(&tmp))
+        .and_then(|()| tries(|| unsafe { MoveFileExW(t.p(), b.p(), MOVEFILE_WRITE_THROUGH) }));
+    if r.is_err() {
+        drop_file(&tmp);
+    }
+    r
+}
+
+/// Waits until the drive has it all.
+fn written(p: &Path) -> windows::core::Result<()> {
+    let protected = read_only(p);
+    if protected {
+        set_read_only(p, false);
+    }
+    let r = std::fs::OpenOptions::new().write(true).open(p).map(|f| f.sync_all());
+    if protected {
+        set_read_only(p, true);
+    }
+    match r {
+        // (some network drives know no such thing: invalid function, not supported)
+        Ok(Err(e)) if !matches!(e.raw_os_error(), Some(1 | 50 | 120)) => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// The n-th name to try: "Bild.jpg", "Bild (2).jpg", …
@@ -217,7 +316,7 @@ fn into(f: &Path, dir: &Path, mv: bool) -> Result<PathBuf, String> {
         }
         free_name(dir, name, |to| move_raw(f, to))
     } else {
-        free_name(dir, name, |to| copy_raw(f, to))
+        free_name(dir, name, |to| copy_raw(f, to, &util::STOP))
     }
 }
 
@@ -249,36 +348,78 @@ fn deleted_from(b: &[u8]) -> Option<(PathBuf, u64)> {
     (!w.is_empty()).then(|| (util::path_from_wide(&w), at))
 }
 
-/// The newest deleted file that was at `path`: its contents (`$R…`) and its note (`$I…`).
-fn in_bin(bins: &Path, path: &Path, since: u64) -> Option<(PathBuf, PathBuf)> {
-    let mut notes: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+/// What lies in the recycle bins, each read once for a whole job.
+#[derive(Default)]
+struct Bins {
+    /// the drive a folder is on
+    roots: HashMap<PathBuf, PathBuf>,
+    /// by drive (nothing: it cannot be read)
+    known: HashMap<PathBuf, Option<Notes>>,
+}
+
+/// By the path a file had, in small letters: when it was deleted, its contents (`$R…`) and its
+/// note (`$I…`).
+type Notes = HashMap<String, Vec<(u64, PathBuf, PathBuf)>>;
+
+fn read_bin(bins: &Path, since: u64) -> Option<Notes> {
+    let mut all = Notes::new();
     // a folder for each user; those of others cannot be read
-    for user in std::fs::read_dir(bins).ok()?.flatten() {
+    let users = match std::fs::read_dir(bins) {
+        Ok(u) => u,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(all),
+        Err(_) => return None,
+    };
+    for user in users.flatten() {
         let Ok(files) = std::fs::read_dir(user.path()) else { continue };
         for f in files.flatten() {
-            if f.file_name().to_string_lossy().starts_with("$I") {
-                let t = f.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-                notes.push((t, f.path()));
+            if !f.file_name().to_string_lossy().starts_with("$I") {
+                continue;
+            }
+            // (written when the file was deleted: older ones need not be opened)
+            let t = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            if t.is_some_and(|t| 116_444_736_000_000_000 + (t.as_nanos() / 100) as u64 + 600_000_000 < since) {
+                continue;
+            }
+            let note = f.path();
+            let Some((from, at)) = std::fs::read(&note).ok().and_then(|b| deleted_from(&b)).filter(|n| n.1 >= since) else { continue };
+            let data = note.with_file_name(f.file_name().to_string_lossy().replacen("$I", "$R", 1));
+            if data.is_file() {
+                all.entry(from.to_string_lossy().to_lowercase()).or_default().push((at, data, note));
             }
         }
     }
-    notes.sort_by(|a, b| b.0.cmp(&a.0));
-    let want = path.to_string_lossy().to_lowercase();
-    notes.into_iter().take(5000).find_map(|(_, note)| {
-        let (from, at) = deleted_from(&std::fs::read(&note).ok()?)?;
-        let name = note.file_name()?.to_string_lossy().replacen("$I", "$R", 1);
-        let data = note.with_file_name(name);
-        (at >= since && from.to_string_lossy().to_lowercase() == want && data.is_file()).then_some((data, note))
-    })
+    Some(all)
 }
 
-fn deleted(path: &Path, since: u64) -> Option<(PathBuf, PathBuf)> {
-    let root = path.ancestors().last().filter(|r| r.has_root())?;
-    in_bin(&root.join("$Recycle.Bin"), path, since)
+impl Bins {
+    /// The file that was at `path` and was deleted then: the first of that name since (one deleted
+    /// later is another file). `Err`: the bin cannot be read.
+    fn find(&mut self, path: &Path, since: u64) -> Result<Option<(PathBuf, PathBuf)>, ()> {
+        let dir = path.parent().unwrap_or(path);
+        let root = self.roots.entry(dir.to_path_buf()).or_insert_with(|| {
+            // (a folder may be a link to another drive)
+            let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            real.ancestors().last().map(Path::to_path_buf).unwrap_or_default()
+        });
+        let notes = self.known.entry(root.clone()).or_insert_with(|| read_bin(&root.join("$Recycle.Bin"), since));
+        let notes = notes.as_ref().ok_or(())?;
+        Ok(first_since(notes, path, since))
+    }
 }
 
-fn restore(path: &Path, since: u64) -> Result<PathBuf, String> {
-    let (data, note) = deleted(path, since).ok_or_else(|| tx("nicht mehr im Papierkorb", "no longer in the recycle bin").to_string())?;
+fn first_since(notes: &Notes, path: &Path, since: u64) -> Option<(PathBuf, PathBuf)> {
+    let of = notes.get(&path.to_string_lossy().to_lowercase())?;
+    of.iter().filter(|n| n.0 >= since && n.1.is_file()).min_by_key(|n| n.0).map(|n| (n.1.clone(), n.2.clone()))
+}
+
+/// Whether a file just deleted is in the recycle bin (nothing: the bin does not say).
+pub fn in_a_bin(path: &Path, since: u64) -> Option<bool> {
+    Bins::default().find(path, since).ok().map(|f| f.is_some())
+}
+
+fn restore(bins: &mut Bins, path: &Path, since: u64) -> Result<PathBuf, String> {
+    let found = bins.find(path, since).map_err(|()| tx("der Papierkorb lässt sich nicht lesen", "the recycle bin cannot be read").to_string())?;
+    let (data, note) = found.ok_or_else(|| tx("nicht mehr im Papierkorb", "no longer in the recycle bin").to_string())?;
     let to = back(&data, path)?;
     let _ = std::fs::remove_file(note);
     Ok(to)
@@ -360,36 +501,88 @@ mod tests {
     }
 
     /// A note as Windows 10 and 11 write it.
-    fn note(from: &str) -> Vec<u8> {
+    fn note(from: &str, at: u64) -> Vec<u8> {
         let w: Vec<u16> = from.encode_utf16().chain([0]).collect();
         let mut b = 2u64.to_le_bytes().to_vec();
-        b.extend([0u8; 16]);
+        b.extend([0u8; 8]);
+        b.extend(at.to_le_bytes());
         b.extend((w.len() as u32).to_le_bytes());
         b.extend(w.iter().flat_map(|c| c.to_le_bytes()));
         b
     }
 
     #[test]
-    fn finds_the_newest_of_a_name_in_the_bin() {
+    fn finds_what_was_deleted_then_in_the_bin() {
         let d = util::test_dir("filing-bin");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("S-1")).unwrap();
-        for (id, from, what) in [("AAA", r"C:\Bilder\Käse.jpg", "alt"), ("BBB", r"C:\Bilder\käse.jpg", "neu"), ("CCC", r"C:\Bilder\b.jpg", "b")] {
-            std::fs::write(d.join(format!("S-1/$I{id}.jpg")), note(from)).unwrap();
+        for (id, from, at, what) in [("AAA", r"C:\Bilder\Käse.jpg", 10, "alt"), ("BBB", r"C:\Bilder\käse.jpg", 30, "neu"), ("CCC", r"C:\Bilder\Käse.jpg", 20, "mitte"), ("DDD", r"C:\Bilder\b.jpg", 20, "b")] {
+            std::fs::write(d.join(format!("S-1/$I{id}.jpg")), note(from, at)).unwrap();
             std::fs::write(d.join(format!("S-1/$R{id}.jpg")), what).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(30));
         }
         // a note whose file is gone, and rubbish, are passed over
-        std::fs::write(d.join("S-1/$IDDD.jpg"), note(r"C:\Bilder\b.jpg")).unwrap();
-        std::fs::write(d.join("S-1/$IEEE.jpg"), [2, 0, 0]).unwrap();
-        let (data, n) = in_bin(&d, Path::new(r"C:\Bilder\Käse.jpg"), 0).unwrap();
-        assert_eq!(read(&data), "neu");
-        assert!(n.ends_with("$IBBB.jpg"));
-        assert_eq!(read(&in_bin(&d, Path::new(r"C:\Bilder\b.jpg"), 0).unwrap().0), "b");
-        assert!(in_bin(&d, Path::new(r"C:\Bilder\c.jpg"), 0).is_none());
-        // deleted before: another file of that name
-        assert!(in_bin(&d, Path::new(r"C:\Bilder\Käse.jpg"), 1).is_none());
+        std::fs::write(d.join("S-1/$IEEE.jpg"), note(r"C:\Bilder\b.jpg", 15)).unwrap();
+        std::fs::write(d.join("S-1/$IFFF.jpg"), [2, 0, 0]).unwrap();
+        let all = read_bin(&d, 5).unwrap();
+        let find = |p: &str, since| first_since(&all, Path::new(p), since).map(|f| read(&f.0));
+        // the one deleted in that job, not one before and not one after
+        assert_eq!(find(r"C:\Bilder\Käse.jpg", 15).as_deref(), Some("mitte"));
+        assert_eq!(find(r"C:\Bilder\Käse.jpg", 5).as_deref(), Some("alt"));
+        assert_eq!(find(r"C:\Bilder\Käse.jpg", 25).as_deref(), Some("neu"));
+        assert_eq!(find(r"C:\Bilder\Käse.jpg", 31), None);
+        assert_eq!(find(r"C:\Bilder\b.jpg", 5).as_deref(), Some("b"));
+        assert_eq!(find(r"C:\Bilder\c.jpg", 5), None);
+        // no bin there at all: nothing is in it
+        assert!(read_bin(&d.join("fehlt"), 0).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copy_broken_off_leaves_nothing() {
+        let d = util::test_dir("filing-stop");
+        let _ = std::fs::remove_dir_all(&d);
+        let a = d.join("a.bin");
+        std::fs::create_dir_all(d.join("ziel")).unwrap();
+        std::fs::write(&a, vec![7u8; 3 << 20]).unwrap();
+        let to = d.join("ziel/a.bin");
+        let stop = AtomicBool::new(true);
+        assert!(move_over(&a, &to, &stop).is_err());
+        assert!(a.exists() && std::fs::read_dir(d.join("ziel")).unwrap().next().is_none());
+        // and the whole way, also with a write-protected file
+        stop.store(false, Ordering::Relaxed);
+        set_read_only(&a, true);
+        move_over(&a, &to, &stop).unwrap();
+        assert!(!a.exists() && read_only(&to) && std::fs::metadata(&to).unwrap().len() == 3 << 20);
+        assert_eq!(std::fs::read_dir(d.join("ziel")).unwrap().count(), 1);
+        // a name taken is not written over
+        let b = put(&d.join("b.bin"), "eins");
+        assert!(move_over(&b, &to, &stop).is_err());
+        assert_eq!(read(&b), "eins");
+        // the old file held open by another program: it stays, and no second one is made
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&b).unwrap();
+        assert!(move_over(&b, &d.join("ziel/b.bin"), &stop).is_err());
+        assert!(b.exists() && !d.join("ziel/b.bin").exists());
+        drop(held);
+        set_read_only(&to, false);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_what_is_certainly_gone_counts() {
+        let d = util::test_dir("filing-gone");
+        assert!(!gone(&put(&d.join("a"), "x")) && gone(&d.join("b")) && gone(&d.join("weg/c")));
+        // a drive that is not there
+        let l = (b'D'..=b'Z').rev().map(|l| format!("{}:\\", l as char)).find(|r| std::fs::metadata(r).is_err()).unwrap();
+        assert!(!gone(&Path::new(&l).join("a.jpg")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn what_no_bin_took_is_not_offered_back() {
+        let f = |n: &str| (PathBuf::from(n), PathBuf::from(n));
+        let done = Done { what: What::Bin, files: vec![f("a"), f("b")], failed: vec![], lost: vec!["a".into()], since: 7, again: Undo::default() };
+        assert_eq!(Undo::of(&[done]).bin, [PathBuf::from("b")]);
     }
 
     #[test]
@@ -400,7 +593,7 @@ mod tests {
         assert_eq!(deleted_from(&b), Some((PathBuf::from(r"D:\x.png"), 0)));
         assert_eq!(deleted_from(&[]), None);
         // a length that lies
-        let mut b = note("C:\\a");
+        let mut b = note("C:\\a", 0);
         b[24] = 255;
         b[27] = 255;
         assert_eq!(deleted_from(&b), None);

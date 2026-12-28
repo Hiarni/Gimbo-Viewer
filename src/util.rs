@@ -106,6 +106,17 @@ pub fn now() -> f64 {
     c as f64 / freq()
 }
 
+/// Raised by long work (a copy, a print) whenever it got further: the program ending waits as
+/// long as it does.
+pub static GOING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn going() {
+    GOING.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The program ends and does not wait any longer: long work stops and cleans up.
+pub static STOP: AtomicBool = AtomicBool::new(false);
+
 static START: OnceLock<f64> = OnceLock::new();
 pub fn mark_start() {
     let _ = START.set(now());

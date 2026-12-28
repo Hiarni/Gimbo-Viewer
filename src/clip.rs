@@ -2,7 +2,6 @@
 //! the player's buffer) or as a GIF (the player's encoder). All of it runs on a worker.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -18,12 +17,8 @@ use crate::win;
 /// it at once, in memory).
 pub const GIF_MAX: f64 = 60.0;
 
-/// The window is closed and has waited long enough: whatever is being written stops, and what is
-/// there of it goes.
-pub static STOP: AtomicBool = AtomicBool::new(false);
-
 fn stopped() -> Result<(), String> {
-    if STOP.load(Ordering::Relaxed) { Err(tx("Abgebrochen", "Stopped").to_string()) } else { Ok(()) }
+    if util::STOP.load(std::sync::atomic::Ordering::Relaxed) { Err(tx("Abgebrochen", "Stopped").to_string()) } else { Ok(()) }
 }
 
 /// The same file, whatever the case of the letters.

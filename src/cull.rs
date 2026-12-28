@@ -296,13 +296,16 @@ impl App {
         }
         self.read_in_background(Path::new(""), move |_| {
             let bin = |files: &[PathBuf]| win::recycle_all(windows::Win32::Foundation::HWND(hwnd as *mut _), files);
-            Read::Filed(filing::work(jobs, bin), cull)
+            let done = filing::work(jobs, bin);
+            // (asked here: on a network drive each takes its time)
+            let came = done.iter().filter(|d| matches!(d.what, What::Back(_) | What::Restore(_))).flat_map(|d| &d.files).map(|f| media::entry_for(&f.1)).collect();
+            Read::Filed(done, cull, came)
         });
         true
     }
 
     /// The worker is done.
-    pub fn filed(&mut self, done: Vec<Done>, cull: bool) {
+    pub fn filed(&mut self, done: Vec<Done>, cull: bool, back: Vec<media::Entry>) {
         self.filing = self.filing.saturating_sub(1);
         let undone = done.iter().any(|d| matches!(d.what, What::Back(_) | What::Restore(_)));
         let mut u = Undo::of(&done);
@@ -310,7 +313,6 @@ impl App {
         if undone && std::mem::take(&mut self.undo_tried) {
             u = Undo::default();
         }
-        u.bin.retain(|p| !win::no_bin(p));
         if !u.is_empty() {
             self.undo.push(u);
             if self.undo.len() > 50 {
@@ -322,6 +324,7 @@ impl App {
         let mut gone: Vec<PathBuf> = Vec::new();
         let mut came: Vec<PathBuf> = Vec::new();
         let mut renamed = false;
+        let listed: HashSet<PathBuf> = if undone { self.list.iter().map(|e| e.path.clone()).collect() } else { HashSet::new() };
         for d in &done {
             for (from, to) in &d.files {
                 match &d.what {
@@ -329,7 +332,7 @@ impl App {
                         self.renamed(from, to);
                         renamed = true;
                     }
-                    What::Back(_) if self.list.iter().any(|e| e.path == *from) && from.parent() == to.parent() => {
+                    What::Back(_) if listed.contains(from) && from.parent() == to.parent() => {
                         self.renamed(from, to);
                         renamed = true;
                     }
@@ -341,7 +344,7 @@ impl App {
                     What::Back(_) => {
                         self.recent_moved(from, to);
                         // (shown where it was moved to: it is gone from there)
-                        if self.list.iter().any(|e| e.path == *from) {
+                        if listed.contains(from) {
                             gone.push(from.clone());
                         }
                         came.push(to.clone());
@@ -377,7 +380,8 @@ impl App {
             }
         }
         if !came.is_empty() {
-            self.came_back(&came);
+            let came: HashSet<PathBuf> = came.into_iter().collect();
+            self.came_back(back.into_iter().filter(|e| came.contains(&e.path)).collect());
         }
         if cull || renamed || !gone.is_empty() {
             self.save_marks();
@@ -404,7 +408,8 @@ impl App {
             What::Rename(_) => (format!("{} {}", tx("Heißt jetzt", "Now called"), util::file_name(to)), '\u{E8AC}'),
             What::Move(_) => (format!("{} {}", tx("Verschoben nach", "Moved to"), folder(to)), '\u{E8DE}'),
             What::Copy(_) => (format!("{} {}", tx("Kopiert nach", "Copied to"), folder(to)), '\u{E8C8}'),
-            What::Bin if win::no_bin(from) => (tx("Endgültig gelöscht", "Deleted for good").to_string(), '\u{E74D}'),
+            What::Bin if d.lost.contains(from) && win::no_bin(from) => (tx("Endgültig gelöscht", "Deleted for good").to_string(), '\u{E74D}'),
+            What::Bin if d.lost.contains(from) => (tx("Gelöscht, nicht im Papierkorb", "Deleted, not in the recycle bin").to_string(), '\u{E74D}'),
             _ => (tx("In den Papierkorb verschoben", "Moved to the recycle bin").to_string(), '\u{E74D}'),
         };
         self.osd_text(text, icon);
@@ -481,29 +486,24 @@ impl App {
     }
 
     /// Files are back in their folder: listed again, and the first of them is shown.
-    fn came_back(&mut self, files: &[PathBuf]) {
-        let Some(first) = files.first() else { return };
+    fn came_back(&mut self, files: Vec<media::Entry>) {
+        let Some(first) = files.first().map(|e| e.path.clone()) else { return };
         // (files dropped together, of which one was left; a disc's folder is no such list)
         let dropped = self.list_dir.is_none() && self.archive.is_none() && self.list.first().is_some_and(|e| !e.path.is_dir());
         if self.own_list() || dropped {
-            for f in files {
-                let e = media::entry_for(f);
-                self.list.push(e);
-            }
+            let at = self.list.len();
+            self.list.extend(files);
             if self.grid.is_none() {
-                self.go_to(self.list.len() - files.len());
+                self.go_to(at);
             }
             return;
         }
-        let here = self.list_dir.clone().filter(|d| files.iter().any(|f| f.parent() == Some(d) || (self.s.subfolders && f.starts_with(d))));
+        let here = self.list_dir.clone().filter(|d| files.iter().any(|f| f.path.parent() == Some(d) || (self.s.subfolders && f.path.starts_with(d))));
         match here {
             // shown at once, and the folder is read again for the rest
             Some(d) => {
-                for f in files.iter().filter(|f| f.parent() == Some(&d) || f.starts_with(&d)) {
-                    if !self.list.iter().any(|e| e.path == *f) {
-                        self.list.push(media::entry_for(f));
-                    }
-                }
+                let listed: HashSet<PathBuf> = self.list.iter().map(|e| e.path.clone()).collect();
+                self.list.extend(files.into_iter().filter(|f| f.path.starts_with(&d) && !listed.contains(&f.path)));
                 let (chosen, shown) = (self.grid_chosen(), self.list.get(self.idx).map(|e| e.path.clone()));
                 media::sort_entries(&mut self.list, self.s.sort);
                 if let Some(i) = shown.and_then(|p| self.list.iter().position(|e| e.path == p)) {
@@ -514,14 +514,14 @@ impl App {
                     gr.reveal = true;
                 }
                 if self.grid.is_none()
-                    && let Some(i) = self.list.iter().position(|e| e.path == *first)
+                    && let Some(i) = self.list.iter().position(|e| e.path == first)
                 {
                     self.go_to(i);
                 }
                 self.list_in_background(d, true);
             }
             // the last file of its folder (the start page since): opened again
-            None if self.mode == Mode::Start => self.open_path(first.clone()),
+            None if self.mode == Mode::Start => self.open_path(first),
             None => {}
         }
     }

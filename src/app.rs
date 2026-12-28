@@ -68,7 +68,8 @@ pub enum Read {
     /// whether Windows took the picture as desktop background
     Wallpaper(bool),
     /// files were moved, renamed or deleted (true: the end of sorting out)
-    Filed(Vec<crate::filing::Done>, bool),
+    /// what was done, whether it ends the sorting out, and the files that are back
+    Filed(Vec<crate::filing::Done>, bool, Vec<media::Entry>),
     /// how large the smaller copy would be (none: it cannot be made)
     Tried(crate::edit::Shrink, Option<(u32, u32, u64)>),
     /// smaller copies: their folder, those made, those that failed and why
@@ -918,6 +919,8 @@ pub struct App {
     pub cull_on: bool,
     /// files being moved, renamed or deleted by a worker, and what Ctrl+Z takes back
     pub filing: u32,
+    /// the window is gone, only what is being written is waited for: nothing is opened any more
+    pub closing: bool,
     /// smaller copies being written, pages being printed
     pub working: u32,
     pub undo: Vec<crate::filing::Undo>,
@@ -1367,6 +1370,7 @@ impl App {
             slideshow: None,
             crop_mode: false,
             crop: None,
+            closing: false,
             watch_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             watch_gone: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             watched: None,
@@ -1593,25 +1597,39 @@ impl App {
     /// Before the program ends: a turn still being written is waited for (the process ending
     /// would cut it off and leave half a temporary file beside the picture); a big PNG on a
     /// network drive can take a minute, the window is already gone from the screen.
-    fn finish_writing(&mut self) {
-        let mut until = util::now() + 120.0;
-        while self.turning.is_some() || self.saving_as.is_some() || self.filing > 0 || self.working > 0 {
-            let left = until - util::now();
-            if left <= 0.0 {
-                // a long piece of a film: given up, and what there is of it goes
-                if self.working == 0 || crate::clip::STOP.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    /// Moving, copying and printing take as long as they get any further. `rush`: Windows shuts
+    /// down and ends the program in seconds, what can be broken off cleanly is.
+    fn finish_writing(&mut self, rush: bool) {
+        use std::sync::atomic::Ordering;
+        self.closing = true;
+        let (mut from, mut seen) = (util::now(), util::GOING.load(Ordering::Relaxed));
+        let mut wait: f64 = 120.0;
+        while self.busy_writing() {
+            let on = util::GOING.load(Ordering::Relaxed);
+            if on != seen && !rush {
+                (from, seen) = (util::now(), on);
+            }
+            let long = self.turning.is_none() && self.saving_as.is_none();
+            if util::now() - from > if rush && long { wait.min(2.0) } else { wait } {
+                // (given up: what there is of it goes)
+                if !long || util::STOP.swap(true, Ordering::Relaxed) {
                     break;
                 }
-                until = util::now() + 5.0;
+                (from, wait) = (util::now(), 5.0);
                 continue;
             }
-            match self.read_rx.recv_timeout(std::time::Duration::from_secs_f64(left)) {
+            match self.read_rx.recv_timeout(std::time::Duration::from_millis(500)) {
                 // the rest as usual: a text or a copy that arrives meanwhile is not lost
                 Ok((path, r)) => self.take_read(path, r),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
             }
         }
+    }
+
+    /// Something is still being written, moved or printed.
+    pub fn busy_writing(&self) -> bool {
+        self.turning.is_some() || self.saving_as.is_some() || self.filing > 0 || self.working > 0
     }
 
     pub fn on_read(&mut self) {
@@ -1641,7 +1659,7 @@ impl App {
                     None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
                 },
                 Read::Turned(r) => self.turned(path, r),
-                Read::Filed(done, cull) => self.filed(done, cull),
+                Read::Filed(done, cull, came) => self.filed(done, cull, came),
                 Read::Lyrics(l) => {
                     if is_cur && l.is_some() {
                         (self.lyrics, self.lyrics_file) = (l, true);
@@ -2974,6 +2992,9 @@ impl App {
 
     /// Opens a file (its folder becomes the list) or the first media file of a folder.
     pub fn open_path(&mut self, path: PathBuf) {
+        if self.closing {
+            return;
+        }
         // whatever is opened now wins over a network path still being reached
         self.reaching = None;
         // (the archive shown stays marked as such until something else is shown: a folder opened
@@ -3356,7 +3377,7 @@ impl App {
     }
 
     pub fn go_to(&mut self, i: usize) {
-        if i >= self.list.len() {
+        if i >= self.list.len() || self.closing {
             return;
         }
         self.idx = i;
@@ -6339,7 +6360,7 @@ impl App {
         let st = self.upd.lock().unwrap().status.clone();
         match st {
             // a turn or "Save as" still writing: the window would wait for it, frozen
-            Status::Available(_) if self.turning.is_some() || self.saving_as.is_some() => {
+            Status::Available(_) if self.busy_writing() => {
                 self.osd(tx("Es wird noch gespeichert, gleich noch einmal versuchen", "Still saving, try again in a moment"), '\u{E783}');
             }
             Status::Available(r) if r.signed => {
@@ -6370,13 +6391,13 @@ impl App {
         self.reaching = None;
         self.leave_current();
         self.drop_checksum();
-        if self.turning.is_some() || self.saving_as.is_some() {
+        if self.busy_writing() {
             // (Windows does not wait that long when it shuts down: the rest is safe before)
             self.save_state();
             if let Some(m) = &self.mpv {
                 m.set_flag("pause", true);
             }
-            self.finish_writing();
+            self.finish_writing(!swap);
         }
         if swap {
             crate::update::apply_staged(&self.upd);
@@ -6687,6 +6708,9 @@ impl App {
         }
         if win::no_bin(path) {
             self.osd(tx("Endgültig gelöscht", "Deleted for good"), '\u{E74D}');
+        } else if crate::filing::in_a_bin(path, since) == Some(false) {
+            // (too large for the bin: Windows has asked)
+            self.osd(tx("Gelöscht, nicht im Papierkorb", "Deleted, not in the recycle bin"), '\u{E74D}');
         } else {
             self.undo.push(crate::filing::Undo { bin: vec![path.to_path_buf()], since, ..Default::default() });
             self.osd(tx("In den Papierkorb verschoben", "Moved to the recycle bin"), '\u{E74D}');

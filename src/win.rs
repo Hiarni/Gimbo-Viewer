@@ -1504,7 +1504,7 @@ fn reg_u32(key: HKEY, path: &str, name: &str) -> Option<u32> {
 pub fn recycle_all(hwnd: HWND, files: &[PathBuf]) {
     for wait in [0, 400] {
         std::thread::sleep(std::time::Duration::from_millis(wait));
-        let left: Vec<PathBuf> = files.iter().filter(|f| f.exists()).cloned().collect();
+        let left: Vec<PathBuf> = files.iter().filter(|f| !crate::filing::gone(f)).cloned().collect();
         // (a "no" to Windows' question is an answer, not a failure)
         if left.is_empty() || recycle_list(hwnd, &left) != Binned::Failed {
             break;

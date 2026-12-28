@@ -3,23 +3,33 @@
 
 mod app;
 mod archive;
+mod clip;
+mod cull;
 mod decode;
 mod docs;
 mod dupes;
 mod details;
 mod edit;
+mod field;
+mod filing;
 mod gfx;
+mod hdr;
 mod jpeg;
 mod json;
 mod keys;
+mod lyrics;
 mod media;
 mod model;
 mod ocr;
 mod mpv;
 mod net;
 mod pdf;
+mod print;
 mod seekprev;
 mod settings;
+mod sheet;
+mod smtc;
+mod sound;
 mod taskbar;
 mod textsel;
 mod thumbs;
@@ -188,7 +198,9 @@ fn main() {
         }
     }
     let test_run = a.shot.is_some();
-    app.shot = a.shot.map(|p| (p, util::now() + 2.5));
+    // (a test that needs the player running for longer says how long)
+    let secs = std::env::var("GIMBO_VIEWER_TEST_SECS").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.5);
+    app.shot = a.shot.map(|p| (p, util::now() + secs));
     if !test_run {
         update::cleanup(hwnd);
         archive::cleanup();

@@ -127,6 +127,32 @@ pub struct Settings {
     pub on_top: bool,
     /// seconds without mouse movement before the controls hide
     pub hide_after: f32,
+    /// subtitles: size in percent (mpv's sub-scale) and place (100 bottom, 0 top)
+    pub sub_scale: u16,
+    pub sub_pos: u8,
+    /// Windows' media display, media keys and headset buttons
+    pub media_keys: bool,
+    /// song texts beside the cover
+    pub lyrics: bool,
+    /// photos with an HDR part in full brightness on an HDR screen
+    pub hdr_photos: bool,
+    /// the files of the subfolders too
+    pub subfolders: bool,
+    /// sorting out: on to the next file after each choice
+    pub cull_next: bool,
+    /// sound: 0 off, else one of the presets, the last one with the own bands
+    pub eq: u8,
+    pub eq_bands: [i8; 10],
+    /// folders files were moved or copied to, newest first
+    pub folders: Vec<String>,
+    /// resizing: longest side, most kilobytes (0 any), 0 as the original 1 JPEG 2 PNG, keep the photo data
+    pub rs_edge: u32,
+    pub rs_kb: u32,
+    pub rs_format: u8,
+    pub rs_meta: bool,
+    /// saving a stretch: as GIF, and how wide
+    pub clip_gif: bool,
+    pub clip_w: u16,
     pub win: Option<(i32, i32, i32, i32)>,
     pub maximized: bool,
     /// 0 install automatically (when closing), 1 only a hint, 2 off
@@ -203,6 +229,22 @@ impl Default for Settings {
             own_h: 760,
             on_top: false,
             hide_after: 1.5,
+            sub_scale: 100,
+            sub_pos: 100,
+            media_keys: true,
+            lyrics: true,
+            hdr_photos: true,
+            subfolders: false,
+            cull_next: true,
+            eq: 0,
+            eq_bands: [0; 10],
+            folders: Vec::new(),
+            rs_edge: 1920,
+            rs_kb: 0,
+            rs_format: 0,
+            rs_meta: true,
+            clip_gif: false,
+            clip_w: 480,
             win: None,
             maximized: false,
             update_mode: 1,
@@ -233,7 +275,8 @@ pub fn test_run() -> bool {
 impl Settings {
     pub fn load() -> Settings {
         if test_run() {
-            return Settings::default();
+            // (settings a test wants otherwise: "lang=2;tree=1")
+            return std::env::var("GIMBO_VIEWER_TEST_SET").map(|t| Settings::parse(&t.replace(';', "\n"))).unwrap_or_default();
         }
         let mut s = match std::fs::read_to_string(path()) {
             Ok(text) => Settings::parse(&text),
@@ -338,6 +381,26 @@ impl Settings {
                     let list: Vec<_> = v.split(',').filter_map(crate::keys::decode).take(2).collect();
                     s.keys.insert(k[4..].to_string(), list);
                 }
+                "sub_scale" => s.sub_scale = v.parse().unwrap_or(100u16).clamp(50, 250),
+                "sub_pos" => s.sub_pos = v.parse().unwrap_or(100u8).min(100),
+                "media_keys" => s.media_keys = b(v),
+                "lyrics" => s.lyrics = b(v),
+                "hdr_photos" => s.hdr_photos = b(v),
+                "subfolders" => s.subfolders = b(v),
+                "cull_next" => s.cull_next = b(v),
+                "eq" => s.eq = v.parse().unwrap_or(0).min(crate::sound::OWN),
+                "eq_bands" => {
+                    for (at, x) in s.eq_bands.iter_mut().zip(v.split(',')) {
+                        *at = x.trim().parse().unwrap_or(0i8).clamp(-12, 12);
+                    }
+                }
+                "folders" => s.folders = v.split('|').filter(|p| !p.is_empty()).take(9).map(String::from).collect(),
+                "rs_edge" => s.rs_edge = v.parse().unwrap_or(1920u32).clamp(16, 16384),
+                "rs_kb" => s.rs_kb = v.parse().unwrap_or(0u32).min(100_000),
+                "rs_format" => s.rs_format = v.parse().unwrap_or(0).min(2),
+                "rs_meta" => s.rs_meta = b(v),
+                "clip_gif" => s.clip_gif = b(v),
+                "clip_w" => s.clip_w = [320, 480, 720].into_iter().find(|w| v == w.to_string()).unwrap_or(480),
                 "maximized" => s.maximized = b(v),
                 "update_mode" => s.update_mode = v.parse().unwrap_or(1).min(2),
                 "update_checked" => s.update_checked = v.parse().unwrap_or(0),
@@ -460,6 +523,23 @@ impl Settings {
         for (id, list) in &self.keys {
             kv(&format!("key.{id}"), list.iter().map(|k| crate::keys::encode(*k)).collect::<Vec<_>>().join(","));
         }
+        kv("sub_scale", self.sub_scale.to_string());
+        kv("sub_pos", self.sub_pos.to_string());
+        kv("media_keys", o(self.media_keys).into());
+        kv("lyrics", o(self.lyrics).into());
+        kv("hdr_photos", o(self.hdr_photos).into());
+        kv("subfolders", o(self.subfolders).into());
+        kv("cull_next", o(self.cull_next).into());
+        kv("eq", self.eq.to_string());
+        kv("eq_bands", self.eq_bands.map(|v| v.to_string()).join(","));
+        // ('|' cannot be in a Windows path)
+        kv("folders", self.folders.join("|"));
+        kv("rs_edge", self.rs_edge.to_string());
+        kv("rs_kb", self.rs_kb.to_string());
+        kv("rs_format", self.rs_format.to_string());
+        kv("rs_meta", o(self.rs_meta).into());
+        kv("clip_gif", o(self.clip_gif).into());
+        kv("clip_w", self.clip_w.to_string());
         kv("maximized", o(self.maximized).into());
         kv("update_mode", self.update_mode.to_string());
         kv("update_checked", self.update_checked.to_string());

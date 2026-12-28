@@ -70,7 +70,9 @@ pub const SELECT: Color = hexa(0x4A7BD0, 0.42);
 pub const CARD: Color = hex(0x1A1D24);
 
 pub const TOP_H: f32 = 40.0;
-const ISLAND_H: f32 = 74.0;
+pub const ISLAND_H: f32 = 74.0;
+/// the line over the tiles of the overview
+const HEAD_H: f32 = 42.0;
 /// the tab column of the settings with symbols only
 const NAV_SMALL: f32 = 56.0;
 pub const STRIP_H: f32 = 76.0;
@@ -206,6 +208,8 @@ pub fn rows() -> Vec<SRow> {
             Toggle(|s| s.checkerboard, |s, v| s.checkerboard = v)),
         row(1, show, ("Farbmanagement", "Colour management"), ("Fotos mit eigenem Farbprofil (Display P3, Adobe RGB) richtig zeigen", "Show photos with their own profile (Display P3, Adobe RGB) correctly"), NOKEY,
             Toggle(|s| s.color_manage, |s, v| s.color_manage = v)),
+        row(1, show, ("HDR-Fotos in voller Helligkeit", "HDR photos in full brightness"), ("Auf HDR-Bildschirmen, wenn HDR in Windows an ist", "On HDR screens, when HDR is on in Windows"), NOKEY,
+            Toggle(|s| s.hdr_photos, |s, v| s.hdr_photos = v)),
         row(1, show, ("Weicher Zoom", "Smooth zoom"), ("Zoomen und Einpassen gleiten statt zu springen", "Zooming and fitting glide instead of jumping"), NOKEY,
             Toggle(|s| s.smooth, |s, v| s.smooth = v)),
         row(1, browse, ("Reihenfolge", "Order"), ("Wie die Dateien eines Ordners aufeinander folgen", "How the files of a folder follow each other"), NOKEY,
@@ -218,8 +222,12 @@ pub fn rows() -> Vec<SRow> {
             Toggle(|s| s.wrap_around, |s, v| s.wrap_around = v)),
         row(1, browse, ("Ordner beobachten", "Watch the folder"), ("Neue, geänderte und gelöschte Dateien erscheinen sofort", "New, changed and deleted files show up at once"), NOKEY,
             Toggle(|s| s.watch_folder, |s, v| s.watch_folder = v)),
-        row(1, browse, ("Vor dem Löschen fragen", "Ask before deleting"), ("Löschen verschiebt in den Papierkorb", "Deleting moves to the recycle bin"), ("Entf", "Del"),
+        row(1, browse, ("Vor dem Löschen fragen", "Ask before deleting"), ("Wo der Papierkorb fehlt oder in Windows aus ist, wird immer gefragt", "Where there is no recycle bin or Windows has it off, it always asks"), ("Entf", "Del"),
             Toggle(|s| s.confirm_delete, |s, v| s.confirm_delete = v)),
+        row(1, browse, ("Unterordner einbeziehen", "Include subfolders"), ("Beim Blättern und in der Übersicht", "For browsing and in the overview"), NOKEY,
+            Toggle(|s| s.subfolders, |s, v| s.subfolders = v)),
+        row(1, browse, ("Beim Aussortieren weiterblättern", "Go on while sorting out"), ("Nach V (behalten) oder X (weg) kommt gleich die nächste Datei", "After V (keep) or X (reject) the next file comes at once"), ("V X", "V X"),
+            Toggle(|s| s.cull_next, |s, v| s.cull_next = v)),
         // ---- tools
         row(2, grid, ("Kachelgröße", "Tile size"), ("Alle Dateien des Ordners als Kacheln; auch mit Strg + Mausrad", "All files of the folder as tiles; also with Ctrl + wheel"), ("G", "G"),
             Choice(&[("S", "S"), ("M", "M"), ("L", "L"), ("XL", "XL")], |s| s.grid_size as usize, |s, v| s.grid_size = v as u8)),
@@ -254,8 +262,14 @@ pub fn rows() -> Vec<SRow> {
             Toggle(|s| s.normalize, |s, v| s.normalize = v)),
         row(3, play, ("Beim Halten schneller spulen", "Seek faster while held"), ("Gehalten: erst 5, dann 15, dann 60 Sekunden je Schritt", "Held: 5, then 15, then 60 seconds a step"), ("← →", "← →"),
             Toggle(|s| s.seek_accel, |s, v| s.seek_accel = v)),
+        row(3, play, ("Windows-Mediensteuerung", "Windows media controls"), ("Medientasten, Kopfhörer und Sperrbildschirm steuern mit", "Media keys, headphones and the lock screen control it too"), NOKEY,
+            Toggle(|s| s.media_keys, |s, v| s.media_keys = v)),
+        row(3, show, ("Liedtexte zeigen", "Show lyrics"), ("Aus .lrc-Dateien und Tags, neben dem Cover", "From .lrc files and tags, beside the cover"), ("Y", "Y"),
+            Toggle(|s| s.lyrics, |s, v| s.lyrics = v)),
         row(3, show, ("Vorschaubild über der Suchleiste", "Picture above the seek bar"), ("Zeigt beim Überfahren das Bild an dieser Stelle", "Shows the picture at that spot when hovering"), NOKEY,
             Toggle(|s| s.seek_preview, |s, v| s.seek_preview = v)),
+        row(3, show, ("Untertitelgröße", "Subtitle size"), ("Gilt für alle Videos; feiner und mit Position im Untertitel-Menü", "For all videos; finer steps and the position are in the subtitle menu"), NOKEY,
+            Choice(&[("80 %", "80 %"), ("100 %", "100 %"), ("125 %", "125 %"), ("150 %", "150 %")], |s| [80, 100, 125, 150].iter().position(|v| *v == s.sub_scale).unwrap_or(usize::MAX), |s, v| s.sub_scale = [80, 100, 125, 150][v])),
         row(3, show, ("Ton- und Untertitelspur merken", "Remember audio and subtitle track"), ("Jedes Video startet mit der zuletzt gewählten Spur", "Each video starts with the track chosen last"), ("A S", "A S"),
             Toggle(|s| s.remember_tracks, |s, v| s.remember_tracks = v)),
         row(3, show, ("Taskleiste", "Taskbar"), ("Fortschritt am Symbol, Zurück, Pause und Weiter in der Vorschau", "Progress on the button, back, pause and next in its preview"), NOKEY,
@@ -479,7 +493,7 @@ impl App {
             || self.ui.osd_fade > 0.0
             || self.ui.menu.is_some()
             || self.ui.settings
-            || self.ui.confirm.is_some()
+            || self.ui.asking()
             || self.info_open()
             || busy;
         g.show_overlay(needed);
@@ -487,7 +501,8 @@ impl App {
         let mut anim = more;
         if needed {
             anim |= self.render_model(&g, now);
-            g.begin(if video { hexa(0, 0.0) } else { self.bg() });
+            let below = self.draw_hdr(&mut g);
+            g.begin(if video || below { hexa(0, 0.0) } else { self.bg() });
             let (w, h) = g.size();
             if self.grid.is_some() {
                 // the overview covers the picture or video; its controls stay
@@ -528,6 +543,10 @@ impl App {
             if self.ui.settings {
                 self.draw_settings(&mut g, &mut reg, w, h);
                 // minimise, maximise and close stay usable above the dimmed window
+                self.draw_top(&mut g, &mut reg, w);
+            }
+            if self.ui.sheet.is_some() {
+                self.draw_sheet(&mut g, &mut reg, w, h);
                 self.draw_top(&mut g, &mut reg, w);
             }
             if self.ui.confirm.is_some() {
@@ -911,7 +930,10 @@ impl App {
                         let mag = self.scale * px * p.full_w as f32 / p.w.max(1) as f32;
                         // (on the processor, until the GPU is there, the cheap filter: those frames are few)
                         let mode = if g.warp && mag < 0.98 { D2D1_INTERPOLATION_MODE_LINEAR } else { interp(mag) };
-                        g.draw_bitmap(bmp, dest, 1.0, mode);
+                        // (in the layer below, in full brightness)
+                        if !self.hdr_shown {
+                            g.draw_bitmap(bmp, dest, 1.0, mode);
+                        }
                         g.reset_transform();
                         false
                     }
@@ -946,7 +968,7 @@ impl App {
             Mode::Player => {
                 let mut anim = false;
                 if !self.play.has_video && !self.play.still {
-                    self.draw_song(g, area);
+                    anim = self.draw_song(g, reg, area);
                 }
                 if (!self.play.loaded && self.mpv_state != MpvState::Off) || self.play.buffering {
                     let opened = self.cur.as_ref().map(|c| c.opened).unwrap_or(now);
@@ -1273,7 +1295,9 @@ impl App {
     /// The overview: tiles grouped by month (or the groups of equal files).
     fn draw_grid(&mut self, g: &mut Gfx, reg: &mut Reg, w: f32, h: f32, now: f64) -> bool {
         let right = if self.info_pinned() { self.full_view_area().right } else { w };
-        let (left, top, bottom) = (16.0, TOP_H + 4.0, h);
+        // (sorting out: its count stands above the tiles)
+        let cull = self.culling();
+        let (left, top, bottom) = (16.0, TOP_H + HEAD_H + if cull { 62.0 } else { 0.0 }, h);
         let width = right - 16.0 - left;
         let tile0 = [104.0f32, 148.0, 204.0, 290.0][self.s.grid_size.min(3) as usize];
         let gap = 6.0;
@@ -1311,6 +1335,20 @@ impl App {
             }
         } else {
             groups.push((String::new(), String::new(), (0..self.list.len()).collect()));
+        }
+        // only what is searched for
+        let words = self.grid.as_ref().map(|g| g.find_words()).unwrap_or_default();
+        if !words.is_empty() {
+            for g in &mut groups {
+                g.2.retain(|&i| self.list.get(i).is_some_and(|e| self.found(&words, &e.path)));
+            }
+            groups.retain(|g| !g.2.is_empty());
+            // (their sizes count what is left)
+            for g in &mut groups {
+                if !g.1.is_empty() && self.grid.as_ref().is_some_and(|x| x.dupes.is_none()) {
+                    g.1 = group_size(g.2.len());
+                }
+            }
         }
         let Some(gr) = &self.grid else { return false };
         let scanning = gr.scanning;
@@ -1359,8 +1397,9 @@ impl App {
         }
         gr.scroll = gr.scroll.clamp(0.0, gr.max);
         gr.place.note(&tiles, cols, step, gr.scroll, followed, total);
-        // of equal files some went elsewhere: what is chosen has a tile
-        if gr.dupes.is_some()
+        // of equal files some went elsewhere, others do not match the search: what is chosen has a tile
+        let none = order.is_empty() && !words.is_empty();
+        if (gr.dupes.is_some() || !words.is_empty())
             && !order.contains(&gr.sel)
             && let Some(&i) = order.iter().min_by_key(|i| i.abs_diff(gr.sel))
         {
@@ -1427,22 +1466,30 @@ impl App {
                 }
                 None => {
                     g.icon(kind_glyph(e.kind), Font::Icon, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0 - 8.0, T3);
-                    g.text(&util::file_name(&e.path), Font::Small, rect(r.left + 8.0, r.bottom - 30.0, tile - 16.0, 18.0), T2, Align::Center);
+                    g.text(&self.short_name(&e.path), Font::Small, rect(r.left + 8.0, r.bottom - 30.0, tile - 16.0, 18.0), T2, Align::Center);
                 }
             }
             if e.kind == Kind::Video {
                 g.circle(r.left + 14.0, r.bottom - 14.0, 9.0, hexa(0, 0.6));
                 g.icon('\u{E768}', Font::IconSmall, r.left + 14.5, r.bottom - 14.0, hexa(0xFFFFFF, 0.95));
             }
-            // the name on hover (and always in the groups of equal files: there it matters)
-            if (hov || self.grid.as_ref().is_some_and(|gr| gr.dupes.is_some())) && thumb_shown(&self.thumb_cache, &e.path, px) {
+            // the name on hover (and always in the groups of equal files, and for one in a
+            // subfolder: there it matters)
+            let sub = self.s.subfolders && self.list_dir.as_deref().is_some_and(|d| e.path.parent() != Some(d));
+            if (hov || sub || self.grid.as_ref().is_some_and(|gr| gr.dupes.is_some())) && thumb_shown(&self.thumb_cache, &e.path, px) {
                 g.push_round(r, 6.0);
                 g.fill_vgrad(rect(r.left, r.bottom - 38.0, tile, 38.0), hexa(0, 0.0), hexa(0, 0.75));
                 g.pop_layer();
-                g.text(&util::file_name(&e.path), Font::Small, rect(r.left + 8.0, r.bottom - 24.0, tile - 16.0, 18.0), T1, Align::Left);
+                g.text(&self.short_name(&e.path), Font::Small, rect(r.left + 8.0, r.bottom - 24.0, tile - 16.0, 18.0), T1, Align::Left);
             }
             if hov {
                 g.fill_round(r, 6.0, hexa(0xFFFFFF, 0.06));
+            }
+            if let Some(k) = self.marks.get(&e.path).copied() {
+                if !k {
+                    g.fill_round(r, 6.0, hexa(0, 0.55));
+                }
+                crate::sheet::badge(g, r.right - 15.0, r.top + 15.0, 9.5, k);
             }
             if i == sel {
                 g.stroke_round(gfx::inset(&r, -2.0), 8.0, hex(0xFFFFFF), 2.0);
@@ -1457,12 +1504,17 @@ impl App {
             g.fill_round(rect(cx - 150.0, cy - 40.0, 300.0, 80.0), 12.0, GLASS2);
             spinner(g, cx, cy - 10.0, 11.0, now);
             g.text(tx("Suche gleiche Dateien …", "Looking for equal files …"), Font::Ui, rect(cx - 150.0, cy + 10.0, 300.0, 22.0), T2, Align::Center);
+        } else if none {
+            let cy = (top + bottom) / 2.0;
+            g.text(tx("Keine Datei mit diesem Namen", "No file of that name"), Font::Ui, rect(left, cy - 11.0, width, 22.0), T2, Align::Center);
         } else if self.grid.as_ref().is_some_and(|gr| gr.dupes.as_ref().is_some_and(|d| d.is_empty())) {
             let cy = (top + bottom) / 2.0;
             g.text(tx("Keine doppelten Dateien in dieser Liste", "No equal files in this list"), Font::Ui, rect(left, cy - 11.0, width, 22.0), T2, Align::Center);
         }
         let max = gr_max(&self.grid);
         self.scrollbar(g, reg, 2, right, top, view_h, view_h + max, scroll);
+        let shown = self.grid.as_ref().map_or(0, |g| g.order.len());
+        self.draw_grid_head(g, reg, left, right, shown);
         // the bar
         let dup_on = self.grid.as_ref().is_some_and(|gr| gr.dupes.is_some() || gr.scanning);
         let items: Vec<(char, Hit, bool)> = vec![
@@ -1501,7 +1553,62 @@ impl App {
             reg.push((b, hit));
             x += 32.0;
         }
+        if cull {
+            self.draw_cull(g, reg, rect(0.0, 0.0, right, h), y0 - 10.0);
+        }
         scanning
+    }
+
+    /// Over the tiles: how many files, the subfolders' switch and the search.
+    fn draw_grid_head(&mut self, g: &mut Gfx, reg: &mut Reg, left: f32, right: f32, shown: usize) {
+        let hv = self.ui.hover;
+        let y = TOP_H + 5.0;
+        let mut x = right - 16.0;
+        let all = self.list.len();
+        let files = |n: usize| if n == 1 { tx("Datei", "file") } else { tx("Dateien", "files") };
+        let Some(gr) = &mut self.grid else { return };
+        // the field gives way in a narrow window
+        let fw = (right - left - 190.0).clamp(110.0, 250.0);
+        let f = rect(x - fw, y, fw, 30.0);
+        g.fill_round(f, 8.0, hexa(0xFFFFFF, if gr.finding || hv == Hit::GridFind { 0.09 } else { 0.06 }));
+        g.stroke_round(f, 8.0, if gr.finding { T2 } else { STROKE }, 1.0);
+        g.icon('\u{E721}', Font::IconSmall, f.left + 16.0, y + 15.0, T2);
+        reg.push((f, Hit::GridFind));
+        let some = !gr.find.text.is_empty();
+        let line = rect(f.left + 30.0, f.top, fw - 38.0 - if some { 24.0 } else { 0.0 }, 30.0);
+        if !some && !gr.finding {
+            g.text(tx("Suchen", "Search"), Font::Ui, line, T3, Align::Left);
+        }
+        gr.find.draw(g, line, gr.finding, "", T1, T3);
+        if some {
+            let c = rect(f.right - 28.0, y + 3.0, 24.0, 24.0);
+            if hv == Hit::GridFindClear {
+                g.fill_round(c, 6.0, HOVER);
+            }
+            g.icon('\u{E711}', Font::IconSmall, c.left + 12.0, y + 15.0, T2);
+            reg.push((c, Hit::GridFindClear));
+        }
+        x -= fw + 10.0;
+        // (a list put together by hand or an archive has none)
+        if self.list_dir.is_some() && self.archive.is_none() {
+            let on = self.s.subfolders;
+            let label = tx("Unterordner", "Subfolders");
+            let wide = right - left > 520.0;
+            let bw = if wide { g.measure(label, Font::Ui) + 44.0 } else { 34.0 };
+            let b = rect(x - bw, y, bw, 30.0);
+            let c = if on { DARK_TEXT } else { T1 };
+            g.fill_round(b, 8.0, if on { ACCENT } else { hexa(0xFFFFFF, if hv == Hit::GridTree { 0.12 } else { 0.06 }) });
+            g.icon('\u{E8B7}', Font::IconSmall, b.left + 17.0, y + 15.0, c);
+            if wide {
+                g.text(label, Font::Ui, rect(b.left + 32.0, y, bw - 36.0, 30.0), c, Align::Left);
+            }
+            reg.push((b, Hit::GridTree));
+            x -= bw + 10.0;
+        }
+        let text = if shown < all { format!("{shown} {} {all} {}", tx("von", "of"), files(all)) } else { format!("{all} {}", files(all)) };
+        if x - left > g.measure(&text, Font::Small) {
+            g.text(&text, Font::Small, rect(left + 2.0, y, x - left, 30.0), T2, Align::Left);
+        }
     }
 
     fn draw_doc_bar(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect, bottom: f32) {
@@ -1557,7 +1664,8 @@ impl App {
 
 
 
-    fn draw_song(&self, g: &mut Gfx, area: Rect) {
+    /// The song: cover, title, and its text beside them; whether something still moves.
+    fn draw_song(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect) -> bool {
         let cover = self.cover.as_ref();
         // backdrop: the cover blown up from a tiny copy is a free, smooth blur
         if let Some(c) = cover {
@@ -1568,13 +1676,45 @@ impl App {
         } else {
             g.fill(area, self.bg());
         }
+        let whole = area;
+        let mut moving = false;
+        // with its text: cover and title keep the left, a narrow window shows the text alone
+        let words = self.lyrics_shown();
+        let mut area = area;
+        if words {
+            let wide = gfx::rw(&whole) >= 820.0;
+            let left = if wide { whole.left + gfx::rw(&whole) * 0.52 } else { whole.left + 28.0 };
+            let r = rect(left, whole.top + TOP_H, (whole.right - 28.0 - left).min(720.0), gfx::rh(&whole) - TOP_H - ISLAND_H - 28.0);
+            moving = self.draw_lyrics(g, reg, r);
+            if !wide {
+                return moving;
+            }
+            area.right = left - 24.0;
+        }
+        let cover = self.cover.as_ref();
         let (aw, ah) = (gfx::rw(&area), gfx::rh(&area));
+        if words {
+            // one below the other
+            let side = (ah * 0.42).clamp(120.0, 380.0).min(aw - 80.0);
+            let x = area.left + (aw - side) / 2.0;
+            let y = area.top + (ah - side) / 2.0 - ISLAND_H * 0.45 - 40.0;
+            self.draw_song_card(g, rect(x, y, side, side), rect(area.left + 32.0, y + side + 22.0, aw - 64.0, 90.0), true);
+            return moving;
+        }
         let side = (ah * 0.36).clamp(120.0, 300.0).min(aw * 0.34);
         let text_w = (aw * 0.42).min(460.0);
         let total = side + 28.0 + text_w;
         let x0 = area.left + (aw - total) / 2.0;
         let y0 = area.top + (ah - side) / 2.0 - ISLAND_H * 0.45;
-        let cr = rect(x0, y0, side, side);
+        let _ = cover;
+        let mid = y0 + side / 2.0;
+        self.draw_song_card(g, rect(x0, y0, side, side), rect(x0 + side + 28.0, mid - 46.0, text_w, 90.0), false);
+        moving
+    }
+
+    /// The cover in `cr`, title and data in `tr` (`centred`: below it).
+    fn draw_song_card(&self, g: &mut Gfx, cr: Rect, tr: Rect, centred: bool) {
+        let cover = self.cover.as_ref();
         g.shadow(cr, 12.0, 1.6);
         match cover.and_then(|c| c.bmp.as_ref().map(|b| (b, c.w, c.h))) {
             Some((b, w, h)) => {
@@ -1587,11 +1727,12 @@ impl App {
                 g.icon('\u{E8D6}', Font::IconBig, (cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0, T2);
             }
         }
-        let tx0 = cr.right + 28.0;
+        let (tx0, text_w) = (tr.left, gfx::rw(&tr));
+        let align = if centred { Align::Center } else { Align::Left };
         let p = &self.play;
         let title = if !p.title.is_empty() { p.title.clone() } else { self.cur.as_ref().map(|c| c.name.clone()).unwrap_or_default() };
-        let mid = (cr.top + cr.bottom) / 2.0;
-        g.text(&title, Font::Big, rect(tx0, mid - 46.0, text_w, 32.0), T1, Align::Left);
+        let mid = tr.top + 46.0;
+        g.text(&title, Font::Big, rect(tx0, mid - 46.0, text_w, 32.0), T1, align);
         let mut line = p.artist.clone();
         if !p.album.is_empty() {
             if !line.is_empty() {
@@ -1602,7 +1743,7 @@ impl App {
         if !p.year.is_empty() {
             line.push_str(&format!(" ({})", p.year));
         }
-        g.text(&line, Font::Ui, rect(tx0, mid - 14.0, text_w, 22.0), T2, Align::Left);
+        g.text(&line, Font::Ui, rect(tx0, mid - 14.0, text_w, 22.0), T2, align);
         // pills: format, quality, position in the folder
         let mut pills: Vec<String> = Vec::new();
         if let Some(t) = p.tracks.iter().find(|t| t.kind == "audio" && t.selected) {
@@ -1623,7 +1764,8 @@ impl App {
                 pills.push(format!("{} {} / {}", tx("Titel", "Track"), pos + 1, songs.len()));
             }
         }
-        let mut x = tx0;
+        let all: f32 = pills.iter().map(|s| g.measure(s, Font::SmallSemi) + 20.0).sum::<f32>() - 6.0;
+        let mut x = if centred { tx0 + ((text_w - all) / 2.0).max(0.0) } else { tx0 };
         for s in pills {
             let w = g.measure(&s, Font::SmallSemi) + 14.0;
             let r = rect(x, mid + 16.0, w, 22.0);
@@ -1713,6 +1855,31 @@ impl App {
             }
             Mode::Start => {}
         }
+        let clip = self.clip_range().is_some();
+        if clip {
+            let label = tx("Ausschnitt speichern …", "Save this piece …");
+            let bw = g.measure(label, Font::Ui) + 50.0;
+            let b = rect(area.left + (gfx::rw(&area) - bw) / 2.0, h - 18.0 - ISLAND_H - 10.0 - 36.0, bw, 36.0);
+            let hov = self.ui.hover == Hit::Clip;
+            g.shadow(b, 10.0, 0.8);
+            g.fill_round(b, 10.0, GLASS2);
+            if hov {
+                g.fill_round(b, 10.0, HOVER);
+            }
+            g.stroke_round(b, 10.0, STROKE, 1.0);
+            g.icon('\u{E8C6}', Font::Icon, b.left + 22.0, b.top + 18.0, AMP);
+            g.text(label, Font::Ui, rect(b.left + 38.0, b.top, bw - 44.0, 36.0), T1, Align::Left);
+            reg.push((b, Hit::Clip));
+        }
+        if content && self.culling() {
+            let low = match self.mode {
+                Mode::Player if !self.play.still => 18.0 + ISLAND_H,
+                Mode::Failed => 8.0,
+                _ => 16.0 + 42.0,
+            };
+            let strip = if self.strip_visible() { STRIP_H } else { 0.0 };
+            self.draw_cull(g, reg, area, h - strip - low - 10.0 - if clip { 46.0 } else { 0.0 });
+        }
         let _ = now;
     }
 
@@ -1765,7 +1932,14 @@ impl App {
         let nw = g.measure(&name, Font::UiSemi).min(avail * 0.62);
         g.text(&name, Font::UiSemi, rect(left, 0.0, nw + 2.0, TOP_H), T1, Align::Left);
         if !meta.is_empty() && avail - nw > 60.0 {
-            g.text(&format!("  ·  {meta}"), Font::Small, rect(left + nw, 0.0, avail - nw, TOP_H), T2, Align::Left);
+            let meta = format!("  ·  {meta}");
+            g.text(&meta, Font::Small, rect(left + nw, 0.0, avail - nw, TOP_H), T2, Align::Left);
+            let bx = left + nw + g.measure(&meta, Font::Small) + 10.0;
+            if self.hdr_shown && bx + 36.0 < left + avail {
+                let b = rect(bx, TOP_H / 2.0 - 8.0, 34.0, 16.0);
+                g.fill_round(b, 4.0, hexa(0xFFFFFF, 0.14));
+                g.text("HDR", Font::Caps, b, T1, Align::Center);
+            }
         }
     }
 
@@ -1869,10 +2043,10 @@ impl App {
                 let xa = seek.left + gfx::rw(&seek) * frac(a);
                 let xb = b.map(|b| seek.left + gfx::rw(&seek) * frac(b)).unwrap_or(xa);
                 if xb > xa {
-                    g.fill(rect(xa, rail.top - 1.0, xb - xa, th + 2.0), hexa(0xFFFFFF, 0.22));
+                    g.fill(rect(xa, rail.top - 1.0, xb - xa, th + 2.0), AMP.with_a(0.55));
                 }
                 for x in [Some(xa), b.map(|_| xb)].into_iter().flatten() {
-                    g.fill_round(rect(x - 1.5, cy - 7.0, 3.0, 14.0), 1.5, T1);
+                    g.fill_round(rect(x - 1.5, cy - 7.0, 3.0, 14.0), 1.5, AMP);
                 }
             }
             for (t, _) in &p.chapters {
@@ -1901,7 +2075,7 @@ impl App {
         bx += 40.0;
         icon_button(g, reg, rect(bx, by + 3.0, 32.0, 32.0), '\u{E893}', Hit::Next, hv, false, has_list);
         bx += 40.0;
-        let now_s = if live { tx("LIVE", "LIVE").to_string() } else { util::fmt_time(p.time) };
+        let now_s = if !p.loaded { String::new() } else if live { tx("LIVE", "LIVE").to_string() } else { util::fmt_time(p.time) };
         let tw = g.measure(&now_s, Font::UiSemi);
         let total = format!(" / {}", util::fmt_time(p.duration));
         let total_w = if live { 0.0 } else { g.measure(&total, Font::Ui) };
@@ -1960,7 +2134,7 @@ impl App {
         }
         let audio_tracks = p.tracks.iter().filter(|t| t.kind == "audio").count();
         let subs = p.tracks.iter().filter(|t| t.kind == "sub").count();
-        if audio_tracks > 1 && fits(rx, 36.0) {
+        if audio_tracks > 0 && fits(rx, 36.0) {
             rx -= 36.0;
             icon_button(g, reg, rect(rx, by + 3.0, 32.0, 32.0), '\u{E8D6}', Hit::AudioTrack, hv, false, true);
         }
@@ -2165,7 +2339,8 @@ impl App {
         for (i, r, cur) in slots {
             let e = self.list[i].clone();
             let hov = self.ui.hover == Hit::Strip(i);
-            let alpha = if cur || hov { 1.0 } else { 0.62 };
+            let mark = self.marks.get(&e.path).copied();
+            let alpha = if mark == Some(false) { 0.3 } else if cur || hov { 1.0 } else { 0.62 };
             g.fill_round(r, 5.0, hexa(0x262A34, alpha));
             if let Some((b, bw, bh)) = self.thumb(&e.path, size_px) {
                 g.push_round(r, 5.0);
@@ -2178,6 +2353,9 @@ impl App {
             if e.kind == Kind::Video {
                 g.circle(r.left + 11.0, r.bottom - 11.0, 7.5, hexa(0, 0.6));
                 g.icon('\u{E768}', Font::IconSmall, r.left + 11.5, r.bottom - 11.0, hexa(0xFFFFFF, 0.95));
+            }
+            if let Some(k) = mark {
+                crate::sheet::badge(g, r.right - 9.0, r.top + 9.0, 7.5, k);
             }
             if cur {
                 g.stroke_round(gfx::inset(&r, -2.5), 7.0, hex(0xFFFFFF), 2.0);
@@ -2920,6 +3098,7 @@ impl App {
                 if key.is_empty() { String::new() } else { format!("{key} {}", tx("speichert die Drehung in der Datei", "saves the rotation in the file")) }
             }, "R".into())),
             Hit::Flip => t("Spiegeln", "Mirror", "H", "H"),
+            Hit::Delete if self.cur.as_ref().is_some_and(|c| win::no_bin(&c.path)) => t("Endgültig löschen", "Delete for good", "Entf", "Del"),
             Hit::Delete => t("In den Papierkorb", "Move to the recycle bin", "Entf", "Del"),
             Hit::Live => {
                 if self.live_playing() {
@@ -2962,6 +3141,19 @@ impl App {
             Hit::SizeField(_) => t("Höhe in Pixeln (bei 100 %)", "Height in pixels (at 100 %)", "", ""),
             Hit::SizeTake => t("Jetzige Größe des Fensters übernehmen", "Use the window's present size", "", ""),
             Hit::SettingsSearch => t("Einstellung suchen", "Find a setting", "Strg+F", "Ctrl+F"),
+            Hit::MenuPart(i, part) => match &self.ui.menu.as_ref()?.items.get(i)?.row {
+                Row::Icons(v) => v.get(part as usize).map(|ic| (ic.label.to_string(), String::new(), ic.key.to_string())),
+                Row::Step { .. } if part == 2 => t("Zurücksetzen", "Reset", "", ""),
+                _ => None,
+            },
+            Hit::Sheet(n) => self.sheet_tip(n),
+            Hit::Keep => Some((tx("Behalten", "Keep").into(), tx("Noch einmal nimmt die Markierung zurück", "Once more takes the mark back").into(), "V".into())),
+            Hit::Reject => Some((tx("Aussortieren", "Sort out").into(), tx("Gelöscht wird erst nach „Fertig …“", "Nothing is deleted before “Done …”").into(), "X".into())),
+            Hit::Clip => Some((tx("Ausschnitt speichern", "Save this piece").into(), tx("Als Video ohne Verlust oder als GIF", "As a film without loss or as a GIF").into(), String::new())),
+            Hit::GridFind => t("Dateien suchen", "Find files", "Strg+F", "Ctrl+F"),
+            Hit::GridFindClear => t("Suche leeren", "Clear the search", "Esc", "Esc"),
+            Hit::GridTree => Some((tx("Unterordner einbeziehen", "Include subfolders").into(), tx("Auch beim Blättern", "For browsing too").into(), String::new())),
+            Hit::CullDone => Some((tx("Aussortieren abschließen", "Finish sorting out").into(), String::new(), String::new())),
             Hit::SettingsTab(i) if self.ui.cut.contains(&h) => Some((pick(TABS[i].0).to_string(), String::new(), String::new())),
             Hit::SettingRow(i) | Hit::Setting(i) if self.ui.cut.contains(&h) => {
                 let r = rows();
@@ -2974,7 +3166,7 @@ impl App {
 
     /// The hint for the button under the resting pointer: dark, rounded, with its key as a cap.
     fn draw_tip(&mut self, g: &mut Gfx, w: f32, h: f32, now: f64) {
-        if !self.ui.inside || self.ui.drag != Drag::None || now - self.ui.hover_at < 0.45 || self.ui.menu.is_some() {
+        if !self.ui.inside || self.ui.drag != Drag::None || now - self.ui.hover_at < 0.45 || (self.ui.menu.is_some() && !matches!(self.ui.hover, Hit::MenuPart(..))) {
             return;
         }
         let hit = self.ui.hover;
@@ -3044,9 +3236,8 @@ impl App {
     /// all of them. Returns the menu, the items and how far it can scroll.
     pub fn menu_layout(m: &Menu, w: f32, h: f32, scroll: f32) -> (Rect, Vec<Rect>, f32) {
         let mw = 268.0;
-        let ih = 32.0;
         let head = if m.title.is_some() { 30.0 } else { 0.0 };
-        let full = 8.0 + head + m.items.len() as f32 * ih + m.seps.len() as f32 * 9.0 + 8.0;
+        let full = 8.0 + head + m.items.iter().map(|it| it.height()).sum::<f32>() + m.seps.len() as f32 * 9.0 + 8.0;
         let mh = full.min((h - 12.0).max(80.0));
         let x = m.x.min(w - mw - 6.0).max(6.0);
         // below the pointer, else above it, else as high as fits
@@ -3061,10 +3252,11 @@ impl App {
         let max = full - mh;
         let mut items = Vec::new();
         let mut cy = y + 8.0 + head - scroll.clamp(0.0, max);
-        for i in 0..m.items.len() {
+        for (i, it) in m.items.iter().enumerate() {
             if m.seps.contains(&i) {
                 cy += 9.0;
             }
+            let ih = it.height();
             items.push(rect(x + 5.0, cy, mw - 10.0, ih));
             cy += ih;
         }
@@ -3090,6 +3282,52 @@ impl App {
             if m.seps.contains(&i) {
                 g.fill(rect(r.left + 12.0, ir.top - 5.0, gfx::rw(&r) - 24.0, 1.0), STROKE);
             }
+            let seen = ir.bottom > inner.top + 4.0 && ir.top < inner.bottom - 4.0;
+            match &it.row {
+                Row::Item => {}
+                Row::Head => {
+                    g.text(&it.label, Font::Caps, rect(ir.left + 11.0, ir.top, gfx::rw(ir) - 22.0, gfx::rh(ir)), T3, Align::Left);
+                    continue;
+                }
+                Row::Step { value, .. } => {
+                    let cy = (ir.top + ir.bottom) / 2.0;
+                    g.text(&it.label, Font::Ui, rect(ir.left + 40.0, ir.top, 100.0, gfx::rh(ir)), T1, Align::Left);
+                    let b = rect(ir.right - 130.0, cy - 13.0, 122.0, 26.0);
+                    g.fill_round(b, 7.0, hexa(0xFFFFFF, 0.06));
+                    for (part, r, s) in [
+                        (0u8, rect(b.left, b.top, 28.0, 26.0), "−"),
+                        (1, rect(b.right - 28.0, b.top, 28.0, 26.0), "+"),
+                        (2, rect(b.left + 28.0, b.top, 66.0, 26.0), value.as_str()),
+                    ] {
+                        let hov = self.ui.hover == Hit::MenuPart(i, part);
+                        if hov {
+                            g.fill_round(r, 7.0, HOVER);
+                        }
+                        g.text(s, Font::Ui, r, if hov || part == 2 { T1 } else { T2 }, Align::Center);
+                        if seen {
+                            reg.push((r, Hit::MenuPart(i, part)));
+                        }
+                    }
+                    continue;
+                }
+                Row::Icons(v) => {
+                    let iw = gfx::rw(ir) / v.len().max(1) as f32;
+                    for (n, ic) in v.iter().enumerate() {
+                        let r = rect(ir.left + n as f32 * iw + 3.0, ir.top + 2.0, iw - 6.0, gfx::rh(ir) - 6.0);
+                        let hit = Hit::MenuPart(i, n as u8);
+                        let hov = ic.enabled && self.ui.hover == hit;
+                        if hov {
+                            g.fill_round(r, 7.0, HOVER);
+                        }
+                        let c = if !ic.enabled { T3.with_a(0.5) } else if ic.action == Action::Delete { RED } else { T1 };
+                        g.icon(ic.icon, Font::Icon, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, c);
+                        if seen {
+                            reg.push((r, hit));
+                        }
+                    }
+                    continue;
+                }
+            }
             let hov = self.ui.hover == Hit::MenuItem(i) && it.enabled;
             if hov {
                 g.fill_round(*ir, 6.0, HOVER);
@@ -3100,12 +3338,13 @@ impl App {
             if glyph != ' ' {
                 g.icon(glyph, Font::Icon, ir.left + 18.0, cy, if it.checked == Some(true) { ACCENT } else if it.enabled { T2 } else { T3 });
             }
-            g.text(&it.label, Font::Ui, rect(ir.left + 40.0, ir.top, gfx::rw(ir) - 120.0, gfx::rh(ir)), c, Align::Left);
             let key = crate::keys::shown(&self.s, it.key);
+            let keep = if key.is_empty() { 50.0 } else { 120.0 };
+            g.text(&it.label, Font::Ui, rect(ir.left + 40.0, ir.top, gfx::rw(ir) - keep, gfx::rh(ir)), c, Align::Left);
             if !key.is_empty() {
                 g.text(&key, Font::Small, rect(ir.right - 112.0, ir.top, 102.0, gfx::rh(ir)), T3, Align::Right);
             }
-            if it.enabled && ir.bottom > inner.top + 4.0 && ir.top < inner.bottom - 4.0 {
+            if it.enabled && seen {
                 reg.push((*ir, Hit::MenuItem(i)));
             }
         }
@@ -3868,15 +4107,20 @@ impl App {
         let tile = rect(r.left + 22.0, r.top + 22.0, 48.0, 48.0);
         g.fill_round(tile, 12.0, RED.with_a(0.9));
         g.icon('\u{E74D}', Font::IconBig, tile.left + 24.0, tile.top + 24.0, hex(0xFFFFFF));
-        g.text(tx("In den Papierkorb verschieben?", "Move to the recycle bin?"), Font::Title, rect(r.left + 86.0, r.top + 22.0, cw - 104.0, 26.0), T1, Align::Left);
+        let gone = win::no_bin(&p);
+        g.text(if gone { tx("Endgültig löschen?", "Delete for good?") } else { tx("In den Papierkorb verschieben?", "Move to the recycle bin?") }, Font::Title, rect(r.left + 86.0, r.top + 22.0, cw - 104.0, 26.0), T1, Align::Left);
         g.text(&util::file_name(&p), Font::Ui, rect(r.left + 86.0, r.top + 48.0, cw - 104.0, 22.0), T2, Align::Left);
         g.text_wrap(
-            tx("Die Datei lässt sich aus dem Papierkorb wiederherstellen.", "The file can be restored from the recycle bin."),
+            if gone {
+                tx("Auf diesem Laufwerk gibt es keinen Papierkorb, oder er ist in Windows aus. Die Datei lässt sich nicht zurückholen.", "This drive has no recycle bin, or Windows has it off. The file cannot be brought back.")
+            } else {
+                tx("Die Datei lässt sich aus dem Papierkorb wiederherstellen.", "The file can be restored from the recycle bin.")
+            },
             Font::Ui,
             rect(r.left + 24.0, r.top + 104.0, cw - 48.0, 40.0),
             T2,
         );
-        let yes = tx("In den Papierkorb", "Move to recycle bin");
+        let yes = if gone { tx("Endgültig löschen", "Delete for good") } else { tx("In den Papierkorb", "Move to recycle bin") };
         let no = tx("Abbrechen", "Cancel");
         let yw = g.measure(yes, Font::UiSemi) + 30.0;
         let nw = g.measure(no, Font::Ui) + 30.0;
@@ -3935,6 +4179,8 @@ impl App {
                 }
             }
             Drag::Volume => self.volume_at(x),
+            Drag::Band(i) => self.drag_band(i, y),
+            Drag::Field => self.drag_field(x),
             Drag::Pan { y: py, moved: m, .. } if self.grid.is_some() => {
                 if m || (y - py).abs() > 4.0 {
                     if let Some(gr) = &mut self.grid {
@@ -4070,6 +4316,15 @@ impl App {
                 self.ui.drag = Drag::Thumb { which: w, y, start: self.scroll_of(w) };
             }
             Hit::ScrollTrack(w) => self.scroll_page(w, y),
+            Hit::Sheet(n) => self.sheet_down(n, x, y),
+            Hit::GridFind => {
+                if let Some(gr) = &mut self.grid {
+                    gr.finding = true;
+                    gr.find.mouse(x, false);
+                    self.ui.drag = Drag::Field;
+                    self.redraw();
+                }
+            }
             // between the tiles of the overview: it is moved, not the hidden picture or text
             Hit::None if self.grid.is_some() => self.ui.drag = Drag::Pan { x, y, moved: false },
             Hit::None if self.crop_mode && self.mode == Mode::Picture => {
@@ -4139,7 +4394,12 @@ impl App {
                 self.seek_abs(f * self.play.duration, true);
                 return;
             }
-            Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. } => return,
+            Drag::Volume | Drag::Crop { .. } | Drag::Thumb { .. } | Drag::Field => return,
+            Drag::Band(_) => {
+                self.s.save();
+                self.redraw();
+                return;
+            }
             Drag::Select => {
                 if self.ui.tsel.is_some_and(|(a, b)| a == b) {
                     self.ui.tsel = None;
@@ -4243,7 +4503,7 @@ impl App {
     }
 
     pub fn on_rbutton_up(&mut self, x: f32, y: f32) {
-        if self.ui.settings || self.ui.confirm.is_some() {
+        if self.ui.settings || self.ui.asking() {
             return;
         }
         // a menu open already goes, with the areas it laid over the rest: what lies under it is meant
@@ -4273,7 +4533,7 @@ impl App {
 
     pub fn on_xbutton(&mut self, back: bool) {
         // over the overview, the settings, a menu or a question the file behind stays as it is
-        if self.s.side_buttons == 1 || self.grid.is_some() || self.ui.settings || self.ui.menu.is_some() || self.ui.confirm.is_some() {
+        if self.s.side_buttons == 1 || self.grid.is_some() || self.ui.settings || self.ui.menu.is_some() || self.ui.asking() {
             return;
         }
         self.go(if back { -1 } else { 1 });
@@ -4322,7 +4582,7 @@ impl App {
             }
             return;
         }
-        if self.ui.confirm.is_some() {
+        if self.ui.asking() {
             return;
         }
         // over the info panel the wheel scrolls it (also with the overview open)
@@ -4389,7 +4649,7 @@ impl App {
 
     fn click(&mut self, h: Hit) {
         // (also a menu item, and a click beside an open menu that closes it)
-        if matches!(h, Hit::Grid(_) | Hit::GridOpen | Hit::Recent(_) | Hit::Strip(_) | Hit::Delete | Hit::UpdateButton | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SettingsClose | Hit::MenuItem(_))
+        if matches!(h, Hit::Grid(_) | Hit::GridOpen | Hit::Recent(_) | Hit::Strip(_) | Hit::Delete | Hit::UpdateButton | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SettingsClose | Hit::MenuItem(_) | Hit::MenuPart(..))
             || (h == Hit::Swallow && self.ui.menu.is_some())
         {
             self.ui.view_click = util::now();
@@ -4483,6 +4743,25 @@ impl App {
                     crate::settings::save_recent(&mut self.recent, false);
                 }
             }
+            Hit::MenuPart(i, part) => {
+                let a = self.ui.menu.as_ref().and_then(|m| m.items.get(i)).and_then(|it| match &it.row {
+                    Row::Step { less, more, .. } => Some([*less, *more, it.action][part.min(2) as usize]),
+                    Row::Icons(v) => v.get(part as usize).filter(|ic| ic.enabled).map(|ic| ic.action),
+                    _ => None,
+                });
+                match a {
+                    Some(a) if Self::stays_open(a) => {
+                        let open = self.ui.menu.take();
+                        self.do_action(a);
+                        self.renew_menu(open);
+                    }
+                    Some(a) => {
+                        self.ui.menu = None;
+                        self.do_action(a);
+                    }
+                    None => {}
+                }
+            }
             Hit::MenuItem(i) => {
                 let a = self.ui.menu.as_ref().and_then(|m| m.items.get(i)).map(|it| it.action);
                 self.ui.menu = None;
@@ -4520,6 +4799,29 @@ impl App {
                 }
             }
             Hit::ConfirmNo => self.ui.confirm = None,
+            Hit::Sheet(n) => self.sheet_click(n),
+            Hit::SheetOut => self.close_sheet(),
+            Hit::Keep => self.mark(true),
+            Hit::Reject => self.mark(false),
+            Hit::CullDone => self.ask_finish(),
+            Hit::Clip => self.ask_clip(),
+            Hit::Lyric(i) => {
+                if let Some(t) = self.lyrics.as_ref().and_then(|l| l.lines.get(i)).map(|l| l.0) {
+                    self.seek_abs(t, true);
+                }
+            }
+            Hit::GridFind => {}
+            Hit::GridFindClear => {
+                if let Some(gr) = &mut self.grid {
+                    gr.find = Default::default();
+                }
+                self.find_changed();
+            }
+            Hit::GridTree => {
+                self.s.subfolders = !self.s.subfolders;
+                self.s.save();
+                self.subfolders_switched();
+            }
             Hit::UpdateButton => self.update_click(),
             Hit::MapLink => self.open_map(),
             Hit::OpenExternal => self.open_external(),
@@ -4651,7 +4953,17 @@ impl App {
     /// A typed character (WM_CHAR): into the search or a size field; in the settings, typing
     /// without a field starts a search.
     pub fn on_char(&mut self, c: char) {
-        if std::mem::take(&mut self.ui.eat_char) || !self.ui.settings || c.is_control() {
+        if std::mem::take(&mut self.ui.eat_char) || c.is_control() {
+            return;
+        }
+        if self.ui.sheet.is_some() {
+            return self.sheet_char(c);
+        }
+        if !self.ui.settings {
+            if let Some(gr) = self.grid.as_mut().filter(|g| g.finding) {
+                gr.find.insert(c.encode_utf8(&mut [0; 4]), 100);
+                self.find_changed();
+            }
             return;
         }
         match self.ui.edit {
@@ -4805,9 +5117,7 @@ impl App {
         }
         // documents in or out of the list: the folder is read again and filtered anew
         if s.browse_docs != before.browse_docs {
-            if let Some(dir) = self.list_dir.clone() {
-                self.list_in_background(dir, true);
-            }
+            self.list_anew();
         }
         if s.vol_max != before.vol_max {
             if self.play.volume > s.vol_max as f64 {
@@ -4825,7 +5135,7 @@ impl App {
                 if let Some(d) = self.list_dir.clone() {
                     self.watch(&d);
                     // what changed while nobody looked
-                    self.list_in_background(d, true);
+                    self.list_anew();
                 }
             } else {
                 self.stop_watching();
@@ -4834,9 +5144,21 @@ impl App {
         if s.taskbar != before.taskbar {
             self.sync_taskbar();
         }
+        if s.subfolders != before.subfolders {
+            self.subfolders_switched();
+        }
+        if s.lyrics != before.lyrics {
+            self.lyrics_switched();
+        }
+        if s.media_keys != before.media_keys {
+            self.sync_media();
+        }
+        if s.sub_scale != before.sub_scale {
+            self.apply_sub_look();
+        }
         if s.normalize != before.normalize {
             if let Some(m) = &self.mpv {
-                m.set_str("af", &crate::app::af_chain(s.normalize, self.boost, self.aout.as_ref()));
+                m.set_str("af", &self.af_now());
             }
         }
         if s.hwdec != before.hwdec {
@@ -4859,6 +5181,9 @@ impl App {
             }
             self.grid_choose(chosen);
             self.prefetch();
+        }
+        if s.hdr_photos != before.hdr_photos {
+            self.load_hdr();
         }
         if s.color_manage != before.color_manage {
             if let Some(c) = &mut self.compare {
@@ -4902,8 +5227,33 @@ impl App {
         let mut items: Vec<MenuItem> = Vec::new();
         let mut seps = Vec::new();
         let add = |items: &mut Vec<MenuItem>, icon: char, de: &'static str, en: &'static str, key: &'static str, action: Action, enabled: bool, checked: Option<bool>| {
-            items.push(MenuItem { icon, label: tx(de, en).to_string(), key, action, enabled, checked });
+            items.push(MenuItem { enabled, checked, ..MenuItem::new(icon, tx(de, en), key, action) });
         };
+        if self.mode != Mode::Start {
+            // what is done most, as a row of icons: the menu stays short
+            let copy = if grid || (player && !self.play.has_video) || self.mode == Mode::Svg || self.mode == Mode::Failed || (self.mode == Mode::Doc && !matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_)))) {
+                (tx("Pfad kopieren", "Copy path"), "Strg+Umschalt+C", Action::CopyPath, !grid || has_file)
+            } else if self.mode == Mode::Doc {
+                (tx("Text kopieren", "Copy text"), "Strg+C", Action::CopyText, true)
+            } else if player && !self.play.still {
+                (tx("Standbild kopieren", "Copy frame"), "Strg+C", Action::CopyImage, true)
+            } else {
+                (tx("Bild kopieren", "Copy picture"), "Strg+C", Action::CopyImage, true)
+            };
+            let ic = |icon: char, label: &'static str, key: &'static str, action: Action, enabled: bool| IconItem { icon, label, key, action, enabled };
+            let row = vec![
+                ic('\u{E8C8}', copy.0, copy.1, copy.2, copy.3),
+                ic('\u{E8AC}', tx("Umbenennen", "Rename"), "F2", Action::Rename, has_file),
+                ic('\u{E8DE}', tx("In Ordner ablegen", "Put into a folder"), "Strg+M", Action::FileTo, has_file),
+                ic('\u{E749}', tx("Drucken", "Print"), "Strg+P", Action::Print, !grid && has_file && (self.mode == Mode::Picture || matches!(self.doc, Some(Doc::Pdf(_))))),
+                ic('\u{E74D}', if self.cur.as_ref().is_some_and(|c| win::no_bin(&c.path)) { tx("Endgültig löschen", "Delete for good") } else { tx("In den Papierkorb", "Move to recycle bin") }, "Entf", Action::Delete, has_file),
+            ];
+            items.push(MenuItem { row: Row::Icons(row), ..MenuItem::new(' ', "", "", Action::Nothing) });
+            seps.push(items.len());
+        }
+        if !self.undo.is_empty() {
+            add(&mut items, '\u{E7A7}', "Rückgängig", "Undo", "Strg+Z", Action::Undo, true, None);
+        }
         add(&mut items, '\u{E8E5}', "Öffnen …", "Open …", "Strg+O", Action::Open, true, None);
         add(&mut items, '\u{E838}', "Ordner öffnen …", "Open folder …", "Strg+Umschalt+O", Action::OpenFolder, true, None);
         add(&mut items, '\u{E71B}', "Link oder Datei einfügen", "Paste link or file", "Strg+V", Action::Paste, true, None);
@@ -4914,7 +5264,6 @@ impl App {
             add(&mut items, '\u{E8C8}', "Pfad kopieren", "Copy path", "Strg+Umschalt+C", Action::CopyPath, !grid || has_file, None);
             // (an SVG is drawn, not a picture file Windows can copy or turn: only its path)
             if pic && self.mode == Mode::Picture {
-                add(&mut items, '\u{E91B}', "Bild kopieren", "Copy picture", "Strg+C", Action::CopyImage, true, None);
                 add(&mut items, '\u{E8E9}', "Text im Bild kopieren", "Copy the text in the picture", "", Action::PictureText, has_file, None);
             } else if !grid && self.mode == Mode::Doc && matches!(self.doc, Some(Doc::Text(_)) | Some(Doc::Pdf(_))) {
                 if self.sel_range().is_some() {
@@ -4923,8 +5272,6 @@ impl App {
                     add(&mut items, '\u{E8C8}', "Ganzen Text kopieren", "Copy all text", "Strg+C", Action::CopyText, true, None);
                 }
                 add(&mut items, '\u{E8B3}', "Alles markieren", "Select all", "Strg+A", Action::SelectAll, true, None);
-            } else if player && self.play.has_video {
-                add(&mut items, '\u{E91B}', "Standbild kopieren", "Copy frame", "Strg+C", Action::CopyImage, true, None);
             }
             if pic || (player && self.play.has_video) {
                 seps.push(items.len());
@@ -4939,11 +5286,15 @@ impl App {
                 if self.mode == Mode::Picture && has_file {
                     add(&mut items, '\u{E7A8}', "Zuschneiden …", "Crop …", "C", Action::Crop, true, Some(self.crop_mode));
                     add(&mut items, '\u{E792}', "Speichern unter …", "Save as …", "Strg+Umschalt+S", Action::SaveAs, true, None);
+                    add(&mut items, '\u{E740}', "Größe ändern …", "Resize …", "Strg+R", Action::Resize, true, None);
                 }
             }
             if player && !self.play.still {
                 add(&mut items, '\u{E8ED}', "Wiederholen", "Repeat", "L", Action::LoopFile, true, Some(self.play.loop_file));
                 add(&mut items, '\u{E81C}', "A–B-Schleife", "A–B loop", "B", Action::AbLoop, true, Some(self.play.ab.0.is_some()));
+                if !self.play.has_video && (self.lyrics.is_some() || !self.s.lyrics) {
+                    add(&mut items, '\u{E8D6}', "Liedtext", "Lyrics", "Y", Action::Lyrics, true, Some(self.lyrics_shown()));
+                }
                 add(&mut items, '\u{E708}', "Schlaf-Timer", "Sleep timer", "Z", Action::Sleep, true, Some(self.sleep.is_some()));
                 if self.play.has_video {
                     add(&mut items, '\u{E74E}', "Videobild speichern", "Save frame", "Strg+S", Action::SaveFrame, true, None);
@@ -4956,6 +5307,9 @@ impl App {
             add(&mut items, '\u{E944}', "Bild in Bild", "Picture in picture", "Strg+P", Action::Pip, true, Some(true));
         }
         seps.push(items.len());
+        if self.list.len() > 1 && has_file {
+            add(&mut items, '\u{E762}', "Aussortieren", "Sort out", "V X", Action::Cull, true, Some(self.culling()));
+        }
         if self.mode != Mode::Start && pic {
             add(&mut items, '\u{E786}', "Diashow", "Slideshow", "F5", Action::Slideshow, true, Some(self.slideshow.is_some()));
             if has_file && self.mode == Mode::Picture {
@@ -4970,74 +5324,100 @@ impl App {
         }
         add(&mut items, '\u{E718}', "Immer im Vordergrund", "Always on top", "", Action::OnTop, true, Some(self.s.on_top));
         add(&mut items, '\u{E740}', "Vollbild", "Full screen", "F11", Action::Fullscreen, true, Some(self.fullscreen));
-        if self.mode != Mode::Start && has_file {
-            seps.push(items.len());
-            add(&mut items, '\u{E74D}', "In den Papierkorb", "Move to recycle bin", "Entf", Action::Delete, true, None);
-        }
         seps.push(items.len());
         add(&mut items, '\u{E713}', "Einstellungen", "Settings", "Strg+,", Action::Settings, true, None);
         add(&mut items, '\u{E7E8}', "Beenden", "Quit", "Esc", Action::Quit, true, None);
         if !util::german() {
+            let icons = items.iter_mut().filter_map(|it| if let Row::Icons(v) = &mut it.row { Some(v.iter_mut().map(|ic| &mut ic.key).collect::<Vec<_>>()) } else { None }).flatten().collect::<Vec<_>>();
+            for key in icons {
+                *key = english(key);
+            }
             for it in items.iter_mut() {
-                it.key = match it.key {
-                    "Strg+O" => "Ctrl+O",
-                    "Strg+Umschalt+O" => "Ctrl+Shift+O",
-                    "Strg+V" => "Ctrl+V",
-                    "Strg+E" => "Ctrl+E",
-                    "Strg+Umschalt+C" => "Ctrl+Shift+C",
-                    "Strg+C" => "Ctrl+C",
-                    "Umschalt+R" => "Shift+R",
-                    "Entf" => "Del",
-                    "Strg+," => "Ctrl+,",
-                    "Strg+S" => "Ctrl+S",
-                    "Strg+Umschalt+S" => "Ctrl+Shift+S",
-                    "Strg+P" => "Ctrl+P",
-                    "Strg+A" => "Ctrl+A",
-                    k => k,
-                };
+                it.key = english(it.key);
             }
         }
-        self.ui.menu = Some(Menu { x, y, items, seps, title: None });
+        self.ui.menu = Some(Menu { kind: MenuKind::Context, x, y, items, seps, title: None });
         self.ui.menu_scroll = 0.0;
         self.redraw();
     }
 
-    fn track_menu(&mut self, kind: &str) {
+    /// The items of the player's menus, and before which ones a line is drawn.
+    fn menu_items(&self, kind: MenuKind) -> (Vec<MenuItem>, Vec<usize>) {
         let mut items = Vec::new();
-        if kind == "sub" {
-            let any = self.play.tracks.iter().any(|t| t.kind == "sub" && t.selected);
-            items.push(MenuItem { icon: ' ', label: tx("Aus", "Off").into(), key: "", action: Action::SubTrack(-1), enabled: true, checked: Some(!any) });
-        }
-        for t in self.play.tracks.iter().filter(|t| t.kind == kind).take(16) {
-            let mut label = track_label(t);
+        let mut seps = Vec::new();
+        let label = |t: &crate::app::Track| {
+            let mut l = track_label(t);
             if t.external {
-                label.push_str(tx(" (Datei)", " (file)"));
+                l.push_str(tx(" (Datei)", " (file)"));
             }
-            let action = if kind == "sub" { Action::SubTrack(t.id) } else { Action::AudioTrack(t.id) };
-            items.push(MenuItem { icon: ' ', label, key: "", action, enabled: true, checked: Some(t.selected) });
+            l
+        };
+        let of = |kind: &'static str| self.play.tracks.iter().filter(move |t| t.kind == kind).take(16);
+        match kind {
+            MenuKind::Subs => {
+                let first = of("sub").find(|t| t.selected).map(|t| t.id);
+                items.push(MenuItem::new(' ', tx("Aus", "Off"), "", Action::SubTrack(-1)).checked(first.is_none()));
+                for t in of("sub") {
+                    items.push(MenuItem::new(' ', label(t), "", Action::SubTrack(t.id)).checked(t.selected));
+                }
+                // a second one only beside a first
+                if first.is_some() && of("sub").count() > 1 {
+                    seps.push(items.len());
+                    items.push(MenuItem::head(tx("ZWEITER UNTERTITEL", "SECOND SUBTITLE")));
+                    items.push(MenuItem::new(' ', tx("Aus", "Off"), "", Action::SecondSub(-1)).checked(!of("sub").any(|t| t.second)));
+                    for t in of("sub").filter(|t| Some(t.id) != first) {
+                        items.push(MenuItem::new(' ', label(t), "", Action::SecondSub(t.id)).checked(t.second));
+                    }
+                }
+                seps.push(items.len());
+                items.push(MenuItem::step(tx("Versatz", "Delay"), crate::sound::delay_text(self.play.sub_delay), Action::SubDelay(-0.1), Action::SubDelay(0.1), Action::SubDelay(0.0)));
+                items.push(MenuItem::step(tx("Größe", "Size"), format!("{} %", self.s.sub_scale), Action::SubSize(-1), Action::SubSize(1), Action::SubSize(0)));
+                items.push(MenuItem::step(tx("Position", "Position"), crate::sound::place_text(self.s.sub_pos), Action::SubPlace(-1), Action::SubPlace(1), Action::SubPlace(0)));
+            }
+            MenuKind::Audio => {
+                for t in of("audio") {
+                    items.push(MenuItem::new(' ', label(t), "", Action::AudioTrack(t.id)).checked(t.selected));
+                }
+                seps.push(items.len());
+                items.push(MenuItem::step(tx("Versatz", "Delay"), crate::sound::delay_text(self.play.audio_delay), Action::AudioDelay(-0.1), Action::AudioDelay(0.1), Action::AudioDelay(0.0)));
+                seps.push(items.len());
+                items.push(MenuItem::new('\u{E9E9}', tx("Klang …", "Sound …"), "E", Action::Sound));
+            }
+            _ => {
+                let cur = self.play.speed;
+                for s in [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0] {
+                    items.push(MenuItem::new(' ', format!("{}×", trim_num(s)), "", Action::Speed(s)).checked((cur - s).abs() < 1e-3));
+                }
+            }
         }
-        let (title, key) = if kind == "sub" { (tx("UNTERTITEL", "SUBTITLES"), "S") } else { (tx("TONSPUR", "AUDIO"), "A") };
-        self.popup_above(items, title, key);
+        (items, seps)
+    }
+
+    /// The menu stays where it was, its values as they are now.
+    fn renew_menu(&mut self, open: Option<Menu>) {
+        if let Some(mut m) = open {
+            if m.kind != MenuKind::Context {
+                (m.items, m.seps) = self.menu_items(m.kind);
+            }
+            self.ui.menu = Some(m);
+        }
+        self.redraw();
+    }
+
+    fn track_menu(&mut self, kind: &str) {
+        if kind == "sub" {
+            self.popup_above(MenuKind::Subs, tx("UNTERTITEL", "SUBTITLES"), "S");
+        } else {
+            self.popup_above(MenuKind::Audio, tx("TONSPUR", "AUDIO"), "A");
+        }
     }
 
     fn speed_menu(&mut self) {
-        let cur = self.play.speed;
-        let items = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0]
-            .iter()
-            .map(|&s| MenuItem {
-                icon: ' ',
-                label: format!("{}×", trim_num(s)),
-                key: "",
-                action: Action::Speed(s),
-                enabled: true,
-                checked: Some((cur - s).abs() < 1e-3),
-            })
-            .collect();
-        self.popup_above(items, tx("TEMPO", "SPEED"), "speed");
+        self.popup_above(MenuKind::Speed, tx("TEMPO", "SPEED"), "speed");
     }
 
     /// A small menu above the island, at the mouse; its title names the key that does the same.
-    fn popup_above(&mut self, items: Vec<MenuItem>, title: &str, key: &str) {
+    fn popup_above(&mut self, kind: MenuKind, title: &str, key: &str) {
         let key = if key == "speed" {
             // these two are named by what is printed on the keyboard ("ß ´" on a German one)
             let of = |id: &str| crate::keys::index(id).map(|i| crate::keys::first(&self.s, i)).unwrap_or_default();
@@ -5050,12 +5430,35 @@ impl App {
             k => format!("{title}  ({k})"),
         };
         let (_, h) = self.size();
-        let n = items.len() as f32;
-        let mh = 16.0 + 30.0 + n * 32.0;
+        let (items, seps) = self.menu_items(kind);
+        let mh = 16.0 + 30.0 + items.iter().map(|it| it.height()).sum::<f32>() + seps.len() as f32 * 9.0;
         let y = (h - 18.0 - ISLAND_H - 8.0 - mh).max(8.0);
-        self.ui.menu = Some(Menu { x: self.ui.mx - 134.0, y, items, seps: vec![], title: Some(title) });
+        self.ui.menu = Some(Menu { kind, x: self.ui.mx - 134.0, y, items, seps, title: Some(title) });
         self.ui.menu_scroll = 0.0;
         self.redraw();
+    }
+}
+
+/// The keys of the menus as an English keyboard names them.
+fn english(key: &'static str) -> &'static str {
+    match key {
+        "Strg+O" => "Ctrl+O",
+        "Strg+Umschalt+O" => "Ctrl+Shift+O",
+        "Strg+V" => "Ctrl+V",
+        "Strg+E" => "Ctrl+E",
+        "Strg+Umschalt+C" => "Ctrl+Shift+C",
+        "Strg+C" => "Ctrl+C",
+        "Umschalt+R" => "Shift+R",
+        "Entf" => "Del",
+        "Strg+," => "Ctrl+,",
+        "Strg+S" => "Ctrl+S",
+        "Strg+Umschalt+S" => "Ctrl+Shift+S",
+        "Strg+P" => "Ctrl+P",
+        "Strg+A" => "Ctrl+A",
+        "Strg+M" => "Ctrl+M",
+        "Strg+R" => "Ctrl+R",
+        "Strg+Z" => "Ctrl+Z",
+        k => k,
     }
 }
 
@@ -5150,9 +5553,13 @@ fn month_groups(times: &[u64]) -> Vec<(String, String, Vec<usize>)> {
         groups.last_mut().unwrap().2.push(i);
     }
     for gp in &mut groups {
-        gp.1 = format!("{} {}", gp.2.len(), if gp.2.len() == 1 { tx("Datei", "file") } else { tx("Dateien", "files") });
+        gp.1 = group_size(gp.2.len());
     }
     groups
+}
+
+fn group_size(n: usize) -> String {
+    format!("{n} {}", if n == 1 { tx("Datei", "file") } else { tx("Dateien", "files") })
 }
 
 fn year_month(ft: u64) -> (u16, u16) {

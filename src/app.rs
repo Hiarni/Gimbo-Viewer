@@ -67,6 +67,22 @@ pub enum Read {
     Disc(Option<bool>, u64),
     /// whether Windows took the picture as desktop background
     Wallpaper(bool),
+    /// files were moved, renamed or deleted (true: the end of sorting out)
+    Filed(Vec<crate::filing::Done>, bool),
+    /// how large the smaller copy would be (none: it cannot be made)
+    Tried(crate::edit::Shrink, Option<(u32, u32, u64)>),
+    /// smaller copies: their folder, those made, those that failed and why
+    Shrunk(PathBuf, Vec<(PathBuf, (u32, u32, u64))>, Vec<(PathBuf, String)>),
+    /// whether everything went to the printer
+    Printed(bool),
+    /// the song's text from the file beside it
+    Lyrics(Option<crate::lyrics::Lyrics>),
+    /// what the picture has for a screen with HDR
+    Hdr(Option<(crate::hdr::More, crate::hdr::Screen)>),
+    /// whether the screen's brightness is another one now
+    Screen(bool),
+    /// a piece of a film or song was saved (its file, or why not)
+    Clipped(Result<PathBuf, String>),
     /// a free name for "Save as", next to the picture
     SaveName(PathBuf),
     /// a read given up because another file was shown meanwhile (nothing to say)
@@ -164,8 +180,11 @@ pub fn out_format(channels: &str, rate: i64) -> Option<(String, i64)> {
 /// mpv runs its own filters before it mixes down to the speakers, so the boost mixes down first
 /// (5.1 summed into stereo after the limit went over full scale again). Then a look-ahead
 /// limiter keeps every peak at 0.95: clean (a soft clipper distorted a loud tone by 30 %).
-pub fn af_chain(normalize: bool, volume: f64, out: Option<&(String, i64)>) -> String {
+pub fn af_chain(eq: Option<[i8; 10]>, normalize: bool, volume: f64, out: Option<&(String, i64)>) -> String {
     let mut parts: Vec<String> = Vec::new();
+    if let Some(g) = eq {
+        parts.push(crate::sound::filter(&g));
+    }
     if normalize {
         parts.push(NORMALIZE.into());
     }
@@ -244,9 +263,17 @@ pub struct Grid {
     pub place: Place,
     /// the chosen tile was in view in the last frame
     pub sel_shown: bool,
+    /// only files with these words in their name have a tile, and whether they are typed now
+    pub find: crate::field::Field,
+    pub finding: bool,
 }
 
 impl Grid {
+    /// The words searched for, in small letters.
+    pub fn find_words(&self) -> Vec<String> {
+        self.find.string().to_lowercase().split_whitespace().map(String::from).collect()
+    }
+
     /// Whether the file is the one the search for equal files saw.
     pub fn as_searched(&self, e: &Entry) -> bool {
         self.searched.get(&e.path) == Some(&(e.size, e.mtime))
@@ -374,6 +401,15 @@ pub struct Pic {
     pub cpu: Option<(u32, Vec<u8>)>,
 }
 
+impl Pic {
+    /// Its file has another name (what is being read comes under the old one: not taken).
+    pub fn renamed(&mut self, to: &Path) {
+        self.path = to.to_path_buf();
+        self.pending = None;
+        self.full_pending = None;
+    }
+}
+
 /// The picture pinned for comparing, shown on the right half.
 pub struct Compare {
     pub name: String,
@@ -422,7 +458,11 @@ pub struct Track {
     pub title: String,
     pub lang: String,
     pub codec: String,
+    /// its short name ("h264")
+    pub codec_id: String,
     pub selected: bool,
+    /// shown as the second subtitle, at the top
+    pub second: bool,
     pub albumart: bool,
     pub external: bool,
     pub channels: i64,
@@ -489,6 +529,9 @@ pub struct Play {
     pub fitted: bool,
     /// the size it was fitted to (mpv first reports a provisional size, then the real one)
     pub fitted_to: Option<(u32, u32)>,
+    /// seconds the subtitles and the sound are put off
+    pub sub_delay: f64,
+    pub audio_delay: f64,
     /// A–B loop: start and end, as set with B
     pub ab: (Option<f64>, Option<f64>),
     /// files in mpv's list: more than one is a playlist (no place or tracks kept for it,
@@ -541,6 +584,8 @@ pub enum Hit {
     Open,
     Paste,
     MenuItem(usize),
+    /// a part of a menu line: 0 less, 1 more, 2 the value, or which icon of a row
+    MenuPart(usize, u8),
     Setting(usize),
     /// a settings row outside its switch or choices (for its hint)
     SettingRow(usize),
@@ -556,6 +601,20 @@ pub enum Hit {
     ScrollTrack(u8),
     ConfirmYes,
     ConfirmNo,
+    /// a control of the open sheet, and what lies around it (closes it)
+    Sheet(u16),
+    SheetOut,
+    /// sorting out: keep, reject, done
+    Keep,
+    Reject,
+    CullDone,
+    /// a line of the song's text
+    Lyric(usize),
+    /// "Save piece" of the A–B loop
+    Clip,
+    GridFind,
+    GridFindClear,
+    GridTree,
     UpdateButton,
     UpdateMode(usize),
     MapLink,
@@ -591,7 +650,7 @@ pub enum Hit {
 
 impl Hit {
     pub fn is_button(self) -> bool {
-        !matches!(self, Hit::None | Hit::Caption | Hit::Swallow | Hit::SettingsPanel | Hit::SettingRow(_) | Hit::ScrollThumb(_) | Hit::ScrollTrack(_) | Hit::SizeField(_) | Hit::SettingsSearch)
+        !matches!(self, Hit::None | Hit::Caption | Hit::Swallow | Hit::SheetOut | Hit::SettingsPanel | Hit::SettingRow(_) | Hit::ScrollThumb(_) | Hit::ScrollTrack(_) | Hit::SizeField(_) | Hit::SettingsSearch)
     }
 }
 
@@ -608,6 +667,33 @@ pub enum Drag {
     Thumb { which: u8, y: f32, start: f32 },
     /// drawing a cut-out, from this window point
     Crop { x: f32, y: f32 },
+    /// a slider of the equaliser
+    Band(usize),
+    /// marking text in a field
+    Field,
+}
+
+/// One button of the row of icons at the top of the right-click menu.
+pub struct IconItem {
+    pub icon: char,
+    pub label: &'static str,
+    pub key: &'static str,
+    pub action: Action,
+    pub enabled: bool,
+}
+
+/// What a line of a menu is.
+#[derive(Default)]
+pub enum Row {
+    /// something to choose
+    #[default]
+    Item,
+    /// a heading over the lines after it
+    Head,
+    /// a value with − and +; a click on the value puts it back (the line's own action)
+    Step { value: String, less: Action, more: Action },
+    /// icons side by side
+    Icons(Vec<IconItem>),
 }
 
 pub struct MenuItem {
@@ -617,9 +703,44 @@ pub struct MenuItem {
     pub action: Action,
     pub enabled: bool,
     pub checked: Option<bool>,
+    pub row: Row,
+}
+
+impl MenuItem {
+    pub fn new(icon: char, label: impl Into<String>, key: &'static str, action: Action) -> Self {
+        MenuItem { icon, label: label.into(), key, action, enabled: true, checked: None, row: Row::Item }
+    }
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = Some(on);
+        self
+    }
+    pub fn head(label: &str) -> Self {
+        MenuItem { row: Row::Head, enabled: false, ..MenuItem::new(' ', label, "", Action::Nothing) }
+    }
+    pub fn step(label: &str, value: String, less: Action, more: Action, reset: Action) -> Self {
+        MenuItem { row: Row::Step { value, less, more }, ..MenuItem::new(' ', label, "", reset) }
+    }
+    pub fn height(&self) -> f32 {
+        match self.row {
+            Row::Item => 32.0,
+            Row::Head => 26.0,
+            Row::Step { .. } => 33.0,
+            Row::Icons(_) => 44.0,
+        }
+    }
+}
+
+/// Which menu is open (one with values is made anew when one of them changes).
+#[derive(Clone, Copy, PartialEq)]
+pub enum MenuKind {
+    Context,
+    Subs,
+    Audio,
+    Speed,
 }
 
 pub struct Menu {
+    pub kind: MenuKind,
     pub x: f32,
     pub y: f32,
     pub items: Vec<MenuItem>,
@@ -651,8 +772,18 @@ pub enum Action {
     Fullscreen,
     Settings,
     Quit,
+    /// a line that is not there to be clicked
+    Nothing,
     SubTrack(i64),
+    /// the second subtitle, at the top
+    SecondSub(i64),
     AudioTrack(i64),
+    /// later or earlier by so many seconds, 0 puts it back
+    SubDelay(f64),
+    AudioDelay(f64),
+    /// one step larger or smaller, higher or lower, 0 puts it back
+    SubSize(i32),
+    SubPlace(i32),
     Speed(f64),
     LoopFile,
     SaveFrame,
@@ -666,6 +797,14 @@ pub enum Action {
     Wallpaper,
     Compare,
     OpenExternal,
+    Rename,
+    FileTo,
+    Undo,
+    Cull,
+    Sound,
+    Resize,
+    Print,
+    Lyrics,
 }
 
 pub struct Ui {
@@ -732,6 +871,13 @@ pub struct Ui {
     /// buttons and rows whose text did not fit (their hint shows it whole)
     pub cut: Vec<Hit>,
     pub confirm: Option<PathBuf>,
+    pub sheet: Option<crate::sheet::Sheet>,
+    /// where the mouse was as it opened, and the equaliser's sliders
+    pub sheet_x: f32,
+    pub bands: Rect,
+    /// how far the song's text is scrolled (below zero: not placed yet), heights of its lines
+    pub lyr_at: f32,
+    pub lyr_h: ((u32, usize), Vec<f32>),
     pub seek_rect: Rect,
     pub vol_rect: Rect,
     pub click_pending: bool,
@@ -762,6 +908,25 @@ pub struct App {
     pub cur: Option<Cur>,
     pub list: Vec<Entry>,
     pub idx: usize,
+    /// sorting out: files marked to keep (true) or to go, those whose mark went with them, and
+    /// whether its buttons show
+    pub marks: crate::cull::Marks,
+    /// as the file had them when this window last read or wrote it
+    pub marks_known: crate::cull::Marks,
+    /// the files the sorting out under way is about
+    pub culled: Vec<PathBuf>,
+    pub cull_on: bool,
+    /// files being moved, renamed or deleted by a worker, and what Ctrl+Z takes back
+    pub filing: u32,
+    /// smaller copies being written, pages being printed
+    pub working: u32,
+    pub undo: Vec<crate::filing::Undo>,
+    /// the one under way is the second try
+    pub undo_tried: bool,
+    /// the file the player let go of for that, and where it was
+    pub let_go: Option<(PathBuf, f64)>,
+    /// the place this file goes on from when shown next
+    pub back_at: Option<(PathBuf, f64)>,
     pub list_dir: Option<PathBuf>,
     /// a folder that was opened and is still being read (or "|drop|<n>": dropped files)
     opening_dir: Option<PathBuf>,
@@ -844,6 +1009,9 @@ pub struct App {
     pub shown_at: f64,
     /// keys pressed by a test run (`--keys`), once the window is seen
     pub keys: Vec<char>,
+    /// what a test run does, one step every 0.4 s, the first at the end: "click Subs", "over Rotate",
+    /// "key Ctrl+52", "type abc", "wait", "rclick" (GIMBO_VIEWER_TEST_DO, separated by |)
+    script: Vec<String>,
     mpv_preload: bool,
     pub gpu_started: bool,
     dims: (f32, f32),
@@ -865,6 +1033,16 @@ pub struct App {
     /// sleep timer: playback pauses at this time (minutes chosen, deadline)
     pub sleep: Option<(u32, f64)>,
     pub taskbar: Option<crate::taskbar::Taskbar>,
+    /// Windows' media controls (made with the first song or film), and the cover shown there
+    pub smtc: Option<crate::smtc::Smtc>,
+    pub smtc_failed: bool,
+    pub smtc_cover: Option<(u32, u32, Vec<u8>)>,
+    /// the song's text, and whether it is from a file (else from its tags)
+    pub lyrics: Option<crate::lyrics::Lyrics>,
+    pub lyrics_file: bool,
+    /// the photo's HDR part, and whether it is on screen
+    pub hdr: Option<crate::hdr::Shown>,
+    pub hdr_shown: bool,
     /// picture-in-picture: where the window was before
     pub pip: Option<WINDOWPLACEMENT>,
     /// slideshow running (true: it switched to full screen itself)
@@ -937,7 +1115,7 @@ pub struct App {
     read_tx: Sender<(PathBuf, Read)>,
     read_rx: Receiver<(PathBuf, Read)>,
     /// the SVG shown, kept to draw it again after a graphics device change without reading it
-    svg_data: Option<(PathBuf, std::sync::Arc<Vec<u8>>)>,
+    pub svg_data: Option<(PathBuf, std::sync::Arc<Vec<u8>>)>,
     /// when the info panel's file rows were last asked for
     pub rows_asked: Option<(PathBuf, f64)>,
     /// a turn being written into this file (one at a time)
@@ -1034,6 +1212,7 @@ impl App {
         let (ocr_tx, ocr_rx) = std::sync::mpsc::channel();
         let (read_tx, read_rx) = std::sync::mpsc::channel();
         let (mpv_tx, mpv_rx) = channel();
+        let marks = crate::cull::load_marks();
         App {
             hwnd,
             video_hwnd,
@@ -1131,6 +1310,11 @@ impl App {
                 peek_f: 0.0,
                 cut: Vec::new(),
                 confirm: None,
+                sheet: None,
+                sheet_x: 0.0,
+                bands: gfx::rect(0.0, 0.0, 0.0, 0.0),
+                lyr_at: -1.0,
+                lyr_h: Default::default(),
                 seek_rect: gfx::rect(0.0, 0.0, 0.0, 0.0),
                 vol_rect: gfx::rect(0.0, 0.0, 0.0, 0.0),
                 click_pending: false,
@@ -1172,6 +1356,13 @@ impl App {
             seek_bmp: None,
             sleep: None,
             taskbar: None,
+            smtc: None,
+            smtc_failed: false,
+            smtc_cover: None,
+            lyrics: None,
+            lyrics_file: false,
+            hdr: None,
+            hdr_shown: false,
             pip: None,
             slideshow: None,
             crop_mode: false,
@@ -1217,6 +1408,17 @@ impl App {
             read_tx,
             read_rx,
             svg_data: None,
+            marks_known: marks.clone(),
+            marks,
+            undo_tried: false,
+            culled: Vec::new(),
+            cull_on: false,
+            filing: 0,
+            working: 0,
+            undo: Vec::new(),
+            let_go: None,
+            back_at: None,
+            script: std::env::var("GIMBO_VIEWER_TEST_DO").ok().filter(|_| settings::test_run()).map(|s| s.split('|').rev().map(String::from).collect()).unwrap_or_default(),
             rows_asked: None,
             turning: None,
             saving_as: None,
@@ -1392,15 +1594,21 @@ impl App {
     /// would cut it off and leave half a temporary file beside the picture); a big PNG on a
     /// network drive can take a minute, the window is already gone from the screen.
     fn finish_writing(&mut self) {
-        let until = util::now() + 120.0;
-        while self.turning.is_some() || self.saving_as.is_some() {
+        let mut until = util::now() + 120.0;
+        while self.turning.is_some() || self.saving_as.is_some() || self.filing > 0 || self.working > 0 {
             let left = until - util::now();
             if left <= 0.0 {
-                break;
+                // a long piece of a film: given up, and what there is of it goes
+                if self.working == 0 || crate::clip::STOP.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                until = util::now() + 5.0;
+                continue;
             }
             match self.read_rx.recv_timeout(std::time::Duration::from_secs_f64(left)) {
                 // the rest as usual: a text or a copy that arrives meanwhile is not lost
                 Ok((path, r)) => self.take_read(path, r),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
             }
         }
@@ -1433,6 +1641,28 @@ impl App {
                     None => self.fail(tx("Datei kann nicht gelesen werden", "The file cannot be read").into()),
                 },
                 Read::Turned(r) => self.turned(path, r),
+                Read::Filed(done, cull) => self.filed(done, cull),
+                Read::Lyrics(l) => {
+                    if is_cur && l.is_some() {
+                        (self.lyrics, self.lyrics_file) = (l, true);
+                        self.ui.lyr_at = -1.0;
+                        self.redraw();
+                    }
+                }
+                Read::Clipped(r) => self.clipped(r),
+                Read::Hdr(f) if is_cur => self.take_hdr(f),
+                Read::Hdr(_) | Read::Screen(false) => {}
+                Read::Screen(true) => self.hdr_changed(),
+                Read::Tried(want, r) => self.shrink_tried(&path, want, r),
+                Read::Shrunk(dir, good, bad) => self.shrunk(&dir, &good, &bad),
+                Read::Printed(ok) => {
+                    self.working = self.working.saturating_sub(1);
+                    if ok {
+                        self.osd(tx("An den Drucker geschickt", "Sent to the printer"), '\u{E749}');
+                    } else {
+                        self.osd(tx("Drucken hat nicht geklappt", "Printing did not work"), '\u{E783}');
+                    }
+                }
                 Read::SavedAs(dest, r) => self.saved_as(dest, r, is_cur),
                 // (something else was opened meanwhile: that stays)
                 Read::Reached(c) if self.reaching.as_ref() == Some(&path) => {
@@ -1627,7 +1857,7 @@ impl App {
             self.toggle_pause();
         }
         self.held = None;
-        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, searched: HashMap::new(), scanning: false, order: Vec::new(), cells: Vec::new(), cols: 1, rows_visible: 1, months: None, place: Place::default(), sel_shown: true });
+        self.grid = Some(Grid { scroll: 0.0, max: 0.0, sel: self.idx, reveal: true, dupes: None, searched: HashMap::new(), scanning: false, order: Vec::new(), cells: Vec::new(), cols: 1, rows_visible: 1, months: None, place: Place::default(), sel_shown: true, find: Default::default(), finding: false });
         self.redraw();
     }
 
@@ -1764,6 +1994,30 @@ impl App {
             }
             VK_OEM_MINUS | VK_SUBTRACT => {
                 self.grid_size(-1);
+                return true;
+            }
+            VK_F2 => {
+                self.ask_rename();
+                return true;
+            }
+            VK_M if ctrl => {
+                self.ask_folder();
+                return true;
+            }
+            VK_R if ctrl => {
+                self.ask_resize();
+                return true;
+            }
+            VK_Z if ctrl => {
+                self.undo_last();
+                return true;
+            }
+            VK_V | VK_X if !ctrl => {
+                self.mark(k == VK_V);
+                return true;
+            }
+            VK_F if ctrl => {
+                self.grid_search();
                 return true;
             }
             VK_D if !ctrl => {
@@ -2426,7 +2680,103 @@ impl App {
     /// Whether the overview has a tile for this file (of equal files it shows nothing else).
     fn on_tile(&self, path: &Path) -> bool {
         let Some(gr) = &self.grid else { return false };
+        if !self.found(&gr.find_words(), path) {
+            return false;
+        }
         gr.dupes.as_ref().is_none_or(|d| dupe_shown(d, path, |p| self.list.iter().any(|e| e.path == *p && gr.as_searched(e))))
+    }
+
+    /// Whether a file has all these words in its name (with subfolders: or in its folder's).
+    pub fn found(&self, words: &[String], path: &Path) -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let name = self.short_name(path).to_lowercase();
+        words.iter().all(|w| name.contains(w.as_str()))
+    }
+
+    /// The name, for a file in a subfolder of the list with that before it.
+    pub fn short_name(&self, path: &Path) -> String {
+        match (&self.list_dir, path.parent()) {
+            (Some(d), Some(p)) if self.s.subfolders && p != d => path.strip_prefix(d).map(|r| r.to_string_lossy().replace('\\', " \\ ")).unwrap_or_else(|_| util::file_name(path)),
+            _ => util::file_name(path),
+        }
+    }
+
+    /// Ctrl+F: the search field of the overview (which opens for that).
+    pub fn grid_search(&mut self) {
+        if self.grid.is_none() {
+            self.toggle_grid();
+        }
+        if let Some(gr) = &mut self.grid {
+            gr.finding = true;
+            (gr.find.anchor, gr.find.caret) = (0, gr.find.text.len());
+            self.redraw();
+        }
+    }
+
+    /// Other words: the best tile left is chosen, from the top.
+    pub fn find_changed(&mut self) {
+        let Some(gr) = &self.grid else { return };
+        let words = gr.find_words();
+        let sel = if self.list.get(gr.sel).is_some_and(|e| self.found(&words, &e.path)) { None } else { self.list.iter().position(|e| self.found(&words, &e.path)) };
+        if let Some(gr) = &mut self.grid {
+            gr.sel = sel.unwrap_or(gr.sel);
+            gr.scroll = 0.0;
+            gr.reveal = true;
+            gr.place = Place::default();
+        }
+        self.redraw();
+    }
+
+    /// A key while words are typed; false: it is the overview's.
+    fn find_key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
+        if self.ui.menu.is_some() || self.ui.settings || self.ui.asking() {
+            return false;
+        }
+        let Some(gr) = self.grid.as_mut().filter(|g| g.finding) else { return false };
+        if alt_gr(ctrl) {
+            return true;
+        }
+        match k {
+            VK_ESCAPE if !gr.find.text.is_empty() => {
+                gr.find = Default::default();
+                self.find_changed();
+            }
+            VK_ESCAPE => {
+                gr.finding = false;
+                self.redraw();
+            }
+            // on to the tiles, or open the one chosen
+            VK_DOWN | VK_TAB => {
+                gr.finding = false;
+                self.redraw();
+            }
+            VK_RETURN if !self.key_repeat => {
+                gr.finding = false;
+                return self.grid_key(k, false);
+            }
+            // (Strg+, and the like go on as everywhere)
+            _ if ctrl && !matches!(k, VK_A | VK_C | VK_X | VK_V | VK_LEFT | VK_RIGHT | VK_BACK | VK_DELETE | VK_HOME | VK_END | VK_INSERT) => return false,
+            _ => match gr.find.key(k, ctrl, shift) {
+                crate::field::Did::Copy(t) => _ = self.clip_text(&t),
+                crate::field::Did::Cut(t) => {
+                    self.clip_text(&t);
+                    self.find_changed();
+                }
+                crate::field::Did::Paste => {
+                    if let (Some(t), Some(gr)) = (win::clipboard_text(self.hwnd), &mut self.grid) {
+                        gr.find.insert(&t, 100);
+                        self.find_changed();
+                    }
+                }
+                crate::field::Did::Changed => self.find_changed(),
+                crate::field::Did::Moved => self.redraw(),
+                // F keys work as everywhere; a letter comes as a character
+                crate::field::Did::Nothing => return !(VK_F1.0..=VK_F24.0).contains(&k.0),
+            },
+        }
+        true
     }
 
     pub fn open_external(&mut self) {
@@ -2483,7 +2833,7 @@ impl App {
     /// hold it open (a stick could not be removed). A finished one stays, one that could not be
     /// read may be asked for again. (Not in
     /// `leave_current`, which also runs every minute while a film plays, to keep its place.)
-    fn drop_checksum(&mut self) {
+    pub fn drop_checksum(&mut self) {
         if let Ok(mut g) = self.checksum.lock() {
             if g.as_ref().is_some_and(|(_, sum)| sum.as_ref().is_none_or(|s| s == crate::details::unreadable())) {
                 *g = None;
@@ -2696,12 +3046,17 @@ impl App {
         let tx = self.list_tx.clone();
         let sort = self.s.sort;
         let hwnd = self.hwnd.0 as isize;
+        let tree = self.s.subfolders && !from_cache(&dir);
+        if tree {
+            // one still reading another place stops
+            media::TREE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         std::thread::spawn(move || {
             let t = util::now();
-            let list = match media::list_folder_whole(&dir, sort) {
-                Ok(l) => l,
-                Err(_) if again => return,
-                Err(l) => l,
+            let list = match media::list_wanted(&dir, sort, tree) {
+                Some(Ok(l)) => l,
+                Some(Err(l)) if !again => l,
+                _ => return,
             };
             util::trace(&format!("Ordner gelesen: {} Dateien in {:.1} ms", list.len(), (util::now() - t) * 1000.0));
             let _ = tx.send((dir, list));
@@ -2709,6 +3064,42 @@ impl App {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
             }
         });
+    }
+
+    /// What the list holds was set otherwise: its folder is read again, or the one being opened.
+    pub fn list_anew(&mut self) {
+        match self.opening_dir.clone() {
+            Some(d) if d.to_string_lossy().starts_with("|drop|") => {}
+            Some(d) => self.list_in_background(d, false),
+            None => {
+                if let Some(d) = self.list_dir.clone() {
+                    self.list_in_background(d, true);
+                }
+            }
+        }
+    }
+
+    /// The subfolders were switched on or off: the list is made anew, around the file shown.
+    pub fn subfolders_switched(&mut self) {
+        media::TREE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // a folder being opened just now is read anew (what reads it has stopped)
+        if let Some(d) = self.opening_dir.clone() {
+            if !d.to_string_lossy().starts_with("|drop|") {
+                self.list_in_background(d, false);
+            }
+            return;
+        }
+        // (a file just opened: its folder is still on its way)
+        let first = self.cur.as_ref().filter(|c| c.url.is_none() && self.list.len() == 1).and_then(|c| c.path.parent()).map(Path::to_path_buf);
+        let Some(dir) = self.list_dir.clone().or(first).filter(|_| self.archive.is_none()) else { return };
+        let own = self.cur.as_ref().and_then(|c| c.path.parent()).map(Path::to_path_buf);
+        let dir = if self.s.subfolders { dir } else { own.unwrap_or(dir) };
+        // (watched again, the other way, once the list is there)
+        self.watched = None;
+        self.release_watch();
+        self.watch_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.list_in_background(dir, false);
+        self.redraw();
     }
 
     /// A folder that is read for long: the message stays until it is there.
@@ -2794,7 +3185,7 @@ impl App {
                 continue;
             }
             let Some(cur) = &self.cur else { continue };
-            if cur.path.parent() != Some(dir.as_path()) {
+            if !(cur.path.parent() == Some(dir.as_path()) || (self.s.subfolders && cur.path.starts_with(&dir))) {
                 continue;
             }
             // files dropped together are a list of their own: a folder read before does not
@@ -2812,6 +3203,10 @@ impl App {
             }
             let (cur_path, ck) = (cur.path.clone(), cur.kind);
             let mut list = list;
+            // (read before the subfolders were switched off)
+            if !self.s.subfolders {
+                list.retain(|e| e.path.parent() == Some(dir.as_path()));
+            }
             // the watcher lists in the order of its start: the order chosen since counts
             crate::media::sort_entries(&mut list, self.s.sort);
             if !self.s.browse_docs {
@@ -2853,9 +3248,7 @@ impl App {
                         let to = list[i].path.clone();
                         // (what is being read of it comes under the old name and is not taken)
                         for p in self.pics.iter_mut().filter(|p| p.path == cur_path) {
-                            p.path = to.clone();
-                            p.pending = None;
-                            p.full_pending = None;
+                            p.renamed(&to);
                         }
                         if let Some(c) = &mut self.cur {
                             c.name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -3007,6 +3400,10 @@ impl App {
         self.flip = false;
         self.fit = true;
         self.ui.confirm = None;
+        // (the equaliser stays for the next song)
+        if !matches!(self.ui.sheet, Some(crate::sheet::Sheet::Sound)) {
+            self.ui.sheet = None;
+        }
         // (a menu opened for the file before would act on this one)
         self.ui.menu = None;
         self.crop_mode = false;
@@ -3015,6 +3412,7 @@ impl App {
         self.close_doc();
         self.live = None;
         self.live_playing = false;
+        self.hdr = None;
         let ext = util::ext_lower(&e.path);
         match e.kind {
             Kind::Image => self.show_picture(&e.path),
@@ -3107,6 +3505,7 @@ impl App {
             p.used = now;
             if p.bmp.is_some() {
                 self.reset_view(true);
+                self.load_hdr();
                 return;
             }
             if p.pending.is_some() {
@@ -3341,6 +3740,7 @@ impl App {
             }
             util::trace(&format!("Bild bereit nach {:.1} ms seit Öffnen", (util::now() - self.cur.as_ref().unwrap().opened) * 1000.0));
             self.prefetch();
+            self.load_hdr();
         }
     }
 
@@ -3700,7 +4100,7 @@ impl App {
         if self.shot.is_some() {
             return true;
         }
-        if self.mode == Mode::Start || self.mode == Mode::Failed || self.grid.is_some() || self.ui.menu.is_some() || self.ui.settings || self.ui.confirm.is_some() {
+        if self.mode == Mode::Start || self.mode == Mode::Failed || self.grid.is_some() || self.ui.menu.is_some() || self.ui.settings || self.ui.asking() {
             return true;
         }
         if self.ui.drag != Drag::None && !matches!(self.ui.drag, Drag::Pan { .. }) {
@@ -3725,6 +4125,46 @@ impl App {
         self.ui.osd = Some((text, icon, util::now() + 1.3));
         self.arm_timer();
         self.redraw();
+    }
+
+    fn test_step(&mut self, step: &str) {
+        let (what, arg) = step.split_once(' ').unwrap_or((step, ""));
+        util::trace(&format!("Testschritt: {step}"));
+        match what {
+            "click" | "over" => {
+                let Some(r) = self.ui.regions.iter().rev().find(|(_, h)| format!("{h:?}") == arg).map(|x| x.0) else {
+                    let have: Vec<String> = self.ui.regions.iter().map(|(_, h)| format!("{h:?}")).collect();
+                    return util::trace(&format!("nicht da: {arg}; da sind {}", have.join(" ")));
+                };
+                let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+                self.on_mouse_move(x, y);
+                self.ui.hover_at = 0.0;
+                if what == "click" {
+                    self.on_lbutton_down(x, y);
+                    self.on_lbutton_up(x, y);
+                }
+            }
+            "rclick" => {
+                let (w, h) = self.size();
+                self.on_mouse_move(w * 0.5, h * 0.15);
+                self.on_rbutton_up(w * 0.5, h * 0.15);
+            }
+            "key" => {
+                if let Some(k) = crate::keys::decode(arg) {
+                    self.on_key_pressed(k.vk, k.ctrl, k.shift);
+                }
+            }
+            "size" => {
+                if let Some((w, h)) = arg.split_once(' ').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))) {
+                    win::set_size_dip(self.hwnd, w, h);
+                }
+            }
+            "type" => {
+                self.ui.eat_char = false;
+                arg.chars().for_each(|c| self.on_char(c));
+            }
+            _ => {}
+        }
     }
 
     /// One timer for everything that happens later (hiding controls, messages).
@@ -3759,7 +4199,7 @@ impl App {
             }
             _ => false,
         };
-        let waiting = pdf_retry || osd_live || !self.shown || self.shot.is_some() || !self.keys.is_empty() || self.mpv_preload || (want && self.mode != Mode::Start && !self.ui_pinned());
+        let waiting = pdf_retry || osd_live || !self.shown || self.shot.is_some() || !self.keys.is_empty() || !self.script.is_empty() || self.mpv_preload || (want && self.mode != Mode::Start && !self.ui_pinned());
         if !waiting && !changing {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_TICK);
@@ -3768,6 +4208,12 @@ impl App {
         // only inside: on the resize border Windows shows its arrows, setting ours there flickers
         if self.ui.inside || self.ui.drag != Drag::None {
             self.update_cursor();
+        }
+        if self.keys.is_empty() && self.shown && now - self.shown_at > 0.4 {
+            if let Some(step) = self.script.pop() {
+                self.shown_at = now;
+                self.test_step(&step);
+            }
         }
         if !self.keys.is_empty() && self.shown && now - self.shown_at > 0.4 {
             // letters and digits are their keys; < > left/right, ! settings, _ space, ~ info hover
@@ -3927,7 +4373,7 @@ impl App {
 
     /// Controls that never hide on their own right now.
     fn ui_pinned(&self) -> bool {
-        self.ui.menu.is_some() || self.ui.settings || self.ui.confirm.is_some() || self.mode == Mode::Failed
+        self.ui.menu.is_some() || self.ui.settings || self.ui.asking() || self.mode == Mode::Failed
     }
 
     pub fn update_cursor(&self) {
@@ -3941,7 +4387,8 @@ impl App {
             } else {
                 let id = match self.ui.drag {
                     Drag::Pan { moved: true, .. } => IDC_SIZEALL,
-                    Drag::Select => IDC_IBEAM,
+                    Drag::Select | Drag::Field => IDC_IBEAM,
+                    Drag::None if matches!(self.ui.hover, Hit::Sheet(crate::sheet::FIELD) | Hit::GridFind) => IDC_IBEAM,
                     Drag::None if self.mode == Mode::Doc && self.ui.hover == Hit::None && self.sel_starts_at(self.ui.mx, self.ui.my) => IDC_IBEAM,
                     _ => IDC_ARROW,
                 };
@@ -4003,6 +4450,8 @@ impl App {
             ("audio-file-auto", "fuzzy".into()),
             ("sub-font", "Segoe UI Semibold".into()),
             ("sub-font-size", "46".into()),
+            ("sub-scale", format!("{:.2}", self.s.sub_scale as f64 / 100.0)),
+            ("sub-pos", self.s.sub_pos.to_string()),
             ("sub-border-size", "2.6".into()),
             ("sub-shadow-offset", "1".into()),
             ("background-color", "#0B0C10".into()),
@@ -4010,12 +4459,13 @@ impl App {
             ("hr-seek", "yes".into()),
             // HDR videos in full brightness on an HDR screen, tone-mapped on all others
             ("target-colorspace-hint", "auto".into()),
-            ("af", af_chain(self.s.normalize, vol, self.aout.as_ref())),
+            ("af", af_chain(crate::sound::gains(self.s.eq, &self.s.eq_bands), self.s.normalize, vol, self.aout.as_ref())),
             ("demuxer-max-back-bytes", "64MiB".into()),
             ("alang", if util::german() { "de,deu,ger,en,eng".into() } else { "en,eng".into() }),
             ("slang", if util::german() { "de,deu,ger".into() } else { "en,eng".into() }),
             ("title", "Gimbo Viewer".into()),
-            ("media-controls", "yes".into()),
+            // (the window has its own, with previous and next)
+            ("media-controls", "no".into()),
             ("gpu-shader-cache-dir", cache.to_string_lossy().into_owned()),
             ("icc-cache-dir", cache.to_string_lossy().into_owned()),
         ];
@@ -4132,7 +4582,9 @@ impl App {
     }
 
     pub fn play_av(&mut self, url: String, still: bool) {
-        self.play_from(url, still, None);
+        // (let go of for a new name: it goes on where it was)
+        let at = self.back_at.take().filter(|(p, at)| *at > 0.0 && util::mpv_name(p) == url).map(|b| b.1);
+        self.play_from(url, still, at);
     }
 
     /// `at`: the place to start from, else the one remembered.
@@ -4149,6 +4601,8 @@ impl App {
         let keep_vol = (self.play.volume, self.play.muted);
         self.play = Play { volume: keep_vol.0, muted: keep_vol.1, speed: 1.0, still, ..Default::default() };
         self.cover = None;
+        self.smtc_cover = None;
+        self.load_lyrics();
         // the song before may still have its cover on the way: not for this one
         self.cover_want = None;
         // (what other windows noted of it by the last save in the background)
@@ -4181,8 +4635,16 @@ impl App {
             i if i < 0 => "no".to_string(),
             i => i.to_string(),
         };
+        // a song's text beside it is no subtitle: the window shows it itself
+        let song = self.cur.as_ref().is_some_and(|c| c.kind == Kind::Audio && c.url.is_none());
+        m.set_str("sub-auto", if song { "no" } else { "fuzzy" });
         m.set_str("aid", &pick(aid));
         m.set_str("sid", &pick(sid));
+        // each file starts in time and with one subtitle (`play` is new too)
+        m.set_str("secondary-sid", "no");
+        m.set_f64("sub-delay", 0.0);
+        m.set_f64("secondary-sub-delay", 0.0);
+        m.set_f64("audio-delay", 0.0);
         m.set_str("ab-loop-a", "no");
         m.set_str("ab-loop-b", "no");
         // turn and speed are mpv's for all files: each file starts as `play` says (0°, 1×)
@@ -4225,6 +4687,7 @@ impl App {
             self.fail(tx("Dieses Bildformat kann nicht gelesen werden", "This picture format cannot be read").into());
         }
         self.sync_taskbar();
+        self.sync_media();
     }
 
     fn on_mpv_event(&mut self, e: Event) {
@@ -4233,11 +4696,16 @@ impl App {
         match e {
             Event::Prop(id, v) => match id {
                 PROP_TIME => {
+                    let before = p.time;
                     p.time = v.f64().unwrap_or(0.0);
                     // repaint only when the clock or the bar visibly moves
                     let secs = p.time as u64;
                     let px = if p.duration > 0.0 { (gfx::rw(&self.ui.seek_rect) * (p.time / p.duration) as f32 * 2.0) as i32 } else { 0 };
                     repaint = self.ui.fade > 0.0 && (secs, px) != self.ui.painted_time;
+                    // the song's text goes on to its next line
+                    if let Some(l) = self.lyrics.as_ref().filter(|_| !p.has_video) {
+                        repaint |= if l.timed { l.at(before) != l.at(p.time) } else { before as u64 != secs };
+                    }
                 }
                 PROP_DURATION => p.duration = v.f64().unwrap_or(0.0),
                 PROP_PAUSE => p.paused = v.flag(),
@@ -4277,7 +4745,7 @@ impl App {
                         let out = layout.and_then(|l| out_format(&l, n.get("samplerate").i64()));
                         if self.store_aout(out) && self.boost > 100.0 {
                             if let Some(m) = &self.mpv {
-                                m.set_str("af", &af_chain(self.s.normalize, self.boost, self.aout.as_ref()));
+                                m.set_str("af", &self.af_now());
                             }
                         }
                     }
@@ -4325,6 +4793,7 @@ impl App {
                         }
                         p.year = year4(&p.year);
                     }
+                    self.lyrics_from_tags();
                 }
                 PROP_BUFFERING => p.buffering = v.flag(),
                 PROP_SEEKABLE => p.seekable = v.flag(),
@@ -4470,8 +4939,11 @@ impl App {
                 kind: t.get("type").str(),
                 title: t.get("title").str(),
                 lang: t.get("lang").str(),
+                codec_id: t.get("codec").str(),
                 codec: Some(t.get("codec-desc").str()).filter(|s| !s.is_empty()).unwrap_or_else(|| t.get("codec").str()),
-                selected: t.get("selected").flag(),
+                // (the second subtitle counts as selected too)
+                selected: t.get("selected").flag() && t.get("main-selection").i64() == 0,
+                second: t.get("selected").flag() && t.get("main-selection").i64() == 1,
                 albumart: t.get("albumart").flag(),
                 external: t.get("external").flag(),
                 channels: t.get("demux-channel-count").i64(),
@@ -4539,6 +5011,7 @@ impl App {
     /// The cover from the thumbnail thread (None: the song has none).
     fn set_cover(&mut self, t: Option<&crate::thumbs::Thumb>, bmp: Option<ID2D1Bitmap1>) {
         self.cover_want = None;
+        self.media_cover(t);
         let g = self.gfx.as_ref();
         // 12 × 12 average: drawn stretched with linear filtering it is a soft, free blur
         let blur = t.and_then(|t| {
@@ -4707,10 +5180,10 @@ impl App {
             // only the gain changes: the filter stays, no gap in the sound (mpv keeps the order)
             m.command(&["af-command", "boost", "volume", &format!("{:.2}dB", boost_db(v)), "volume"]);
         } else if (v > 100.0) != (was > 100.0) {
-            m.set_str("af", &af_chain(self.s.normalize, v, self.aout.as_ref()));
+            m.set_str("af", &self.af_now());
         }
         m.set_f64("volume", v.min(100.0));
-        util::trace(&format!("Lautstärke {v:.0} %: mpv {:.0} %, Verstärkung {:+.2} dB, Filter {}", v.min(100.0), boost_db(v), af_chain(self.s.normalize, v, self.aout.as_ref())));
+        util::trace(&format!("Lautstärke {v:.0} %: mpv {:.0} %, Verstärkung {:+.2} dB, Filter {}", v.min(100.0), boost_db(v), self.af_now()));
         if self.play.muted {
             m.set_flag("mute", false);
         }
@@ -4770,8 +5243,14 @@ impl App {
             m.set_str(prop, &id.to_string());
         }
         // shown at once; mpv's own track list confirms it a moment later
+        if kind == "sub" && id < 0 {
+            // (the menu offers the second only beside a first)
+            m.set_str("secondary-sid", "no");
+        }
         for t in self.play.tracks.iter_mut().filter(|t| t.kind == kind) {
             t.selected = t.id == id;
+            // (mpv shows a track once: chosen as the first, it is no longer the second)
+            t.second &= t.id != id && id >= 0;
         }
         self.redraw();
     }
@@ -5078,7 +5557,7 @@ impl App {
             return;
         }
         // so it does while something is asked or drawn for the picture shown
-        if self.ui.menu.is_some() || self.ui.confirm.is_some() || self.crop_mode || self.save_asking || self.grid.is_some() {
+        if self.ui.menu.is_some() || self.ui.asking() || self.crop_mode || self.save_asking || self.grid.is_some() {
             return;
         }
         let n = self.list.len();
@@ -5360,6 +5839,7 @@ impl App {
         let gone_at = self.watch_gone.clone();
         let tx_ = self.list_tx.clone();
         let sort = self.s.sort;
+        let tree = self.s.subfolders;
         let hwnd = self.hwnd.0 as isize;
         let dir = dir.to_path_buf();
         std::thread::Builder::new()
@@ -5370,7 +5850,7 @@ impl App {
                 use windows::Win32::System::Threading::WaitForMultipleObjects;
                 use windows::Win32::UI::WindowsAndMessaging::*;
                 let w = util::WStr::new(&dir);
-                let Ok(h) = FindFirstChangeNotificationW(w.p(), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE) else {
+                let Ok(h) = FindFirstChangeNotificationW(w.p(), tree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | if tree { FILE_NOTIFY_CHANGE_DIR_NAME } else { Default::default() }) else {
                     gone_at.store(generation, Ordering::Relaxed);
                     done.store(true, Ordering::Release);
                     return;
@@ -5440,7 +5920,7 @@ impl App {
                     }
                     // a list broken off mid-way would make the rest of the folder vanish: the
                     // next change lists again
-                    let Ok(list) = media::list_folder_whole(&dir, sort) else { continue };
+                    let Some(Ok(list)) = media::list_wanted(&dir, sort, tree) else { continue };
                     let _ = tx_.send((dir.clone(), list));
                     let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LISTED, WPARAM(0), LPARAM(0));
                 }
@@ -5479,6 +5959,9 @@ impl App {
         self.stop_dupes();
         if let Some(gr) = &mut self.grid {
             gr.scanning = false;
+        }
+        if self.opening_dir.is_none() {
+            media::TREE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         // (they look after every MB)
         let until = util::now() + 2.0;
@@ -6000,6 +6483,12 @@ impl App {
             },
             Action::SubTrack(id) => self.set_track("sub", id),
             Action::AudioTrack(id) => self.set_track("audio", id),
+            Action::Nothing => {}
+            Action::SecondSub(id) => self.set_second_sub(id),
+            Action::SubDelay(v) => self.sub_delay(v),
+            Action::AudioDelay(v) => self.audio_delay(v),
+            Action::SubSize(n) => self.sub_size(n),
+            Action::SubPlace(n) => self.sub_place(n),
             Action::Speed(s) => self.set_speed(s),
             Action::LoopFile => self.toggle_loop(),
             Action::SaveFrame => self.save_frame(),
@@ -6012,6 +6501,14 @@ impl App {
             Action::Crop => self.toggle_crop(),
             Action::Compare => self.toggle_compare(),
             Action::OpenExternal => self.open_external(),
+            Action::Rename => self.ask_rename(),
+            Action::FileTo => self.ask_folder(),
+            Action::Undo => self.undo_last(),
+            Action::Cull => self.toggle_cull(),
+            Action::Resize => self.ask_resize(),
+            Action::Print => self.print(),
+            Action::Lyrics => self.toggle_lyrics(),
+            Action::Sound => self.open_sheet(crate::sheet::Sheet::Sound),
             Action::Wallpaper => {
                 if let Some(c) = self.cur.clone() {
                     // Windows reads the whole picture while it is asked: on a worker, as a NAS or a
@@ -6091,7 +6588,7 @@ impl App {
 
     /// A file unpacked from an archive into the cache: turning or deleting it would only change
     /// the copy (and claim success), the archive stays as it is.
-    fn in_archive(&self, p: &Path) -> bool {
+    pub fn in_archive(&self, p: &Path) -> bool {
         self.archive.as_ref().is_some_and(|(_, d)| p.starts_with(d))
     }
 
@@ -6107,7 +6604,7 @@ impl App {
 
     /// The file is still being written (its turn, Save as onto it): read now, it would be turned
     /// twice or come back after a delete. Says so.
-    fn still_saving(&mut self, p: &Path) -> bool {
+    pub fn still_saving(&mut self, p: &Path) -> bool {
         // (Windows names are the same in any case: the save dialog may give another one)
         let same = |q: &Option<PathBuf>| q.as_ref().is_some_and(|q| q.to_string_lossy().to_lowercase() == p.to_string_lossy().to_lowercase());
         let busy = same(&self.turning) || same(&self.saving_as);
@@ -6123,7 +6620,7 @@ impl App {
                 // scrolled out of sight: it is shown first, nothing goes unseen
                 if let Some(gr) = self.grid.as_mut().filter(|gr| !gr.sel_shown) {
                     gr.reveal = true;
-                } else if self.s.confirm_delete {
+                } else if self.s.confirm_delete || win::no_bin(&p) {
                     if self.may_delete(&p) {
                         self.ui.confirm = Some(p);
                     }
@@ -6143,7 +6640,8 @@ impl App {
         if !self.may_delete(&p) {
             return;
         }
-        if self.s.confirm_delete {
+        // (what cannot be brought back is asked for in any case)
+        if self.s.confirm_delete || win::no_bin(&p) {
             self.ui.confirm = Some(p);
         } else {
             self.delete_now(&p);
@@ -6173,68 +6671,94 @@ impl App {
         if is_cur {
             self.drop_checksum();
         }
-        // release the file: the player may hold it open (its place is kept, should Windows refuse)
-        let stopped = is_cur && self.mode == Mode::Player;
-        if stopped {
-            self.leave_current();
-            self.stop_player();
-        }
-        // a Windows preview (Word, PDF …) keeps its file open as long as it shows it
-        let closed = is_cur && self.mode == Mode::Doc;
-        if closed {
-            self.close_doc();
-            // an archive still being unpacked is held open by tar
-            crate::archive::stop_and_let_go();
-        }
+        let freed = is_cur && self.free_current();
+        let since = crate::filing::since_now();
         let done = win::recycle(self.hwnd, path);
         // (Windows may have asked meanwhile, and another file may have come up)
         let is_cur = is_cur && self.cur.as_ref().is_none_or(|c| c.path == path);
         if !done {
             self.osd(tx("Nicht gelöscht", "Not deleted"), '\u{E783}');
             // declined (no recycle bin there) or failed: the file plays on (is shown) where it was
-            if is_cur && (stopped || closed) {
+            if is_cur && freed {
                 self.hold_next(self.idx);
                 self.go_to(self.idx);
             }
             return;
         }
-        self.pics.retain(|p| p.path != path);
+        if win::no_bin(path) {
+            self.osd(tx("Endgültig gelöscht", "Deleted for good"), '\u{E74D}');
+        } else {
+            self.undo.push(crate::filing::Undo { bin: vec![path.to_path_buf()], since, ..Default::default() });
+            self.osd(tx("In den Papierkorb verschoben", "Moved to the recycle bin"), '\u{E74D}');
+        }
+        self.taken_away(&[path.to_path_buf()], self.cur.is_none());
+        self.redraw();
+    }
+
+    /// The player or a document lets go of the file shown (its place is kept, should Windows
+    /// refuse); whether there was something to let go of.
+    pub fn free_current(&mut self) -> bool {
+        match self.mode {
+            Mode::Player => {
+                self.leave_current();
+                self.stop_player();
+            }
+            // a Windows preview (Word, PDF …) keeps its file open as long as it shows it
+            Mode::Doc => {
+                self.close_doc();
+                // an archive still being unpacked is held open by tar
+                crate::archive::stop_and_let_go();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// These files are gone from where they were (deleted, moved): the list goes on without them,
+    /// and if one was shown, with the file after it. `none`: nothing is shown at all.
+    pub fn taken_away(&mut self, gone: &[PathBuf], none: bool) {
+        let gone: std::collections::HashSet<&PathBuf> = gone.iter().collect();
+        self.pics.retain(|p| !gone.contains(&p.path));
         // (a new file of that name is another picture)
-        self.thumb_cache.retain(|(p, _), _| p != path);
+        self.thumb_cache.retain(|(p, _), _| !gone.contains(p));
         // its place was noted in case Windows refused: a deleted file has none
-        let gone = path.to_string_lossy();
-        while let Some(i) = self.recent.iter().position(|r| r.path.eq_ignore_ascii_case(&gone)) {
+        let names: std::collections::HashSet<String> = gone.iter().map(|p| p.to_string_lossy().to_ascii_lowercase()).collect();
+        while let Some(i) = self.recent.iter().position(|r| names.contains(&r.path.to_ascii_lowercase())) {
             settings::forget_recent(&mut self.recent, i);
         }
+        let marks = self.marks.len();
+        self.marks.retain(|p, _| !gone.contains(p));
+        if self.marks.len() != marks {
+            self.save_marks();
+        }
+        let is_cur = none || self.cur.as_ref().is_some_and(|c| gone.contains(&c.path));
         if let Some(gr) = &mut self.grid {
             if let Some(d) = &mut gr.dupes {
-                drop_dupe(d, path);
+                for p in &gone {
+                    drop_dupe(d, p);
+                }
             }
         }
         // the overview goes on with the tile after it, which need not be the next file of the list
         let next = self.grid.as_ref().and_then(|gr| {
             let chosen = &self.list.get(gr.sel)?.path;
-            if chosen != path {
+            if !gone.contains(chosen) {
                 return Some(chosen.clone());
             }
-            let shown = |i: usize| self.list.get(i).is_some_and(|e| e.path != path && self.on_tile(&e.path));
+            let shown = |i: usize| self.list.get(i).is_some_and(|e| !gone.contains(&e.path) && self.on_tile(&e.path));
             next_tile(&gr.order, gr.sel, shown).map(|i| self.list[i].path.clone())
         });
-        let removed = self.list.iter().position(|e| e.path == path);
-        if let Some(i) = removed {
-            self.list.remove(i);
-        }
-        self.osd(tx("In den Papierkorb verschoben", "Moved to the recycle bin"), '\u{E74D}');
+        // the list moves up under the current file
+        let before = self.list.iter().take(self.idx).filter(|e| gone.contains(&e.path)).count();
+        self.list.retain(|e| !gone.contains(&e.path));
+        self.idx -= before;
         if let Some(gr) = &mut self.grid {
             gr.sel = gr.sel.min(self.list.len().saturating_sub(1));
             gr.reveal = true;
         }
         self.grid_choose(next);
         if !is_cur {
-            // the list moved up under the current file
-            if removed.is_some_and(|i| i < self.idx) {
-                self.idx -= 1;
-            }
+            // (it stays as it is)
         } else if self.list.is_empty() {
             self.close_grid();
             self.cur = None;
@@ -6248,7 +6772,7 @@ impl App {
     }
 
     /// Behind the overview the file loaded next waits, it would play with nobody seeing it.
-    fn hold_next(&mut self, i: usize) {
+    pub fn hold_next(&mut self, i: usize) {
         self.held = self.list.get(i).filter(|_| self.grid.is_some()).map(|e| e.path.clone());
     }
 
@@ -6262,9 +6786,17 @@ impl App {
             self.record_key(ci, slot, k);
             return true;
         }
+        if self.ui.sheet.is_some() {
+            self.ui.eat_char = false;
+            return alt_gr(ctrl) || self.on_key(vk, ctrl, shift);
+        }
+        if self.find_key(VIRTUAL_KEY(vk), ctrl, shift) {
+            self.ui.eat_char = false;
+            return true;
+        }
         // typing in the settings goes on; a key that opens them is not the first letter of a search
         self.ui.eat_char = !self.ui.settings;
-        if self.ui.settings || self.ui.confirm.is_some() {
+        if self.ui.settings || self.ui.asking() {
             return self.on_key(vk, ctrl, shift);
         }
         match crate::keys::translate(&self.s, k) {
@@ -6369,6 +6901,10 @@ impl App {
 
     pub fn on_key(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
         let k = VIRTUAL_KEY(vk);
+        if self.ui.sheet.is_some() {
+            self.sheet_key(k, ctrl, shift);
+            return true;
+        }
         if self.ui.confirm.is_some() {
             match k {
                 // a held key must not answer the question it just asked
@@ -6495,6 +7031,13 @@ impl App {
             return true;
         }
         match k {
+            VK_F2 => self.ask_rename(),
+            VK_M if ctrl => self.ask_folder(),
+            VK_R if ctrl => self.ask_resize(),
+            VK_Z if ctrl => self.undo_last(),
+            VK_E if player && !ctrl => self.do_action(Action::Sound),
+            VK_V if !ctrl && !shift => self.mark(true),
+            VK_X if !ctrl && !shift => self.mark(false),
             VK_F5 => self.toggle_slideshow(),
             VK_K if picture || self.compare.is_some() => self.toggle_compare(),
             VK_L if self.live_playing => self.end_live(),
@@ -6547,7 +7090,8 @@ impl App {
             VK_OEM_MINUS | VK_SUBTRACT if player => self.change_volume(-5.0),
             VK_0 | VK_NUMPAD0 => self.reset_view(false),
             VK_1 | VK_NUMPAD1 => self.actual_size(),
-            VK_F if ctrl => {}
+            VK_F if ctrl => self.grid_search(),
+            VK_Y if player && !ctrl => self.toggle_lyrics(),
             VK_F => {
                 if picture {
                     self.toggle_fill()
@@ -6565,6 +7109,7 @@ impl App {
             VK_L if player => self.toggle_loop(),
             VK_S if ctrl && player => self.save_frame(),
             VK_P if ctrl && (player || self.pip.is_some()) => win::toggle_pip(self),
+            VK_P if ctrl => self.print(),
             VK_S if ctrl && shift && self.mode == Mode::Picture => self.save_as_dialog(),
             VK_S if ctrl && self.mode == Mode::Svg => self.osd(tx("Eine SVG-Grafik lässt sich nur gedreht ansehen, nicht gedreht speichern", "An SVG can be viewed turned, but not saved turned"), '\u{E7AD}'),
             VK_S if ctrl && picture => self.save_rotation(),
@@ -6572,7 +7117,9 @@ impl App {
             VK_B if player => self.ab_loop(),
             VK_Z if player => self.sleep_cycle(),
             VK_S if player => self.cycle_track("sub"),
-            VK_A if player => self.cycle_track("audio"),
+            VK_A if player && !ctrl => self.cycle_track("audio"),
+            VK_J if player && !ctrl => self.sub_delay(if shift { -0.1 } else { 0.1 }),
+            VK_N if player && !ctrl => self.audio_delay(if shift { -0.1 } else { 0.1 }),
             // Ctrl+, before the plain comma, which steps a frame back in a video
             VK_OEM_COMMA if ctrl => self.do_action(Action::Settings),
             VK_OEM_COMMA if player => self.frame_step(true),
@@ -6717,6 +7264,11 @@ fn recent_key(c: &Cur) -> Option<String> {
     c.url.clone().or_else(|| c.path.to_str().map(String::from))
 }
 
+/// AltGr reports itself as Ctrl with Alt: what comes of it is a character ("[", "€").
+fn alt_gr(ctrl: bool) -> bool {
+    ctrl && unsafe { GetKeyState(VK_MENU.0 as i32) } < 0
+}
+
 /// A file unpacked from an archive (into the cache), whether or not the archive is still open:
 /// it goes away with the cache, so it is never remembered.
 fn from_cache(p: &Path) -> bool {
@@ -6778,17 +7330,17 @@ mod boost_tests {
 
     #[test]
     fn boost_only_above_100() {
-        assert_eq!(af_chain(false, 100.0, None), "");
-        assert_eq!(af_chain(true, 80.0, None), NORMALIZE);
+        assert_eq!(af_chain(None, false, 100.0, None), "");
+        assert_eq!(af_chain(None, true, 80.0, None), NORMALIZE);
         assert_eq!(boost_db(100.0), 0.0);
         // 200 % is as loud as mpv's cubic curve: 2^3 = +18 dB
         assert!((boost_db(200.0) - 18.06).abs() < 0.01);
-        let chain = af_chain(true, 150.0, None);
+        let chain = af_chain(None, true, 150.0, None);
         assert!(chain.starts_with(NORMALIZE));
         assert!(chain.ends_with("@boost:lavfi=[volume=10.57dB,alimiter=limit=0.95:attack=2:release=40:level=0:asc=1]"));
         // mixed down to the speakers before the limit, so 5.1 summed into stereo cannot go over again
         let out = out_format("stereo", 48000);
-        assert_eq!(af_chain(false, 200.0, out.as_ref()), "@boost:lavfi=[aformat=sample_rates=48000:channel_layouts=stereo,volume=18.06dB,alimiter=limit=0.95:attack=2:release=40:level=0:asc=1]");
+        assert_eq!(af_chain(None, false, 200.0, out.as_ref()), "@boost:lavfi=[aformat=sample_rates=48000:channel_layouts=stereo,volume=18.06dB,alimiter=limit=0.95:attack=2:release=40:level=0:asc=1]");
         assert_eq!(out_format("fl-fr-weird", 48000), None);
         assert_eq!(out_format("5.1(side)", 0), None);
         // louder for every step

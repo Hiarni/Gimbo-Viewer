@@ -1,0 +1,240 @@
+//! Song texts: from an .lrc file beside the song or from its tags, following the music.
+
+use std::path::Path;
+
+use crate::app::*;
+use crate::gfx::{self, Font, Gfx, Rect, hexa, rect};
+use crate::util;
+
+/// Lines with their time in seconds; without times they only scroll along.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Lyrics {
+    pub lines: Vec<(f64, String)>,
+    pub timed: bool,
+}
+
+impl Lyrics {
+    /// The line sung at `t` (none: before the first).
+    pub fn at(&self, t: f64) -> Option<usize> {
+        if !self.timed {
+            return None;
+        }
+        self.lines.partition_point(|l| l.0 <= t + 0.05).checked_sub(1)
+    }
+}
+
+/// "03:12.45" (also "3:12", "1:02:03.4").
+fn time(s: &str) -> Option<f64> {
+    let mut t = 0.0;
+    let mut n = 0;
+    for p in s.trim().split(':') {
+        // (written with a comma, or a colon before the hundredths, by some programs)
+        let v: f64 = p.trim().replace(',', ".").parse().ok().filter(|v: &f64| *v >= 0.0 && v.is_finite())?;
+        t = t * 60.0 + v;
+        n += 1;
+    }
+    (n >= 2 && n <= 3).then_some(t)
+}
+
+/// An .lrc text, or a plain one.
+pub fn parse(text: &str) -> Option<Lyrics> {
+    let mut timed: Vec<(f64, String)> = Vec::new();
+    let mut plain: Vec<String> = Vec::new();
+    let mut offset = 0.0;
+    for line in text.trim_start_matches('\u{FEFF}').lines() {
+        let mut rest = line.trim();
+        let mut times = Vec::new();
+        let mut tag = false;
+        while let Some((t, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            if let Some(t) = time(t) {
+                // (a file made to burst the memory: thousands of times before one text)
+                if times.len() < 100 {
+                    times.push(t);
+                }
+            } else if let Some((k, v)) = t.split_once(':').filter(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic())) {
+                // (a plus shows the text sooner)
+                if k.eq_ignore_ascii_case("offset") {
+                    offset = v.trim().parse::<f64>().unwrap_or(0.0) / 1000.0;
+                }
+                tag = true;
+            } else {
+                break;
+            }
+            rest = after.trim_start();
+        }
+        // times of single words: <00:12.30>
+        let mut words = String::new();
+        let mut r = rest;
+        while let Some((a, b)) = r.split_once('<') {
+            words.push_str(a);
+            match b.split_once('>') {
+                Some((t, after)) if time(t).is_some() => r = after,
+                _ => {
+                    words.push('<');
+                    r = b;
+                }
+            }
+        }
+        words.push_str(r);
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(500).collect::<String>();
+        if times.is_empty() {
+            if !tag {
+                plain.push(words);
+            }
+        } else {
+            timed.extend(times.into_iter().map(|t| (t, words.clone())));
+        }
+        if timed.len() + plain.len() > 5000 {
+            break;
+        }
+    }
+    if timed.iter().any(|l| !l.1.is_empty()) {
+        for l in &mut timed {
+            l.0 = (l.0 - offset).max(0.0);
+        }
+        timed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return Some(Lyrics { lines: timed, timed: true });
+    }
+    while plain.last().is_some_and(String::is_empty) {
+        plain.pop();
+    }
+    let from = plain.iter().position(|l| !l.is_empty())?;
+    Some(Lyrics { lines: plain.drain(from..).map(|l| (0.0, l)).collect(), timed: false })
+}
+
+/// The .lrc file of a song: same name beside it.
+pub fn beside(song: &Path) -> Option<Lyrics> {
+    let p = song.with_extension("lrc");
+    let len = std::fs::metadata(&p).ok()?.len();
+    if len > 1 << 20 {
+        return None;
+    }
+    parse(&crate::docs::decode_text(&std::fs::read(p).ok()?, false).0)
+}
+
+impl App {
+    /// A song begins: its .lrc is looked for by a worker.
+    pub fn load_lyrics(&mut self) {
+        (self.lyrics, self.lyrics_file) = (None, false);
+        self.ui.lyr_at = -1.0;
+        if !self.s.lyrics {
+            return;
+        }
+        if let Some(c) = self.cur.clone().filter(|c| c.url.is_none() && c.kind == crate::media::Kind::Audio) {
+            self.read_in_background(&c.path, |p| Read::Lyrics(beside(p)));
+        }
+    }
+
+    /// Those in the tags count where no file is.
+    pub fn lyrics_from_tags(&mut self) {
+        if self.lyrics_file || !self.s.lyrics || self.play.has_video {
+            return;
+        }
+        let crate::mpv::Node::Map(m) = &self.play.meta_raw else { return };
+        let text = m.iter().filter(|(k, _)| k.to_ascii_lowercase().contains("lyrics")).map(|(_, v)| v.str()).find(|t| !t.trim().is_empty());
+        let l = text.and_then(|t| parse(&t));
+        if l != self.lyrics {
+            self.lyrics = l;
+            self.ui.lyr_at = -1.0;
+            self.redraw();
+        }
+    }
+
+    pub fn lyrics_shown(&self) -> bool {
+        self.s.lyrics && self.lyrics.is_some() && self.mode == Mode::Player && !self.play.has_video && !self.play.still
+    }
+
+    pub fn toggle_lyrics(&mut self) {
+        self.s.lyrics = !self.s.lyrics;
+        self.s.save();
+        self.lyrics_switched();
+        let text = if !self.s.lyrics {
+            util::tx("Liedtexte aus", "Lyrics off")
+        } else {
+            util::tx("Liedtexte an", "Lyrics on")
+        };
+        self.osd(text, '\u{E8D6}');
+    }
+
+    /// Switched on or off, here or in the settings.
+    pub fn lyrics_switched(&mut self) {
+        if self.mode == Mode::Player {
+            self.load_lyrics();
+            self.lyrics_from_tags();
+        }
+        self.redraw();
+    }
+
+    /// The text beside the cover; whether it still glides.
+    pub fn draw_lyrics(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect) -> bool {
+        let Some(l) = &self.lyrics else { return false };
+        let w = gfx::rw(&area);
+        let now = l.at(self.play.time);
+        // heights of all lines (long ones wrap): kept while width and text are the same
+        let key = (w as u32, l.lines.len());
+        if self.ui.lyr_h.0 != key || self.ui.lyr_at < 0.0 {
+            let hs = l.lines.iter().map(|(_, t)| if t.is_empty() { 18.0 } else { g.measure_wrap(t, Font::Title, w - 8.0).ceil() + 12.0 }).collect();
+            self.ui.lyr_h = (key, hs);
+        }
+        let hs = &self.ui.lyr_h.1;
+        let mid = gfx::rh(&area) * 0.42;
+        let to = match now {
+            Some(i) => hs[..i].iter().sum::<f32>() + hs[i] / 2.0,
+            None if l.timed => 0.0,
+            // without times: as far as the song is
+            None => {
+                let all: f32 = hs.iter().sum();
+                let f = if self.play.duration > 0.0 { (self.play.time / self.play.duration) as f32 } else { 0.0 };
+                if all <= gfx::rh(&area) { all / 2.0 } else { mid + (all - gfx::rh(&area)) * f }
+            }
+        };
+        let at = self.ui.lyr_at;
+        let far = (to - at).abs();
+        self.ui.lyr_at = if at < 0.0 || !self.s.smooth || far > 1200.0 || far < 0.5 { to } else { at + (to - at) * 0.16 };
+        let moving = self.ui.lyr_at != to;
+        let mut y = area.top + mid - self.ui.lyr_at;
+        g.push_clip(area);
+        for (i, (_, t)) in l.lines.iter().enumerate() {
+            let h = hs[i];
+            if y + h > area.top && y < area.bottom && !t.is_empty() {
+                let r = rect(area.left, y, w, h);
+                let hov = l.timed && self.ui.hover == Hit::Lyric(i);
+                // towards the edges it fades
+                let edge = ((y + h / 2.0 - area.top).min(area.bottom - y - h / 2.0) / 70.0).clamp(0.0, 1.0);
+                let a = if now == Some(i) { 1.0 } else if hov { 0.8 } else if l.timed { 0.42 } else { 0.8 };
+                g.text_wrap(t, Font::Title, rect(area.left, y + 6.0, w - 8.0, h), hexa(0xFFFFFF, a * edge));
+                if l.timed {
+                    reg.push((rect(r.left, r.top.max(area.top), w, r.bottom.min(area.bottom) - r.top.max(area.top)), Hit::Lyric(i)));
+                }
+            }
+            y += h;
+        }
+        g.pop_clip();
+        moving
+    }
+}
+
+type Reg = Vec<(Rect, Hit)>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lrc_lines_come_in_order_with_their_times() {
+        let l = parse("\u{FEFF}[ar:Gimbo]\r\n[offset:+500]\r\n[00:12.00][01:02,5]Refrain\r\n[00:05]Erste <00:06.10>Zeile\n[00:20.00]\nohne Zeit").unwrap();
+        assert!(l.timed);
+        let want = [(4.5, "Erste Zeile"), (11.5, "Refrain"), (19.5, ""), (62.0, "Refrain")];
+        assert_eq!(l.lines, want.map(|(t, s)| (t, s.to_string())));
+        assert_eq!((l.at(0.0), l.at(4.5), l.at(15.0), l.at(999.0)), (None, Some(0), Some(1), Some(3)));
+    }
+
+    #[test]
+    fn a_plain_text_is_kept_as_it_is() {
+        let l = parse("\n\n[Refrain]\nLa la\n\nEnde <3\n\n").unwrap();
+        assert!(!l.timed && l.at(10.0).is_none());
+        assert_eq!(l.lines.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["[Refrain]", "La la", "", "Ende <3"]);
+        assert_eq!(parse("  \n[ti:nur Kopf]\n"), None);
+        assert_eq!(time("nan:3"), None);
+    }
+}

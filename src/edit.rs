@@ -172,8 +172,10 @@ pub fn save_as(src: &Path, dest: &Path, crop: Option<(u32, u32, u32, u32)>, rot:
     let tmp = dest.with_extension(format!("{ext}.gimbo-tmp"));
     // EXIF that Windows cannot write back (a maker note it does not know) does not stop the save
     // (the colour profile stays)
-    let r = encode(src, &tmp, container, crop, rot, flip, color, true)
-        .or_else(|_| encode(src, &tmp, container, crop, rot, flip, color, false))
+    let how = |exif: bool| How { exif, ..Default::default() };
+    let r = encode(src, &tmp, container, crop, rot, flip, color, how(true))
+        .or_else(|_| encode(src, &tmp, container, crop, rot, flip, color, how(false)))
+        .map(|_| ())
         .and_then(|()| util::sync_file(&tmp).map_err(|e| e.to_string()))
         .and_then(|()| swap_in(&tmp, dest));
     if r.is_err() {
@@ -215,9 +217,158 @@ pub fn upright_bgra(src: &Path, rot: u8, flip: bool, color: bool) -> Option<(u32
     }
 }
 
+/// How `encode` writes.
+#[derive(Clone, Copy, Default)]
+struct How {
+    /// with date, place and camera
+    exif: bool,
+    /// the longer side at most (0: as it is; never larger)
+    edge: u32,
+    /// of a JPEG, 0 to 1 (0: what Windows takes)
+    quality: f32,
+}
+
+/// What "Resize" makes of a picture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shrink {
+    pub edge: u32,
+    /// kilobytes at most (0: any)
+    pub kb: u32,
+    /// 0 as the original, 1 JPEG, 2 PNG
+    pub format: u8,
+    pub meta: bool,
+    pub color: bool,
+}
+
+/// The size a picture gets with the longer side at most `edge`: never larger, never nothing.
+pub fn fitted(w: u32, h: u32, edge: u32) -> (u32, u32) {
+    let long = w.max(h);
+    if edge == 0 || long <= edge {
+        return (w, h);
+    }
+    let f = |v: u32| ((v as u64 * edge as u64 + long as u64 / 2) / long as u64).max(1) as u32;
+    (f(w), f(h))
+}
+
+/// Extension of the copy.
+pub fn shrink_ext(src: &Path, format: u8) -> String {
+    let own = util::ext_lower(src);
+    match format {
+        1 => "jpg".into(),
+        2 => "png".into(),
+        // (a format Windows cannot write: as a photo)
+        _ if container_for(&own).is_some() => own,
+        _ => "jpg".into(),
+    }
+}
+
+/// Free names in `dir` for the copies of these files, each only once (a.png and a.heic both
+/// become a.jpg).
+pub fn shrink_names(files: &[PathBuf], dir: &Path, format: u8) -> Vec<PathBuf> {
+    let mut taken = std::collections::HashSet::new();
+    files
+        .iter()
+        .map(|f| {
+            let name = Path::new(f.file_name().unwrap_or_default()).with_extension(shrink_ext(f, format));
+            (1..)
+                .map(|n| dir.join(crate::filing::nth_name(&name, n)))
+                .find(|p| !p.exists() && taken.insert(p.to_string_lossy().to_lowercase()))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// Writes the smaller copy to `dest`; gives width, height and bytes.
+/// A limit in kilobytes is kept by the quality first, then by a smaller picture.
+pub fn shrink(src: &Path, dest: &Path, rot: u8, flip: bool, s: Shrink) -> Result<(u32, u32, u64), String> {
+    let ext = util::ext_lower(dest);
+    // (no picture's name until it is whole)
+    let tmp = dest.with_extension(format!("{ext}.gimbo-tmp"));
+    let r = shrink_to(src, &tmp, &ext, rot, flip, s).and_then(|r| swap_in(&tmp, dest).map(|_| r));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn shrink_to(src: &Path, dest: &Path, ext: &str, rot: u8, flip: bool, s: Shrink) -> Result<(u32, u32, u64), String> {
+    let container = container_for(ext).ok_or("format")?;
+    let jpeg = container == GUID_ContainerFormatJpeg;
+    let limit = s.kb as u64 * 1000;
+    let put = |edge: u32, quality: f32| -> Result<(u32, u32, u64), String> {
+        let how = |exif: bool| How { exif, edge, quality };
+        let (w, h) = encode(src, dest, container, None, rot, flip, s.color, how(s.meta)).or_else(|e| if s.meta { encode(src, dest, container, None, rot, flip, s.color, how(false)) } else { Err(e) })?;
+        Ok((w, h, std::fs::metadata(dest).map_err(|e| e.to_string())?.len()))
+    };
+    let mut edge = s.edge;
+    let mut got = put(edge, if jpeg { 0.9 } else { 0.0 })?;
+    let mut tries = 0;
+    while limit > 0 && got.2 > limit {
+        if jpeg {
+            // the best quality that fits, found by halves
+            let (mut low, mut high, mut best) = (0.45f32, 0.9f32, 0.0f32);
+            for _ in 0..4 {
+                let q = (low + high) / 2.0;
+                got = put(edge, q)?;
+                if got.2 > limit {
+                    high = q;
+                } else {
+                    (low, best) = (q, q);
+                }
+            }
+            if best > 0.0 {
+                if got.2 > limit {
+                    got = put(edge, best)?;
+                }
+                break;
+            }
+        }
+        tries += 1;
+        let long = got.0.max(got.1);
+        if tries > 12 || long <= 16 {
+            return Err(tx("So klein lässt es sich nicht speichern", "It cannot be saved that small").into());
+        }
+        // (bytes go about with the area)
+        edge = ((long as f64 * (limit as f64 / got.2 as f64).sqrt() * 0.96) as u32).clamp(16, long - 1);
+        got = put(edge, if jpeg { 0.6 } else { 0.0 })?;
+    }
+    Ok(got)
+}
+
+/// Date, place and camera under the names Windows knows them by, for a copy in another format
+/// (the EXIF block itself only fits from JPEG to JPEG).
+const PHOTO_FACTS: [windows::core::PCWSTR; 14] = [
+    windows::core::w!("System.Photo.DateTaken"),
+    windows::core::w!("System.Photo.CameraManufacturer"),
+    windows::core::w!("System.Photo.CameraModel"),
+    windows::core::w!("System.Photo.ExposureTime"),
+    windows::core::w!("System.Photo.FNumber"),
+    windows::core::w!("System.Photo.ISOSpeed"),
+    windows::core::w!("System.Photo.FocalLength"),
+    windows::core::w!("System.GPS.Latitude"),
+    windows::core::w!("System.GPS.LatitudeRef"),
+    windows::core::w!("System.GPS.Longitude"),
+    windows::core::w!("System.GPS.LongitudeRef"),
+    windows::core::w!("System.GPS.Altitude"),
+    windows::core::w!("System.Author"),
+    windows::core::w!("System.Copyright"),
+];
+
+unsafe fn copy_facts(fe: &IWICBitmapFrameEncode, frame: &IWICBitmapFrameDecode) {
+    unsafe {
+        let (Ok(r), Ok(w)) = (frame.GetMetadataQueryReader(), fe.GetMetadataQueryWriter()) else { return };
+        for name in PHOTO_FACTS {
+            let mut v = Default::default();
+            if r.GetMetadataByName(name, &mut v).is_ok() {
+                let _ = w.SetMetadataByName(name, &v);
+            }
+        }
+    }
+}
+
 /// The WIC part of `save_as`; its objects (which hold `src` open) are gone when it returns.
 #[allow(clippy::too_many_arguments)]
-fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool, color: bool, exif: bool) -> Result<(), String> {
+fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32, u32)>, rot: u8, flip: bool, color: bool, how: How) -> Result<(u32, u32), String> {
     let e = |e: windows::core::Error| e.message();
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e)?;
@@ -232,12 +383,12 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let see_through = crate::decode::may_have_alpha(&pf);
         let colors = if colour { color_contexts(&f, &frame) } else { Vec::new() };
         let same_jpeg = container == GUID_ContainerFormatJpeg && dec.GetContainerFormat().is_ok_and(|c| c == GUID_ContainerFormatJpeg);
-        let blocks: Option<IWICMetadataBlockReader> = if exif && same_jpeg { frame.cast().ok() } else { None };
+        let blocks: Option<IWICMetadataBlockReader> = if how.exif && same_jpeg { frame.cast().ok() } else { None };
         // no profile goes along (a BMP takes none, a grey or CMYK one does not fit, that of a WebP
         // or HEIC Windows does not hand out): the colours are turned into sRGB instead, as shown
         // (not with colour management off: then the view shows them as they are)
         let own = if color && (container == GUID_ContainerFormatBmp || colors.is_empty()) { crate::decode::to_srgb(&f, src, &frame, &frame.cast().map_err(e)?, &mut String::new()) } else { None };
-        let mut source = crate::decode::upright(&f, own.unwrap_or(frame.into()), o).map_err(e)?;
+        let mut source = crate::decode::upright(&f, own.unwrap_or(frame.clone().into()), o).map_err(e)?;
         if let Some((x, y, cw, ch)) = crop {
             let (mut sw, mut sh) = (0u32, 0u32);
             source.GetSize(&mut sw, &mut sh).map_err(e)?;
@@ -247,6 +398,17 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
             let clip = f.CreateBitmapClipper().map_err(e)?;
             clip.Initialize(&source, &r).map_err(e)?;
             source = clip.into();
+        }
+        let (mut sw, mut sh) = (0u32, 0u32);
+        source.GetSize(&mut sw, &mut sh).map_err(e)?;
+        let small = fitted(sw, sh, how.edge);
+        if small != (sw, sh) {
+            // (pixels with their transparency counted in: no dark rims round a logo)
+            let conv = f.CreateFormatConverter().map_err(e)?;
+            conv.Initialize(&source, if see_through { &GUID_WICPixelFormat32bppPBGRA } else { &GUID_WICPixelFormat24bppBGR }, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).map_err(e)?;
+            let sc = f.CreateBitmapScaler().map_err(e)?;
+            sc.Initialize(&conv, small.0, small.1, WICBitmapInterpolationModeHighQualityCubic).map_err(e)?;
+            source = sc.into();
         }
         // JPEG and BMP carry no transparency: 24 bit for them, 32 bit with alpha for the rest
         let want = if container == GUID_ContainerFormatJpeg || container == GUID_ContainerFormatBmp {
@@ -273,6 +435,11 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         let mut props = None;
         enc.CreateNewFrame(&mut fe, &mut props).map_err(e)?;
         let fe = fe.ok_or("frame")?;
+        if let (Some(bag), true) = (&props, how.quality > 0.0 && container == GUID_ContainerFormatJpeg) {
+            let mut name = util::wide(Path::new("ImageQuality"));
+            let opt = windows::Win32::System::Com::StructuredStorage::PROPBAG2 { pstrName: windows::core::PWSTR(name.as_mut_ptr()), ..Default::default() };
+            let _ = bag.Write(1, &opt, &windows::Win32::System::Variant::VARIANT::from(how.quality));
+        }
         fe.Initialize(props.as_ref()).map_err(e)?;
         fe.SetSize(ow, oh).map_err(e)?;
         let mut pf = want;
@@ -289,6 +456,9 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
                 let _ = fe.SetColorContexts(&[Some(srgb)]);
             }
         }
+        if how.exif && how.edge > 0 && !same_jpeg {
+            copy_facts(&fe, &frame);
+        }
         if on_white {
             write_on_white(&fe, &source, ow, oh).map_err(e)?;
         } else {
@@ -297,8 +467,8 @@ fn encode(src: &Path, dest: &Path, container: GUID, crop: Option<(u32, u32, u32,
         fe.Commit().map_err(e)?;
         enc.Commit().map_err(e)?;
         stream.Commit(windows::Win32::System::Com::STGC_DEFAULT).map_err(e)?;
+        Ok((ow, oh))
     }
-    Ok(())
 }
 
 /// Writes a picture with transparency (32 bit, premultiplied) as 24 bit rows on white.
@@ -431,6 +601,49 @@ pub fn set_wallpaper(path: &Path, copy: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_picture_gets_smaller_and_keeps_to_the_limit() {
+        use super::*;
+        assert_eq!(fitted(3840, 2160, 1920), (1920, 1080));
+        assert_eq!(fitted(800, 600, 1920), (800, 600));
+        assert_eq!(fitted(10_000, 3, 1000), (1000, 1));
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let d = util::test_dir("gimbo-shrink");
+        std::fs::create_dir_all(&d).unwrap();
+        // 600 × 400 of noise: hard to compress
+        let (w, h) = (600u32, 400u32);
+        let mut bmp = b"BM".to_vec();
+        for v in [54 + w * h * 3, 0, 54, 40, w, h, 1 | 24 << 16, 0, 0, 0, 0, 0, 0] {
+            bmp.extend(v.to_le_bytes());
+        }
+        let mut n = 1u32;
+        bmp.extend((0..w * h * 3).map(|_| {
+            n = n.wrapping_mul(1664525).wrapping_add(1013904223);
+            (n >> 24) as u8
+        }));
+        let src = d.join("rauschen.bmp");
+        std::fs::write(&src, bmp).unwrap();
+        let s = |edge, kb, format| Shrink { edge, kb, format, meta: true, color: true };
+        let names = shrink_names(&[src.clone(), src.with_extension("png")], &d, 1);
+        assert_eq!(names, [d.join("rauschen.jpg"), d.join("rauschen (2).jpg")]);
+        let (nw, nh, b) = shrink(&src, &names[0], 0, false, s(300, 0, 1)).unwrap();
+        assert_eq!((nw, nh, b), (300, 200, std::fs::metadata(&names[0]).unwrap().len()));
+        // a turned view: the copy is upright as shown
+        let r = shrink(&src, &names[1], 1, false, s(300, 0, 1)).unwrap();
+        assert_eq!((r.0, r.1), (200, 300));
+        // the limit holds, for a JPEG and for a PNG
+        for (ext, f) in [("jpg", 1), ("png", 2)] {
+            let r = shrink(&src, &d.join(format!("klein.{ext}")), 0, false, s(600, 30, f)).unwrap();
+            assert!(r.2 <= 30_000 && r.2 > 10_000, "{r:?}");
+        }
+        // no half file is left, neither of a good nor of a failed one
+        assert!(shrink(&d.join("fehlt.png"), &d.join("x.png"), 0, false, s(100, 0, 0)).is_err());
+        assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("gimbo-tmp")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn png_of(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
         for (kind, body) in chunks {
@@ -740,7 +953,7 @@ mod tests {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             exif_jpeg(&src);
         }
-        super::encode(&src, &dest, GUID_ContainerFormatJpeg, None, 0, false, true, true).unwrap();
+        super::encode(&src, &dest, GUID_ContainerFormatJpeg, None, 0, false, true, super::How { exif: true, ..Default::default() }).unwrap();
         unsafe {
             let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
             let w = WStr::new(&dest);

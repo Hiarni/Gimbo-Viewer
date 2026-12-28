@@ -224,6 +224,32 @@ fn read_page(doc: &PdfDocument, engine: &windows::Media::Ocr::OcrEngine, index: 
 /// BMP needs no compressing and uncompressing on the way.
 const BMP_ENCODER: GUID = GUID::from_u128(0x69be8bb4_d66d_47c8_865a_ed1589433782);
 
+/// A PDF opened for the printer, on a thread of its own.
+pub struct Printing {
+    doc: PdfDocument,
+    wic: IWICImagingFactory,
+    pub pages: u32,
+}
+
+impl Printing {
+    pub fn open(path: &std::path::Path) -> Option<Printing> {
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str())).ok()?.join().ok()?;
+        let doc = PdfDocument::LoadFromFileAsync(&file).ok()?.join().ok()?;
+        let wic = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
+        let pages = doc.PageCount().ok()?;
+        Some(Printing { doc, wic, pages })
+    }
+
+    pub fn size(&self, index: u32) -> Option<(f32, f32)> {
+        self.doc.GetPage(index).and_then(|p| p.Size()).ok().map(|s| (s.Width, s.Height))
+    }
+
+    pub fn render(&self, index: u32, width: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let (h, px) = render(&self.doc, &self.wic, index, width)?;
+        Some(((px.len() / 4 / h.max(1) as usize) as u32, h, px))
+    }
+}
+
 fn render(doc: &PdfDocument, wic: &IWICImagingFactory, index: u32, width: u32) -> Option<(u32, Vec<u8>)> {
     let page = doc.GetPage(index).ok()?;
     let stream = InMemoryRandomAccessStream::new().ok()?;

@@ -110,6 +110,9 @@ pub const CMDS: &[Cmd] = &[
     Cmd { id: "save", group: 2, name: ("Drehung speichern · Videobild speichern", "Save the turn · save the frame"), defaults: &[c(ch(b'S'))], lit: &["Strg+S", "Ctrl+S"] },
     Cmd { id: "save_as", group: 2, name: ("Speichern unter", "Save as"), defaults: &[cs(ch(b'S'))], lit: &["Strg+Umschalt+S", "Ctrl+Shift+S"] },
     Cmd { id: "copy", group: 2, name: ("Kopieren: Bild, Videobild oder Text", "Copy: picture, frame or text"), defaults: &[c(ch(b'C'))], lit: &["Strg+C", "Ctrl+C"] },
+    Cmd { id: "resize", group: 2, name: ("Größe ändern", "Resize"), defaults: &[c(ch(b'R'))], lit: &["Strg+R", "Ctrl+R"] },
+    Cmd { id: "keep", group: 2, name: ("Aussortieren: behalten", "Sort out: keep"), defaults: &[k(ch(b'V'))], lit: &["V"] },
+    Cmd { id: "reject", group: 2, name: ("Aussortieren: weg", "Sort out: reject"), defaults: &[k(ch(b'X'))], lit: &["X"] },
     Cmd { id: "delete", group: 2, name: ("In den Papierkorb", "Move to the recycle bin"), defaults: &[k(DEL)], lit: &["Entf", "Del"] },
     // video and music
     Cmd { id: "pause", group: 3, name: ("Pause", "Pause"), defaults: &[k(ch(b'P'))], lit: &["P"] },
@@ -118,21 +121,31 @@ pub const CMDS: &[Cmd] = &[
     Cmd { id: "sleep", group: 3, name: ("Schlaf-Timer", "Sleep timer"), defaults: &[k(ch(b'Z'))], lit: &["Z"] },
     Cmd { id: "subs", group: 3, name: ("Untertitelspur wechseln", "Next subtitle track"), defaults: &[k(ch(b'S'))], lit: &["S"] },
     Cmd { id: "audio", group: 3, name: ("Tonspur wechseln", "Next audio track"), defaults: &[k(ch(b'A'))], lit: &["A"] },
+    Cmd { id: "sub_later", group: 3, name: ("Untertitel 0,1 s später", "Subtitles 0.1 s later"), defaults: &[k(ch(b'J'))], lit: &["J"] },
+    Cmd { id: "sub_earlier", group: 3, name: ("Untertitel 0,1 s früher", "Subtitles 0.1 s earlier"), defaults: &[s(ch(b'J'))], lit: &["Umschalt+J", "Shift+J"] },
+    Cmd { id: "snd_later", group: 3, name: ("Ton 0,1 s später", "Sound 0.1 s later"), defaults: &[k(ch(b'N'))], lit: &["N"] },
+    Cmd { id: "snd_earlier", group: 3, name: ("Ton 0,1 s früher", "Sound 0.1 s earlier"), defaults: &[s(ch(b'N'))], lit: &["Umschalt+N", "Shift+N"] },
+    Cmd { id: "sound", group: 3, name: ("Klang (Equalizer)", "Sound (equaliser)"), defaults: &[k(ch(b'E'))], lit: &["E"] },
+    Cmd { id: "lyrics", group: 3, name: ("Liedtext", "Song text"), defaults: &[k(ch(b'Y'))], lit: &["Y"] },
     Cmd { id: "frame_back", group: 3, name: ("Einzelbild zurück", "Frame back"), defaults: &[k(COMMA)], lit: &[","] },
     Cmd { id: "frame_fw", group: 3, name: ("Einzelbild vor", "Frame on"), defaults: &[k(PERIOD)], lit: &["."] },
     Cmd { id: "slower", group: 3, name: ("Langsamer", "Slower"), defaults: &[k(OEM4)], lit: &[] },
     Cmd { id: "faster", group: 3, name: ("Schneller", "Faster"), defaults: &[k(OEM6)], lit: &[] },
-    Cmd { id: "pip", group: 3, name: ("Bild in Bild", "Picture in picture"), defaults: &[c(ch(b'P'))], lit: &["Strg+P", "Ctrl+P"] },
+    Cmd { id: "pip", group: 3, name: ("Bild in Bild · Bild oder PDF drucken", "Picture in picture · print a picture or PDF"), defaults: &[c(ch(b'P'))], lit: &["Strg+P", "Ctrl+P"] },
     // file and window
     Cmd { id: "open", group: 4, name: ("Datei öffnen", "Open a file"), defaults: &[c(ch(b'O'))], lit: &["Strg+O", "Ctrl+O"] },
     Cmd { id: "open_folder", group: 4, name: ("Ordner öffnen", "Open a folder"), defaults: &[cs(ch(b'O'))], lit: &["Strg+Umschalt+O", "Ctrl+Shift+O"] },
     Cmd { id: "paste", group: 4, name: ("Datei oder Link einfügen", "Paste a file or link"), defaults: &[c(ch(b'V'))], lit: &["Strg+V", "Ctrl+V"] },
+    Cmd { id: "rename", group: 4, name: ("Umbenennen", "Rename"), defaults: &[k(0x71)], lit: &["F2"] },
+    Cmd { id: "file_to", group: 4, name: ("In Ordner verschieben oder kopieren", "Move or copy to a folder"), defaults: &[c(ch(b'M'))], lit: &["Strg+M", "Ctrl+M"] },
+    Cmd { id: "undo", group: 4, name: ("Rückgängig: Datei", "Undo: file"), defaults: &[c(ch(b'Z'))], lit: &["Strg+Z", "Ctrl+Z"] },
     Cmd { id: "show_folder", group: 4, name: ("Im Ordner zeigen", "Show in folder"), defaults: &[c(ch(b'E'))], lit: &["Strg+E", "Ctrl+E"] },
     Cmd { id: "copy_path", group: 4, name: ("Pfad kopieren", "Copy the path"), defaults: &[cs(ch(b'C'))], lit: &["Strg+Umschalt+C", "Ctrl+Shift+C"] },
     Cmd { id: "settings", group: 4, name: ("Einstellungen", "Settings"), defaults: &[c(COMMA)], lit: &["Strg+,", "Ctrl+,"] },
     // text and overview
     Cmd { id: "wrap", group: 5, name: ("Zeilen umbrechen (Text)", "Wrap lines (text)"), defaults: &[k(ch(b'W'))], lit: &["W"] },
     Cmd { id: "select_all", group: 5, name: ("Alles markieren (Text)", "Select all (text)"), defaults: &[c(ch(b'A'))], lit: &["Strg+A", "Ctrl+A"] },
+    Cmd { id: "find", group: 5, name: ("Nach Namen filtern (Übersicht)", "Filter by name (overview)"), defaults: &[c(ch(b'F'))], lit: &["Strg+F", "Ctrl+F"] },
     Cmd { id: "dupes", group: 5, name: ("Gleiche Dateien suchen (Übersicht)", "Find equal files (overview)"), defaults: &[k(ch(b'D'))], lit: &["D"] },
 ];
 
@@ -213,7 +226,7 @@ pub fn translate(s: &Settings, k: Combo) -> Turn {
         }
         None if CMDS.iter().any(|c| c.defaults.contains(&k)) => silent,
         // Umschalt or Strg with a key of no action of its own goes as that key does (most
-        // actions take it as a variant: Umschalt+Entf deletes, Strg+R turns): switched off or
+        // actions take it as a variant: Umschalt+Entf deletes, Strg+H mirrors): switched off or
         // given away, it is so with them too
         None if k.ctrl || k.shift => match translate(s, Combo { ctrl: false, shift: false, ..k }) {
             // (the plain key itself: given to another action it turns into that one's key)
@@ -403,11 +416,17 @@ mod tests {
         let ctrl = Combo { vk: DEL, ctrl: true, shift: false };
         assert!(matches!(translate(&s, shift), Turn::Nothing | Turn::View(_)));
         assert!(matches!(translate(&s, ctrl), Turn::Nothing | Turn::View(_)));
-        // R given to another action: Strg+R no longer turns
+        // H given to another action: Strg+H no longer mirrors
+        let s = with(|s| {
+            s.keys.insert("flip".into(), vec![k(ch(b'Q'))]);
+        });
+        assert!(matches!(translate(&s, Combo { vk: ch(b'H'), ctrl: true, shift: false }), Turn::Nothing));
+        // (Strg+R is an action of its own: it stays when R is given away)
         let s = with(|s| {
             s.keys.insert("rotate".into(), vec![k(ch(b'Q'))]);
         });
-        assert!(matches!(translate(&s, Combo { vk: ch(b'R'), ctrl: true, shift: false }), Turn::Nothing));
+        let resize = Combo { vk: ch(b'R'), ctrl: true, shift: false };
+        assert!(matches!(translate(&s, resize), Turn::Key(c) if c == resize));
         // C given to "copy", crop on Strg+C: Umschalt+C crops no more
         let s = with(|s| {
             s.keys.insert("copy".into(), vec![k(ch(b'C'))]);

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, FILETIME, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic,
     FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, WIN32_FIND_DATAW,
 };
 
@@ -145,6 +145,52 @@ pub fn list_folder(dir: &Path, sort: Sort) -> Vec<Entry> {
     list_folder_whole(dir, sort).unwrap_or_else(|part| part)
 }
 
+/// Counts up when a folder with its subfolders is not wanted any more: reading it stops.
+pub static TREE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The files of a folder and of all folders in it (no hidden ones, no links to other places).
+/// The error: what was read of the folder itself broke off. None: not wanted any more.
+pub fn list_tree(dir: &Path, sort: Sort) -> Option<Result<Vec<Entry>, Vec<Entry>>> {
+    use std::os::windows::fs::MetadataExt;
+    use std::sync::atomic::Ordering;
+    let run = TREE.load(Ordering::Relaxed);
+    let mut out = match list_folder_whole(dir, sort) {
+        Ok(l) => l,
+        Err(l) => return Some(Err(l)),
+    };
+    let mut todo = vec![(dir.to_path_buf(), 0)];
+    while let Some((d, depth)) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if TREE.load(Ordering::Relaxed) != run {
+                return None;
+            }
+            // (on Windows this asks nothing of the disk: it came with the listing)
+            let Ok(m) = e.metadata() else { continue };
+            let skip = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_REPARSE_POINT.0;
+            if m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 == 0 || m.file_attributes() & skip != 0 {
+                continue;
+            }
+            let sub = e.path();
+            // (one that cannot be read is left out)
+            out.extend(list_folder(&sub, sort));
+            if depth < 20 {
+                todo.push((sub, depth + 1));
+            }
+        }
+        // a whole drive: enough is enough
+        if out.len() > 100_000 {
+            break;
+        }
+    }
+    sort_entries(&mut out, sort);
+    Some(Ok(out))
+}
+
+/// One folder, or with all folders in it.
+pub fn list_wanted(dir: &Path, sort: Sort, tree: bool) -> Option<Result<Vec<Entry>, Vec<Entry>>> {
+    if tree { list_tree(dir, sort) } else { Some(list_folder_whole(dir, sort)) }
+}
+
 /// The folder's list, or (as the error) what came before reading broke off: a network drive that
 /// hiccups mid-way, a folder that is gone. A part must not stand for the whole folder.
 pub fn list_folder_whole(dir: &Path, sort: Sort) -> Result<Vec<Entry>, Vec<Entry>> {
@@ -203,7 +249,29 @@ pub fn list_folder_whole(dir: &Path, sort: Sort) -> Result<Vec<Entry>, Vec<Entry
 
 pub fn sort_entries(v: &mut [Entry], sort: Sort) {
     match sort {
-        Sort::Name => v.sort_by(|a, b| util::cmp_logical(&a.name_w, &b.name_w)),
+        Sort::Name => {
+            v.sort_by(|a, b| util::cmp_logical(&a.name_w, &b.name_w));
+            // files of several folders: one folder after the other
+            let first = v.first().and_then(|e| e.path.parent());
+            if v.iter().any(|e| e.path.parent() != first) {
+                let mut dirs: Vec<PathBuf> = v.iter().filter_map(|e| e.path.parent()).collect::<std::collections::HashSet<_>>().into_iter().map(Path::to_path_buf).collect();
+                // (a folder's own files stand before those of the folders in it)
+                dirs.sort_by(|a, b| {
+                    let (mut a, mut b) = (a.components(), b.components());
+                    loop {
+                        match (a.next(), b.next()) {
+                            (None, None) => return std::cmp::Ordering::Equal,
+                            (None, _) => return std::cmp::Ordering::Less,
+                            (_, None) => return std::cmp::Ordering::Greater,
+                            (Some(x), Some(y)) if x == y => {}
+                            (Some(x), Some(y)) => return util::cmp_logical(&util::wide(Path::new(x.as_os_str())), &util::wide(Path::new(y.as_os_str()))),
+                        }
+                    }
+                });
+                let rank: std::collections::HashMap<&Path, usize> = dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
+                v.sort_by_key(|e| e.path.parent().and_then(|p| rank.get(p).copied()));
+            }
+        }
         Sort::Date => v.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| util::cmp_logical(&a.name_w, &b.name_w))),
         Sort::Size => v.sort_by(|a, b| a.size.cmp(&b.size).then_with(|| util::cmp_logical(&a.name_w, &b.name_w))),
     }
@@ -483,5 +551,20 @@ mod tests {
         b.resize(at + 4000, 1);
         assert_eq!(embedded_mp4(&b), Some(at));
         assert_eq!(embedded_mp4(&b[..at]), None);
+    }
+
+    #[test]
+    fn folders_in_the_folder_are_listed_one_after_the_other() {
+        let d = crate::util::test_dir("gimbo-tree");
+        for f in ["b.jpg", "a10.jpg", "a2.jpg", "Urlaub 10/z.jpg", "Urlaub 2/x.jpg", "Urlaub 2/tief/c.jpg", "Urlaub 2/note.xyz"] {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let l = list_tree(&d, Sort::Name).unwrap().unwrap();
+        let names: Vec<String> = l.iter().map(|e| e.path.strip_prefix(&d).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(names, ["a2.jpg", "a10.jpg", "b.jpg", "Urlaub 2/x.jpg", "Urlaub 2/tief/c.jpg", "Urlaub 10/z.jpg"]);
+        assert!(list_tree(&d.join("fehlt"), Sort::Name).unwrap().is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

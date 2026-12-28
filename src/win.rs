@@ -14,6 +14,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -748,6 +749,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 if let Some(a) = app() {
                     update_ui_size(a);
+                    a.hdr_changed();
                 }
             }
             WM_ENTERSIZEMOVE => MOVING.store(true, std::sync::atomic::Ordering::Relaxed),
@@ -763,6 +765,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 cover_screen(hwnd);
                             }
                             update_ui_size(a);
+                            a.hdr_changed();
                         }
                     }
                 }
@@ -770,8 +773,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_EXITSIZEMOVE => {
                 MOVING.store(false, std::sync::atomic::Ordering::Relaxed);
                 // (put back by key later, that is a change of screen again)
-                SCREEN.store(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize, std::sync::atomic::Ordering::Relaxed);
+                let m = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize;
+                let before = SCREEN.swap(m, std::sync::atomic::Ordering::Relaxed);
                 if let Some(a) = app() {
+                    if before != m {
+                        a.hdr_changed();
+                    }
                     a.user_sized = true;
                     a.first_media = false;
                     // moved to a screen with more or less room ("Auto")
@@ -887,7 +894,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_CHAR => {
                 if let Some(a) = app() {
-                    if let Some(c) = char::from_u32(wp.0 as u32) {
+                    // (an emoji comes in two halves)
+                    static HALF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let c = wp.0 as u32;
+                    let half = HALF.swap(if (0xD800..0xDC00).contains(&c) { c } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+                    let c = if half != 0 && (0xDC00..0xE000).contains(&c) { 0x10000 + ((half - 0xD800) << 10) + (c - 0xDC00) } else { c };
+                    if let Some(c) = char::from_u32(c) {
                         a.on_char(c);
                     }
                 }
@@ -902,6 +914,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 return LRESULT(0);
             }
             // the magnifier goes with the Alt key, also when that is let go in another window
+            // (the brightness of white may have been set meanwhile)
+            WM_SETFOCUS => {
+                if let Some(a) = app() {
+                    a.hdr_again();
+                }
+            }
             WM_KILLFOCUS => {
                 if let Some(a) = app() {
                     a.redraw();
@@ -1118,6 +1136,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 PostQuitMessage(0);
                 return LRESULT(0);
             }
+            crate::smtc::WM_MEDIA => {
+                if let Some(a) = app() {
+                    a.on_media(wp.0, lp.0);
+                }
+                return LRESULT(0);
+            }
             WM_COMMAND if (wp.0 >> 16) & 0xFFFF == crate::taskbar::THBN_CLICKED => {
                 if let Some(a) = app() {
                     a.on_taskbar_button(wp.0 & 0xFFFF);
@@ -1174,7 +1198,7 @@ fn nc_hit(hwnd: HWND, lp: LPARAM) -> u32 {
     }
     let (x, y) = (pt.x as f32 / s, pt.y as f32 / s);
     // modal layers own the whole window
-    if a.ui.menu.is_some() || a.ui.settings || a.ui.confirm.is_some() {
+    if a.ui.menu.is_some() || a.ui.settings || a.ui.asking() {
         return HTCLIENT;
     }
     match a.hit_at(x, y) {
@@ -1301,6 +1325,9 @@ fn patterns(kinds: &[media::Kind]) -> String {
 
 /// File (or folder) picker.
 pub fn open_dialog(hwnd: HWND, folder: bool) -> Option<PathBuf> {
+    if let Some(p) = test_folder().filter(|_| folder) {
+        return Some(p);
+    }
     use media::Kind::*;
     unsafe {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -1354,6 +1381,32 @@ pub fn save_dialog(hwnd: HWND, suggest: &Path) -> Option<PathBuf> {
         d.SetFileTypeIndex(idx).ok()?;
         // (for a name typed without one)
         d.SetDefaultExtension([w!("png"), w!("jpg"), w!("tif"), w!("bmp"), w!("jxr")][idx as usize - 1]).ok()?;
+        ask_name(&d, hwnd, suggest)
+    }
+}
+
+/// The same for one kind of file only: that of the name suggested.
+pub fn save_dialog_ext(hwnd: HWND, suggest: &Path) -> Option<PathBuf> {
+    if let Some(p) = test_folder() {
+        return Some(p.join(suggest.file_name()?));
+    }
+    unsafe {
+        let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let ext = util::ext_lower(suggest);
+        let (name, spec, ext) = (WStr::new(ext.to_ascii_uppercase()), WStr::new(format!("*.{ext}")), WStr::new(&ext));
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: name.p(), pszSpec: spec.p() }]).ok()?;
+        d.SetDefaultExtension(ext.p()).ok()?;
+        ask_name(&d, hwnd, suggest)
+    }
+}
+
+/// A test run asks nobody: the folder named by GIMBO_VIEWER_TEST_FOLDER.
+fn test_folder() -> Option<PathBuf> {
+    std::env::var_os("GIMBO_VIEWER_TEST_FOLDER").filter(|_| crate::settings::test_run()).map(PathBuf::from)
+}
+
+unsafe fn ask_name(d: &IFileSaveDialog, hwnd: HWND, suggest: &Path) -> Option<PathBuf> {
+    unsafe {
         if let Some(name) = suggest.file_name() {
             let n = WStr::new(name);
             d.SetFileName(n.p()).ok()?;
@@ -1396,17 +1449,97 @@ pub fn show_in_folder(path: &Path) {
 /// Into the recycle bin (undo possible), no dialogs; where there is no bin (USB stick, memory
 /// card, network drive) Windows asks before deleting for good.
 pub fn recycle(hwnd: HWND, path: &Path) -> bool {
-    let mut from = util::wide(path);
+    recycle_list(hwnd, &[path.to_path_buf()]) == Binned::Yes
+}
+
+/// Whether a file deleted there is gone for good: a network or USB drive has no recycle bin, and
+/// the one of a disk can be switched off in Windows (which then deletes without a word).
+pub fn no_bin(path: &Path) -> bool {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    static KNOWN: std::sync::Mutex<Vec<(PathBuf, bool, f64)>> = std::sync::Mutex::new(Vec::new());
+    let letter = |p: &Path| {
+        let s = p.to_string_lossy();
+        match s.strip_prefix(r"\\?\").unwrap_or(&s).as_bytes() {
+            [l, b':', ..] => Some(WStr::new(format!("{}:\\", *l as char))),
+            _ => None,
+        }
+    };
+    // (3: a disk built in; the bin of others is not there or not certain)
+    let disk = |p: &Path| letter(p).is_some_and(|r| unsafe { GetDriveTypeW(r.p()) } == 3);
+    if !disk(path) {
+        return true;
+    }
+    let dir = path.parent().unwrap_or(path);
+    let mut known = KNOWN.lock().unwrap();
+    let now = util::now();
+    known.retain(|k| now - k.2 < 5.0);
+    if let Some(k) = known.iter().find(|k| k.0 == dir) {
+        return k.1;
+    }
+    // (a folder may be a link to another drive)
+    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let off = !disk(&real) || unsafe {
+        let (mut root, mut name) = ([0u16; 1024], [0u16; 64]);
+        let guid = GetVolumePathNameW(WStr::new(&real).p(), &mut root)
+            .and_then(|()| GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut name))
+            .ok()
+            .map(|()| String::from_utf16_lossy(&name));
+        let guid = guid.as_deref().and_then(|g| Some(&g[g.find('{')?..=g.find('}')?])).unwrap_or("").to_string();
+        const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\";
+        const RULES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+        let on = |k, path: &str, name: &str| reg_u32(k, path, name).is_some_and(|v| v != 0);
+        on(HKEY_CURRENT_USER, &format!("{EXPLORER}{guid}"), "NukeOnDelete") || on(HKEY_CURRENT_USER, RULES, "NoRecycleFiles") || on(HKEY_LOCAL_MACHINE, RULES, "NoRecycleFiles")
+    };
+    known.push((dir.to_path_buf(), off, now));
+    off
+}
+
+fn reg_u32(key: HKEY, path: &str, name: &str) -> Option<u32> {
+    let (p, n) = (WStr::new(path), WStr::new(name));
+    let (mut v, mut len) = (0u32, 4u32);
+    unsafe { RegGetValueW(key, p.p(), n.p(), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut _), Some(&mut len)) }.is_ok().then_some(v)
+}
+
+/// The same for many files at once; one the player just let go of may take a moment longer.
+pub fn recycle_all(hwnd: HWND, files: &[PathBuf]) {
+    for wait in [0, 400] {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        let left: Vec<PathBuf> = files.iter().filter(|f| f.exists()).cloned().collect();
+        // (a "no" to Windows' question is an answer, not a failure)
+        if left.is_empty() || recycle_list(hwnd, &left) != Binned::Failed {
+            break;
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Binned {
+    Yes,
+    Declined,
+    Failed,
+}
+
+fn recycle_list(hwnd: HWND, files: &[PathBuf]) -> Binned {
+    // where there is no bin the window has asked already
+    let ask = if files.iter().all(|f| no_bin(f)) { FILEOPERATION_FLAGS(0) } else { FOF_WANTNUKEWARNING };
+    // each name ends with a zero, the list with another
+    let mut from: Vec<u16> = files.iter().flat_map(util::wide).collect();
     from.push(0);
     let mut op = SHFILEOPSTRUCTW {
         // the question lies in front of the window and holds it
         hwnd,
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI).0 as u16,
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | ask | FOF_SILENT | FOF_NOERRORUI).0 as u16,
         ..Default::default()
     };
-    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+    // (0x75: DE_OPCANCELLED)
+    match unsafe { SHFileOperationW(&mut op) } {
+        0 if !op.fAnyOperationsAborted.as_bool() => Binned::Yes,
+        0 | 0x75 => Binned::Declined,
+        e if e == ERROR_CANCELLED.0 as i32 => Binned::Declined,
+        _ => Binned::Failed,
+    }
 }
 
 // ---------------------------------------------------------------- clipboard

@@ -110,6 +110,11 @@ pub struct Gfx {
     pub lost: bool,
     /// drawing on the processor until the GPU is ready
     pub warp: bool,
+    /// a photo in full brightness under the drawing; whether this frame has one, and whether
+    /// it is on screen
+    below: Option<crate::hdr::Layer>,
+    below_on: bool,
+    below_shown: bool,
     /// new swap chain whose first frame is not on screen yet
     switch_pending: bool,
 }
@@ -157,6 +162,10 @@ pub struct Prepared {
 unsafe impl Send for Prepared {}
 
 impl Prepared {
+    #[cfg(test)]
+    pub fn context(&self) -> &ID2D1DeviceContext {
+        &self.ctx
+    }
     pub fn is_warp(&self) -> bool {
         self.warp
     }
@@ -278,6 +287,9 @@ impl Gfx {
                 alpha: 1.0,
                 lost: false,
                 warp,
+                below: None,
+                below_on: false,
+                below_shown: false,
                 switch_pending: false,
             };
             g.bind_target()?;
@@ -349,6 +361,14 @@ impl Gfx {
             if hr.is_err() {
                 self.lost = true;
             }
+            // (only now that the drawing covers its place)
+            if self.below_shown && !self.below_on {
+                self.below_shown = false;
+                if let Some(b) = &self.below {
+                    let _ = b.visual.SetContent(None);
+                    let _ = self.dcomp.Commit();
+                }
+            }
             if self.switch_pending {
                 // the new chain has its first frame: show it instead of the old one
                 self.switch_pending = false;
@@ -383,6 +403,8 @@ impl Gfx {
             self.ctx.SetTarget(None);
             self.target = None;
             self.d3d = p.d3d;
+            self.below = None;
+            (self.below_on, self.below_shown) = (false, false);
             self.swap = swap;
             self.factory = p.factory;
             self.ctx = p.ctx;
@@ -395,6 +417,81 @@ impl Gfx {
         }
         util::trace(&format!("auf GPU umgestellt in {:.1} ms", (util::now() - t) * 1000.0));
         Ok(())
+    }
+
+    /// A photo in full brightness, in a layer of its own under the drawing (which must stay
+    /// clear where it is to be seen).
+    pub fn draw_below(&mut self, j: &crate::hdr::Joined, full: (f32, f32), view: &Matrix3x2, back: [f32; 3]) -> Option<()> {
+        if self.below.is_none() {
+            self.below = Some(self.make_below().map_err(|e| util::trace(&format!("HDR-Ebene geht nicht: {}", e.message()))).ok()?);
+        }
+        let size = (self.px_w, self.px_h);
+        let dpi = 96.0 * self.scale;
+        let b = self.below.as_mut()?;
+        unsafe {
+            if b.size != size {
+                b.target = None;
+                b.swap.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)).ok()?;
+                b.size = size;
+            }
+            if b.target.as_ref().is_none_or(|t| {
+                let (mut x, mut y) = (0.0, 0.0);
+                t.GetDpi(&mut x, &mut y);
+                x != dpi
+            }) {
+                let surface: IDXGISurface = b.swap.GetBuffer(0).ok()?;
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                    dpiX: dpi,
+                    dpiY: dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                b.target = Some(self.ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props)).ok()?);
+            }
+            crate::hdr::draw(&self.ctx, b.target.as_ref()?, j, full, view, back, true).map_err(|e| util::trace(&format!("HDR-Bild geht nicht: {}", e.message()))).ok()?;
+            b.swap.Present(0, DXGI_PRESENT(0)).ok().ok()?;
+            if !self.below_shown {
+                b.visual.SetContent(&b.swap).ok()?;
+                self.dcomp.Commit().ok()?;
+                self.below_shown = true;
+            }
+        }
+        self.below_on = true;
+        Some(())
+    }
+
+    pub fn hide_below(&mut self) {
+        self.below_on = false;
+    }
+
+    fn make_below(&self) -> Result<crate::hdr::Layer> {
+        unsafe {
+            let dxgi: IDXGIDevice1 = self.d3d.cast()?;
+            let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: self.px_w,
+                Height: self.px_h,
+                Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                Flags: 0,
+                ..Default::default()
+            };
+            let swap = factory.CreateSwapChainForComposition(&dxgi, &desc, None)?;
+            swap.cast::<IDXGISwapChain3>()?.SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709)?;
+            // one visual holds both: the photo behind, the drawing in front
+            let (root, visual) = (self.dcomp.CreateVisual()?, self.dcomp.CreateVisual()?);
+            self._target.SetRoot(&root)?;
+            root.AddVisual(&self.visual, false, None)?;
+            root.AddVisual(&visual, false, &self.visual)?;
+            self.dcomp.Commit()?;
+            Ok(crate::hdr::Layer { swap, visual, target: None, size: (self.px_w, self.px_h) })
+        }
     }
 
     /// Removes the drawing from the composition while nothing of it is visible, so the video

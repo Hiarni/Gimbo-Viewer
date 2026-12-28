@@ -593,6 +593,38 @@ fn fast_jpeg(path: &Path, s: f64) -> Option<(Vec<u8>, u32, u32)> {
     Some((px, w as u32, h as u32))
 }
 
+/// A small JPEG inside another file, as BGRA.
+pub(crate) fn jpeg_pixels(b: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+    let read = |to: ColorSpace| {
+        let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(b), DecoderOptions::default().jpeg_set_out_colorspace(to).set_strict_mode(false));
+        d.decode_headers().ok()?;
+        let gray = d.input_colorspace()? == ColorSpace::Luma;
+        if gray != (to == ColorSpace::Luma) {
+            return None;
+        }
+        let (w, h) = d.output_dimensions()?;
+        // (a head that lies would ask for a GB)
+        if w * h > 24_000_000 {
+            return None;
+        }
+        let mut px = vec![0u8; d.output_buffer_size()?];
+        d.decode_into(&mut px).ok()?;
+        Some((px, w as u32, h as u32))
+    };
+    if let Some((px, w, h)) = read(ColorSpace::Luma) {
+        return (px.len() == w as usize * h as usize).then(|| (px.iter().flat_map(|v| [*v, *v, *v, 255]).collect(), w, h));
+    }
+    read(ColorSpace::BGRA).filter(|(px, w, h)| px.len() == *w as usize * *h as usize * 4)
+}
+
+/// Turned like the photo it belongs to.
+pub(crate) fn turned(px: Vec<u8>, w: u32, h: u32, o: u16) -> (Vec<u8>, u32, u32) {
+    if (2..=8).contains(&o) { rotate(&px, w, h, o) } else { (px, w, h) }
+}
+
 /// Turns BGRA pixels upright for an EXIF orientation (2–8), in tiles so the memory reads stay close.
 fn rotate(px: &[u8], w: u32, h: u32, o: u16) -> (Vec<u8>, u32, u32) {
     // straight into one buffer of the final size: no copies of the picture as words (a 200 MP

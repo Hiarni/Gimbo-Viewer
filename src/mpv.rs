@@ -172,6 +172,7 @@ struct RawEndFile {
 struct Api {
     create: unsafe extern "C" fn() -> H,
     initialize: unsafe extern "C" fn(H) -> c_int,
+    terminate_destroy: unsafe extern "C" fn(H),
     set_option_string: unsafe extern "C" fn(H, *const c_char, *const c_char) -> c_int,
     command: unsafe extern "C" fn(H, *const *const c_char) -> c_int,
     command_async: unsafe extern "C" fn(H, u64, *const *const c_char) -> c_int,
@@ -239,6 +240,7 @@ fn load() -> Result<Api, String> {
     let api = Api {
         create: f!("mpv_create"),
         initialize: f!("mpv_initialize"),
+        terminate_destroy: f!("mpv_terminate_destroy"),
         set_option_string: f!("mpv_set_option_string"),
         command: f!("mpv_command"),
         command_async: f!("mpv_command_async"),
@@ -332,6 +334,28 @@ unsafe extern "C" fn wakeup(ctx: *mut c_void) {
         unsafe {
             let _ = PostMessageW(Some(HWND(ctx)), crate::app::WM_MPV, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+/// A player for one piece of work: it ends with it, files it writes are complete then.
+pub struct Worker(Mpv);
+
+impl Worker {
+    pub fn new(options: &[(&str, String)]) -> Result<Worker, String> {
+        Mpv::create_headless(options).map(Worker)
+    }
+}
+
+impl std::ops::Deref for Worker {
+    type Target = Mpv;
+    fn deref(&self) -> &Mpv {
+        &self.0
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        unsafe { (self.0.api.terminate_destroy)(self.0.h) }
     }
 }
 

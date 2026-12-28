@@ -99,13 +99,15 @@ fn draw(dc: HDC, w: u32, h: u32, mut px: Vec<u8>, pw: i32, ph: i32) -> bool {
     }
 }
 
-/// Prints on the caller's thread (a worker's); whether it all went to the printer.
-pub fn run(what: What, to: Printer) -> bool {
+/// Prints on the caller's thread (a worker's); whether it all went to the printer (nothing: the
+/// printer's own dialog, where a PDF goes for instance, was cancelled).
+pub fn run(what: What, to: Printer) -> Option<bool> {
     run_to(what, to, None)
 }
 
 /// As `run`; with a file, what the printer would get goes there instead.
-fn run_to(what: What, to: Printer, file: Option<&Path>) -> bool {
+fn run_to(what: What, to: Printer, file: Option<&Path>) -> Option<bool> {
+    let mut cancelled = false;
     let dc = HDC(to.dc as *mut _);
     let ok = unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -121,14 +123,23 @@ fn run_to(what: What, to: Printer, file: Option<&Path>) -> bool {
             lpszOutput: file.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr())),
             ..Default::default()
         };
-        let page = |w: u32, h: u32, px: Vec<u8>| StartPage(dc) > 0 && draw(dc, w, h, px, pw, ph) && EndPage(dc) > 0;
+        // (the program ending waits as long as pages go out, see `finish_writing`)
+        let page = |w: u32, h: u32, px: Vec<u8>| {
+            util::going();
+            !util::STOP.load(std::sync::atomic::Ordering::Relaxed) && StartPage(dc) > 0 && draw(dc, w, h, px, pw, ph) && EndPage(dc) > 0
+        };
+        let mut start = || {
+            let ok = StartDocW(dc, &doc) > 0;
+            cancelled = !ok && windows::Win32::Foundation::GetLastError() == windows::Win32::Foundation::ERROR_CANCELLED;
+            ok
+        };
         match &what {
             What::Picture { path, rot, flip, color } => match crate::edit::upright_bgra(path, *rot, *flip, *color) {
-                Some((w, h, px)) => StartDocW(dc, &doc) > 0 && page(w, h, px) && EndDoc(dc) > 0,
+                Some((w, h, px)) => start() && page(w, h, px) && EndDoc(dc) > 0,
                 None => false,
             },
             What::Pdf(path) => match crate::pdf::Printing::open(path) {
-                Some(p) if StartDocW(dc, &doc) > 0 => {
+                Some(p) if start() => {
                     let (from, end) = to.pages.unwrap_or((1, u32::MAX));
                     // (300 dots an inch are plenty, and a page of 600 would take 130 MB)
                     let fine = GetDeviceCaps(Some(dc), LOGPIXELSX).max(1);
@@ -152,7 +163,7 @@ fn run_to(what: What, to: Printer, file: Option<&Path>) -> bool {
         }
         let _ = DeleteDC(dc);
     }
-    ok
+    if cancelled { None } else { Some(ok) }
 }
 
 #[cfg(test)]
@@ -185,7 +196,7 @@ mod tests {
             let pdf = f.extension().is_some_and(|e| e == "pdf");
             let what = if pdf { What::Pdf(f.into()) } else { What::Picture { path: f.into(), rot: 0, flip: false, color: true } };
             let out = dir.join(format!("{}.prn", util::file_name(f)));
-            assert!(run_to(what, Printer { dc: dc.0 as isize, pages: pdf.then_some((1, 2)) }, Some(&out)), "{}", f.display());
+            assert!(run_to(what, Printer { dc: dc.0 as isize, pages: pdf.then_some((1, 2)) }, Some(&out)) == Some(true), "{}", f.display());
             assert!(std::fs::metadata(&out).unwrap().len() > 10_000, "{}", out.display());
         }
     }

@@ -27,14 +27,30 @@ impl Lyrics {
 fn time(s: &str) -> Option<f64> {
     let mut t = 0.0;
     let mut n = 0;
-    for p in s.trim().split(':') {
-        // (written with a comma, or a colon before the hundredths, by some programs)
+    let mut parts: Vec<&str> = s.trim().split(':').take(4).collect();
+    // (some programs put a colon before the hundredths: 03:12:45; hours come with a fraction, or
+    // the last part would be a whole second of an hour-long song: 1:02:03)
+    let mut small = 0.0;
+    if let [m, _, x] = parts[..] {
+        if m.trim().len() == 2 && x.len() == 2 && x.bytes().all(|b| b.is_ascii_digit()) {
+            small = x.parse::<f64>().ok()? / 100.0;
+            parts.pop();
+        }
+    }
+    for p in parts {
+        // (written with a comma by some)
         let v: f64 = p.trim().replace(',', ".").parse().ok().filter(|v: &f64| *v >= 0.0 && v.is_finite())?;
         t = t * 60.0 + v;
         n += 1;
     }
-    (n >= 2 && n <= 3).then_some(t)
+    (n >= 2 && n <= 3).then_some(t + small)
 }
+
+/// What the head of an .lrc says ("[Chorus: Name]" belongs to the text).
+const HEADS: [&str; 14] = ["ar", "ti", "al", "au", "by", "re", "ve", "la", "lr", "length", "offset", "id", "tool", "encoding"];
+
+/// The longest text read.
+const MOST: usize = 1 << 20;
 
 /// An .lrc text, or a plain one.
 pub fn parse(text: &str) -> Option<Lyrics> {
@@ -42,7 +58,8 @@ pub fn parse(text: &str) -> Option<Lyrics> {
     let mut plain: Vec<String> = Vec::new();
     let mut offset = 0.0;
     for line in text.trim_start_matches('\u{FEFF}').lines() {
-        let mut rest = line.trim();
+        // (a file made to hold up the window: one line of a million brackets)
+        let mut rest = line.char_indices().nth(4000).map_or(line, |(i, _)| &line[..i]).trim();
         let mut times = Vec::new();
         let mut tag = false;
         while let Some((t, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
@@ -51,9 +68,9 @@ pub fn parse(text: &str) -> Option<Lyrics> {
                 if times.len() < 100 {
                     times.push(t);
                 }
-            } else if let Some((k, v)) = t.split_once(':').filter(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic())) {
+            } else if let Some((k, v)) = t.split_once(':').filter(|(k, _)| HEADS.contains(&k.trim().to_ascii_lowercase().as_str())) {
                 // (a plus shows the text sooner)
-                if k.eq_ignore_ascii_case("offset") {
+                if k.trim().eq_ignore_ascii_case("offset") {
                     offset = v.trim().parse::<f64>().unwrap_or(0.0) / 1000.0;
                 }
                 tag = true;
@@ -106,7 +123,7 @@ pub fn parse(text: &str) -> Option<Lyrics> {
 pub fn beside(song: &Path) -> Option<Lyrics> {
     let p = song.with_extension("lrc");
     let len = std::fs::metadata(&p).ok()?.len();
-    if len > 1 << 20 {
+    if len > MOST as u64 {
         return None;
     }
     parse(&crate::docs::decode_text(&std::fs::read(p).ok()?, false).0)
@@ -132,7 +149,7 @@ impl App {
         }
         let crate::mpv::Node::Map(m) = &self.play.meta_raw else { return };
         let text = m.iter().filter(|(k, _)| k.to_ascii_lowercase().contains("lyrics")).map(|(_, v)| v.str()).find(|t| !t.trim().is_empty());
-        let l = text.and_then(|t| parse(&t));
+        let l = text.filter(|t| t.len() <= MOST).and_then(|t| parse(&t));
         if l != self.lyrics {
             self.lyrics = l;
             self.ui.lyr_at = -1.0;
@@ -168,7 +185,8 @@ impl App {
     /// The text beside the cover; whether it still glides.
     pub fn draw_lyrics(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect) -> bool {
         let Some(l) = &self.lyrics else { return false };
-        let w = gfx::rw(&area);
+        // (in steps: pulling at the window's edge would lay out thousands of lines for each pixel)
+        let w = (gfx::rw(&area) / 16.0).floor() * 16.0;
         let now = l.at(self.play.time);
         // heights of all lines (long ones wrap): kept while width and text are the same
         let key = (w as u32, l.lines.len());
@@ -236,5 +254,30 @@ mod tests {
         assert_eq!(l.lines.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["[Refrain]", "La la", "", "Ende <3"]);
         assert_eq!(parse("  \n[ti:nur Kopf]\n"), None);
         assert_eq!(time("nan:3"), None);
+    }
+
+    #[test]
+    fn times_as_different_programs_write_them() {
+        let near = |s, t: f64| assert!((time(s).unwrap() - t).abs() < 1e-9, "{s}");
+        near("00:12:45", 12.45);
+        near("03:12.45", 192.45);
+        near("3:12", 192.0);
+        // with hours
+        near("1:02:03.4", 3723.4);
+        near("1:02:03", 3723.0);
+        assert_eq!(time("1:2:3:4"), None);
+    }
+
+    #[test]
+    fn only_a_head_of_an_lrc_is_left_out() {
+        let l = parse("[Chorus: Rihanna]\nLa\n[Verse 1: Eminem]\nLo\n[by:x]").unwrap();
+        assert_eq!(l.lines.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["[Chorus: Rihanna]", "La", "[Verse 1: Eminem]", "Lo"]);
+    }
+
+    #[test]
+    fn a_line_of_brackets_holds_nothing_up() {
+        let t = std::time::Instant::now();
+        assert!(parse(&"<".repeat(1 << 20)).is_some());
+        assert!(t.elapsed().as_millis() < 1000, "{:?}", t.elapsed());
     }
 }

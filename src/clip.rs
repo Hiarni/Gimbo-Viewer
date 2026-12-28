@@ -336,6 +336,10 @@ fn encode(src: &Path, dest: &Path, c: &Cut, how: &[(&str, String)]) -> Result<()
     }
     // (its end writes the rest of the file)
     drop(m);
+    // (the player does not tell when the drive was full)
+    if dest.parent().and_then(util::free_bytes).is_some_and(|b| b < 256 << 10) {
+        return Err(tx("Auf dem Laufwerk ist kein Platz mehr", "The drive is full").to_string());
+    }
     if std::fs::metadata(dest).is_ok_and(|m| m.len() > 100) { Ok(()) } else { Err(tx("Der Ausschnitt ließ sich nicht schreiben", "The piece could not be written").to_string()) }
 }
 

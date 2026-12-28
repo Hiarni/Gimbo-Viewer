@@ -689,6 +689,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 BeginPaint(hwnd, &mut ps);
                 let _ = EndPaint(hwnd, &ps);
                 if let Some(a) = app() {
+                    a.after_dialog();
                     a.paint();
                 }
                 return LRESULT(0);
@@ -1456,7 +1457,7 @@ pub fn recycle(hwnd: HWND, path: &Path) -> bool {
 /// the one of a disk can be switched off in Windows (which then deletes without a word).
 pub fn no_bin(path: &Path) -> bool {
     use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
-    static KNOWN: std::sync::Mutex<Vec<(PathBuf, bool, f64)>> = std::sync::Mutex::new(Vec::new());
+    static KNOWN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (bool, f64)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let letter = |p: &Path| {
         let s = p.to_string_lossy();
         match s.strip_prefix(r"\\?\").unwrap_or(&s).as_bytes() {
@@ -1470,12 +1471,11 @@ pub fn no_bin(path: &Path) -> bool {
         return true;
     }
     let dir = path.parent().unwrap_or(path);
-    let mut known = KNOWN.lock().unwrap();
     let now = util::now();
-    known.retain(|k| now - k.2 < 5.0);
-    if let Some(k) = known.iter().find(|k| k.0 == dir) {
-        return k.1;
+    if let Some(k) = KNOWN.lock().unwrap().get(dir).filter(|k| now - k.1 < 5.0) {
+        return k.0;
     }
+    // (asked without the lock: a disk asleep takes seconds to answer)
     // (a folder may be a link to another drive)
     let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let off = !disk(&real) || unsafe {
@@ -1490,7 +1490,9 @@ pub fn no_bin(path: &Path) -> bool {
         let on = |k, path: &str, name: &str| reg_u32(k, path, name).is_some_and(|v| v != 0);
         on(HKEY_CURRENT_USER, &format!("{EXPLORER}{guid}"), "NukeOnDelete") || on(HKEY_CURRENT_USER, RULES, "NoRecycleFiles") || on(HKEY_LOCAL_MACHINE, RULES, "NoRecycleFiles")
     };
-    known.push((dir.to_path_buf(), off, now));
+    let mut known = KNOWN.lock().unwrap();
+    known.retain(|_, k| now - k.1 < 5.0);
+    known.insert(dir.to_path_buf(), (off, now));
     off
 }
 

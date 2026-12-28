@@ -609,7 +609,7 @@ pub fn write_atomic(p: &Path, data: &[u8], synced: bool) -> bool {
 /// while it saves), it is written all the same.
 pub struct FilesLock(windows::Win32::Foundation::HANDLE);
 
-fn lock_files() -> Option<FilesLock> {
+pub fn lock_files() -> Option<FilesLock> {
     lock_files_within(2000)
 }
 

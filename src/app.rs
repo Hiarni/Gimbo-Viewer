@@ -75,7 +75,8 @@ pub enum Read {
     /// smaller copies: their folder, those made, those that failed and why
     Shrunk(PathBuf, Vec<(PathBuf, (u32, u32, u64))>, Vec<(PathBuf, String)>),
     /// whether everything went to the printer
-    Printed(bool),
+    /// nothing: cancelled in the printer's own dialog
+    Printed(Option<bool>),
     /// the song's text from the file beside it
     Lyrics(Option<crate::lyrics::Lyrics>),
     /// what the picture has for a screen with HDR
@@ -921,15 +922,25 @@ pub struct App {
     pub filing: u32,
     /// the window is gone, only what is being written is waited for: nothing is opened any more
     pub closing: bool,
+    /// the running audio filter has other gains than the ones it was made with
+    pub af_moved: std::cell::Cell<bool>,
+    /// a song ended while a dialog asks something: the next one waits for the answer
+    pub eof_waits: bool,
+    /// the film that begins next was paused before it was let go of
+    pub start_paused: bool,
+    /// raised when the list or the marks change (see `cull_counts`)
+    pub list_rev: u32,
+    pub marks_rev: u32,
+    pub counted: std::cell::Cell<crate::cull::Counted>,
     /// smaller copies being written, pages being printed
     pub working: u32,
     pub undo: Vec<crate::filing::Undo>,
     /// the one under way is the second try
     pub undo_tried: bool,
     /// the file the player let go of for that, and where it was
-    pub let_go: Option<(PathBuf, f64)>,
+    pub let_go: Option<(PathBuf, f64, bool)>,
     /// the place this file goes on from when shown next
-    pub back_at: Option<(PathBuf, f64)>,
+    pub back_at: Option<(PathBuf, f64, bool)>,
     pub list_dir: Option<PathBuf>,
     /// a folder that was opened and is still being read (or "|drop|<n>": dropped files)
     opening_dir: Option<PathBuf>,
@@ -1122,9 +1133,9 @@ pub struct App {
     /// when the info panel's file rows were last asked for
     pub rows_asked: Option<(PathBuf, f64)>,
     /// a turn being written into this file (one at a time)
-    turning: Option<PathBuf>,
+    pub turning: Option<PathBuf>,
     /// "Save as" still writing (the target)
-    saving_as: Option<PathBuf>,
+    pub saving_as: Option<PathBuf>,
     /// a name for "Save as" is looked for, or its dialog is open
     save_asking: bool,
     /// the newest Ctrl+C: an older copy that finishes later must not replace it
@@ -1371,6 +1382,12 @@ impl App {
             crop_mode: false,
             crop: None,
             closing: false,
+            af_moved: Default::default(),
+            eof_waits: false,
+            start_paused: false,
+            list_rev: 1,
+            marks_rev: 0,
+            counted: Default::default(),
             watch_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             watch_gone: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             watched: None,
@@ -1675,6 +1692,11 @@ impl App {
                 Read::Shrunk(dir, good, bad) => self.shrunk(&dir, &good, &bad),
                 Read::Printed(ok) => {
                     self.working = self.working.saturating_sub(1);
+                    let Some(ok) = ok else {
+                        self.ui.osd = None;
+                        self.redraw();
+                        return;
+                    };
                     if ok {
                         self.osd(tx("An den Drucker geschickt", "Sent to the printer"), '\u{E749}');
                     } else {
@@ -2136,7 +2158,7 @@ impl App {
                     let _ = SetTimer(Some(self.hwnd), TIMER_ARCHIVE, 61_000, None);
                 }
                 self.stop_watching();
-                self.list = list;
+                self.set_list(list);
                 self.idx = idx;
                 self.list_dir = None;
                 self.show_entry(first);
@@ -2976,7 +2998,7 @@ impl App {
         self.end_clicks();
         // a text or 3D model still being read is not wanted any more
         crate::docs::TEXT_WANTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.list = Vec::new();
+        self.set_list(Vec::new());
         self.list_dir = None;
         self.cur = Some(Cur {
             path: PathBuf::from(&url),
@@ -3020,7 +3042,7 @@ impl App {
             let e = media::Entry::new(path.clone(), Kind::Video, 0, 0);
             self.close_grid();
             self.archive = None;
-            self.list = vec![e.clone()];
+            self.set_list(vec![e.clone()]);
             self.idx = 0;
             self.list_dir = None;
             self.show_entry(e);
@@ -3051,7 +3073,7 @@ impl App {
             }
         }
         let entry = media::entry_for(&path);
-        self.list = vec![entry.clone()];
+        self.set_list(vec![entry.clone()]);
         self.idx = 0;
         self.list_dir = None;
         self.show_entry(entry);
@@ -3183,7 +3205,7 @@ impl App {
         if let Some(first) = list.first().cloned() {
             self.close_grid();
             self.archive = None;
-            self.list = list;
+            self.set_list(list);
             self.watch(&dir);
             self.list_dir = Some(dir);
             self.idx = 0;
@@ -3325,7 +3347,7 @@ impl App {
             if let Some(i) = found {
                 self.idx = i;
                 let chosen = self.grid_chosen();
-                self.list = list;
+                self.set_list(list);
                 self.grid_choose(chosen);
                 self.watch(&dir);
                 self.list_dir = Some(dir);
@@ -4604,8 +4626,9 @@ impl App {
 
     pub fn play_av(&mut self, url: String, still: bool) {
         // (let go of for a new name: it goes on where it was)
-        let at = self.back_at.take().filter(|(p, at)| *at > 0.0 && util::mpv_name(p) == url).map(|b| b.1);
-        self.play_from(url, still, at);
+        let back = self.back_at.take().filter(|b| util::mpv_name(&b.0) == url);
+        self.start_paused = back.as_ref().is_some_and(|b| b.2);
+        self.play_from(url, still, back.map(|b| b.1).filter(|at| *at > 0.0));
     }
 
     /// `at`: the place to start from, else the one remembered.
@@ -4659,6 +4682,8 @@ impl App {
         // a song's text beside it is no subtitle: the window shows it itself
         let song = self.cur.as_ref().is_some_and(|c| c.kind == Kind::Audio && c.url.is_none());
         m.set_str("sub-auto", if song { "no" } else { "fuzzy" });
+        // (gains moved since are known to the running filter only)
+        self.settle_af();
         m.set_str("aid", &pick(aid));
         m.set_str("sid", &pick(sid));
         // each file starts in time and with one subtitle (`play` is new too)
@@ -4676,8 +4701,9 @@ impl App {
         if !hold {
             self.held = None;
         }
-        m.set_flag("pause", hold);
-        self.play.paused = hold;
+        let paused = std::mem::take(&mut self.start_paused) || hold;
+        m.set_flag("pause", paused);
+        self.play.paused = paused;
         // errors count from the entry this load makes on (its id comes with the answer)
         self.mpv_loads += 1;
         // a DVD or Blu-ray (image or folder) plays through its own protocol
@@ -4901,6 +4927,8 @@ impl App {
             Event::VideoReconfig => self.update_video_visibility(),
             Event::AudioReconfig => {}
             Event::PlaybackRestart => {
+                // (a loop jumps back on its own)
+                self.settle_af();
                 // the video runs: now our own GPU device may start
                 self.start_gpu();
             }
@@ -5069,6 +5097,8 @@ impl App {
             if let Some(c) = &self.cur {
                 self.later.push(Later::Next(c.path.clone()));
             }
+        } else if next && !self.play.loop_file && self.dialog_open() {
+            self.eof_waits = true;
         } else if next && !self.play.loop_file {
             // the next file of the same kind in the folder
             let n = self.list.len();
@@ -5087,6 +5117,22 @@ impl App {
             }
         }
         self.redraw();
+    }
+
+    /// A dialog about this file: going on to the next one would close it, and what is typed would
+    /// be meant for that one. (The sound's stays open.)
+    fn dialog_open(&self) -> bool {
+        self.ui.confirm.is_some() || self.ui.sheet.as_ref().is_some_and(|s| !matches!(s, crate::sheet::Sheet::Sound))
+    }
+
+    /// Before a frame: the dialog is gone, what waited for it goes on.
+    pub fn after_dialog(&mut self) {
+        if self.eof_waits && !self.dialog_open() && self.filing == 0 {
+            self.eof_waits = false;
+            if self.mode == Mode::Player && self.play.eof {
+                self.on_eof();
+            }
+        }
     }
 
     /// Plays the short video of a live photo; at its end the picture comes back.
@@ -5124,6 +5170,7 @@ impl App {
         }
         let Some(m) = &self.mpv else { return };
         if self.play.eof {
+            self.settle_af();
             m.command(&["seek", "0", "absolute"]);
             m.set_flag("pause", false);
             return;
@@ -5151,6 +5198,7 @@ impl App {
     pub fn seek_rel(&mut self, secs: f64) {
         let Some(m) = &self.mpv else { return };
         // held down: jump to key frames, so every step shows a picture at once
+        self.settle_af();
         m.command_async(&["seek", &format!("{secs}"), "relative", if self.key_repeat { "keyframes" } else { "exact" }]);
         let t = (self.play.time + secs).clamp(0.0, self.play.duration.max(0.0));
         self.osd_text(format!("{} / {}", util::fmt_time(t), util::fmt_time(self.play.duration)), if secs < 0.0 { '\u{EB9E}' } else { '\u{EB9D}' });
@@ -5159,6 +5207,7 @@ impl App {
     pub fn seek_abs(&mut self, t: f64, exact: bool) {
         let Some(m) = &self.mpv else { return };
         self.play.time = t;
+        self.settle_af();
         m.command_async(&["seek", &format!("{t:.3}"), "absolute", if exact { "exact" } else { "keyframes" }]);
         self.redraw();
     }
@@ -5199,6 +5248,7 @@ impl App {
         self.boost = if v > 100.0 { v } else { 0.0 };
         if v > 100.0 && was > 100.0 {
             // only the gain changes: the filter stays, no gap in the sound (mpv keeps the order)
+            self.af_moved.set(true);
             m.command(&["af-command", "boost", "volume", &format!("{:.2}dB", boost_db(v)), "volume"]);
         } else if (v > 100.0) != (was > 100.0) {
             m.set_str("af", &self.af_now());
@@ -5258,6 +5308,13 @@ impl App {
     pub fn set_track(&mut self, kind: &str, id: i64) {
         let Some(m) = &self.mpv else { return };
         let prop = if kind == "sub" { "sid" } else { "aid" };
+        if kind == "audio" {
+            self.settle_af();
+        }
+        // (mpv does not take a track that is shown as the second)
+        if kind == "sub" && self.play.tracks.iter().any(|t| t.kind == "sub" && t.id == id && t.second) {
+            m.set_str("secondary-sid", "no");
+        }
         if id < 0 {
             m.set_str(prop, "no");
         } else {
@@ -5305,6 +5362,7 @@ impl App {
             (Some(a), None) if t > a + 0.3 => {
                 self.play.ab.1 = Some(t);
                 m.set_str("ab-loop-b", &format!("{t:.3}"));
+                self.settle_af();
                 m.command(&["seek", &format!("{a:.3}"), "absolute+exact"]);
                 format!("{} {} – {}", tx("Schleife", "Loop"), util::fmt_time(a), util::fmt_time(t))
             }
@@ -5633,6 +5691,7 @@ impl App {
         self.turning = None;
         match r {
             Ok(lossless) => {
+                self.mark_again(&path);
                 // pinned for comparing: the turn is in the file now, it is read again
                 if let Some(c) = self.compare.as_mut().filter(|c| c.path == path) {
                     (c.rot, c.flip, c.bmp, c.asked_again) = (0, false, None, false);
@@ -5811,6 +5870,7 @@ impl App {
                 }
                 // written over a file of the folder: what is held of it is old now; the one on
                 // screen is read again (without folder watching nobody else would)
+                self.mark_again(&dest);
                 self.pics.retain(|p| p.path != dest);
                 self.thumb_cache.retain(|(p, _), _| *p != dest);
                 if self.cur.as_ref().is_some_and(|c| c.url.is_none() && c.path.to_string_lossy().eq_ignore_ascii_case(&dest.to_string_lossy())) {
@@ -6060,7 +6120,7 @@ impl App {
         self.archive = None;
         let n = list.len();
         let first = list[0].clone();
-        self.list = list;
+        self.set_list(list);
         self.list_dir = None;
         // the folder open before must not take the list back when something changes there
         self.stop_watching();

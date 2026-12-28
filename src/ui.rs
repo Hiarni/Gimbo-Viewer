@@ -431,7 +431,7 @@ fn fmt_unix(secs: u64) -> String {
     crate::decode::fmt_filetime(secs * 10_000_000 + 116_444_736_000_000_000)
 }
 
-fn interp(mag: f32) -> D2D1_INTERPOLATION_MODE {
+pub fn interp(mag: f32) -> D2D1_INTERPOLATION_MODE {
     if mag >= 4.0 {
         D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
     } else if mag > 1.02 {
@@ -1485,7 +1485,7 @@ impl App {
             if hov {
                 g.fill_round(r, 6.0, hexa(0xFFFFFF, 0.06));
             }
-            if let Some(k) = self.marks.get(&e.path).copied() {
+            if let Some(k) = self.mark_of(&e.path) {
                 if !k {
                     g.fill_round(r, 6.0, hexa(0, 0.55));
                 }
@@ -2339,7 +2339,7 @@ impl App {
         for (i, r, cur) in slots {
             let e = self.list[i].clone();
             let hov = self.ui.hover == Hit::Strip(i);
-            let mark = self.marks.get(&e.path).copied();
+            let mark = self.mark_of(&e.path);
             let alpha = if mark == Some(false) { 0.3 } else if cur || hov { 1.0 } else { 0.62 };
             g.fill_round(r, 5.0, hexa(0x262A34, alpha));
             if let Some((b, bw, bh)) = self.thumb(&e.path, size_px) {
@@ -4295,6 +4295,9 @@ impl App {
         if self.ui.edit != 0 && !matches!(h, Hit::SettingsSearch | Hit::SizeField(_)) {
             self.commit_edit();
         }
+        if h != Hit::GridFind {
+            self.end_finding();
+        }
         unsafe {
             SetCapture(self.hwnd);
         }
@@ -4502,9 +4505,20 @@ impl App {
         }
     }
 
+    /// A click elsewhere: the keys are for the tiles again, what was searched for stays.
+    fn end_finding(&mut self) {
+        if let Some(gr) = self.grid.as_mut().filter(|gr| gr.finding) {
+            gr.finding = false;
+            self.redraw();
+        }
+    }
+
     pub fn on_rbutton_up(&mut self, x: f32, y: f32) {
         if self.ui.settings || self.ui.asking() {
             return;
+        }
+        if self.hit_at(x, y) != Hit::GridFind {
+            self.end_finding();
         }
         // a menu open already goes, with the areas it laid over the rest: what lies under it is meant
         if self.ui.menu.take().is_some() {
@@ -4649,7 +4663,7 @@ impl App {
 
     fn click(&mut self, h: Hit) {
         // (also a menu item, and a click beside an open menu that closes it)
-        if matches!(h, Hit::Grid(_) | Hit::GridOpen | Hit::Recent(_) | Hit::Strip(_) | Hit::Delete | Hit::UpdateButton | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SettingsClose | Hit::MenuItem(_) | Hit::MenuPart(..))
+        if matches!(h, Hit::Grid(_) | Hit::GridOpen | Hit::Recent(_) | Hit::Strip(_) | Hit::Delete | Hit::SheetOut | Hit::CullDone | Hit::UpdateButton | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SettingsClose | Hit::MenuItem(_) | Hit::MenuPart(..))
             || (h == Hit::Swallow && self.ui.menu.is_some())
         {
             self.ui.view_click = util::now();
@@ -4799,7 +4813,13 @@ impl App {
                 }
             }
             Hit::ConfirmNo => self.ui.confirm = None,
-            Hit::Sheet(n) => self.sheet_click(n),
+            Hit::Sheet(n) => {
+                self.sheet_click(n);
+                // (the second click of a double one is not for what lay behind the dialog)
+                if self.ui.sheet.is_none() {
+                    self.ui.view_click = util::now();
+                }
+            }
             Hit::SheetOut => self.close_sheet(),
             Hit::Keep => self.mark(true),
             Hit::Reject => self.mark(false),
@@ -5246,7 +5266,7 @@ impl App {
                 ic('\u{E8AC}', tx("Umbenennen", "Rename"), "F2", Action::Rename, has_file),
                 ic('\u{E8DE}', tx("In Ordner ablegen", "Put into a folder"), "Strg+M", Action::FileTo, has_file),
                 ic('\u{E749}', tx("Drucken", "Print"), "Strg+P", Action::Print, !grid && has_file && (self.mode == Mode::Picture || matches!(self.doc, Some(Doc::Pdf(_))))),
-                ic('\u{E74D}', if self.cur.as_ref().is_some_and(|c| win::no_bin(&c.path)) { tx("Endgültig löschen", "Delete for good") } else { tx("In den Papierkorb", "Move to recycle bin") }, "Entf", Action::Delete, has_file),
+                ic('\u{E74D}', if self.target().is_some_and(|p| win::no_bin(&p)) { tx("Endgültig löschen", "Delete for good") } else { tx("In den Papierkorb", "Move to recycle bin") }, "Entf", Action::Delete, has_file),
             ];
             items.push(MenuItem { row: Row::Icons(row), ..MenuItem::new(' ', "", "", Action::Nothing) });
             seps.push(items.len());
@@ -5307,7 +5327,7 @@ impl App {
             add(&mut items, '\u{E944}', "Bild in Bild", "Picture in picture", "Strg+P", Action::Pip, true, Some(true));
         }
         seps.push(items.len());
-        if self.list.len() > 1 && has_file {
+        if (self.list.len() > 1 || self.culling()) && has_file {
             add(&mut items, '\u{E762}', "Aussortieren", "Sort out", "V X", Action::Cull, true, Some(self.culling()));
         }
         if self.mode != Mode::Start && pic {

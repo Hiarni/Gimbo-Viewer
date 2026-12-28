@@ -155,6 +155,7 @@ impl App {
         if let Some(m) = &self.mpv {
             match gains(self.s.eq, &self.s.eq_bands) {
                 Some(g) if was_on => {
+                    self.af_moved.set(true);
                     for (i, g) in g.iter().enumerate() {
                         m.command(&["af-command", "eq", "gain", &g.to_string(), &format!("equalizer@b{i}")]);
                     }
@@ -163,6 +164,14 @@ impl App {
             }
         }
         self.redraw();
+    }
+
+    /// Gains given to the running filter are lost whenever mpv builds it anew: at each seek and for
+    /// the next file. Then, with the sound broken off anyway, it is told the whole filter.
+    pub fn settle_af(&self) {
+        if let Some(m) = self.mpv.as_ref().filter(|_| self.af_moved.take()) {
+            m.set_str("af", &self.af_now());
+        }
     }
 
     /// The audio filters as they should be now.

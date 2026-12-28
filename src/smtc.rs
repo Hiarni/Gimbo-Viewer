@@ -225,7 +225,8 @@ impl App {
 
     /// The song's cover for Windows (none: it has none).
     pub fn media_cover(&mut self, t: Option<&crate::thumbs::Thumb>) {
-        self.smtc_cover = t.filter(|_| self.s.media_keys).map(|t| (t.w, t.h, t.pixels.clone()));
+        // (kept also while Windows is not told: it may be switched on within the song)
+        self.smtc_cover = t.map(|t| (t.w, t.h, t.pixels.clone()));
         if let (Some(m), Some((w, h, px))) = (&self.smtc, &self.smtc_cover)
             && m.shown.is_some()
         {

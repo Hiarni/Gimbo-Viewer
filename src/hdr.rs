@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
@@ -157,8 +158,17 @@ unsafe fn white_level(mon: HMONITOR) -> Option<f32> {
 
 // ---------------------------------------------------------------- the file
 
+static WANTED: AtomicU64 = AtomicU64::new(0);
+
 /// What a file has for a screen with HDR.
-pub fn look(path: &Path, hwnd: HWND) -> Option<(More, Screen)> {
+/// `nth`: asked for by `load_hdr`; once another picture is shown this one is not wanted any more.
+pub fn look(path: &Path, hwnd: HWND, nth: u64) -> Option<(More, Screen)> {
+    let wanted = || WANTED.load(Ordering::Relaxed) == nth;
+    // (leafing through: only the picture one stays at reads its file a second time)
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    if !wanted() {
+        return None;
+    }
     let s = screen(hwnd)?;
     let t = util::now();
     unsafe {
@@ -167,7 +177,7 @@ pub fn look(path: &Path, hwnd: HWND) -> Option<(More, Screen)> {
     let more = match util::ext_lower(path).as_str() {
         "jpg" | "jpeg" | "jpe" | "jfif" => {
             let b = std::fs::read(path).ok()?;
-            let (at, how) = find_gain(&b)?;
+            let (at, how) = find_gain(&b).filter(|_| wanted())?;
             let (px, w, h) = crate::decode::jpeg_pixels(&b[at..])?;
             let (px, w, h) = crate::decode::turned(px, w, h, crate::decode::file_orientation(path).unwrap_or(1));
             More::Gain(Gain { w, h, px, how })
@@ -454,7 +464,7 @@ fn linear(v: f32) -> f32 {
 }
 
 /// Draws it into `target` (16 bit, linear) with the view's transform.
-pub fn draw(ctx: &ID2D1DeviceContext, target: &ID2D1Bitmap1, j: &Joined, full: (f32, f32), view: &Matrix3x2, back: [f32; 3], fine: bool) -> Result<()> {
+pub fn draw(ctx: &ID2D1DeviceContext, target: &ID2D1Bitmap1, j: &Joined, full: (f32, f32), view: &Matrix3x2, back: [f32; 3], how: D2D1_INTERPOLATION_MODE) -> Result<()> {
     unsafe {
         let before = ctx.GetTarget().ok();
         let rules = ctx.GetRenderingControls();
@@ -469,7 +479,6 @@ pub fn draw(ctx: &ID2D1DeviceContext, target: &ID2D1Bitmap1, j: &Joined, full: (
         ctx.GetDpi(&mut dx, &mut dy);
         let s = Matrix3x2 { M11: full.0 / j.w * dx / 96.0, M12: 0.0, M21: 0.0, M22: full.1 / j.h * dy / 96.0, M31: 0.0, M32: 0.0 };
         ctx.SetTransform(&(s * *view));
-        let how = if fine { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC } else { D2D1_INTERPOLATION_MODE_LINEAR };
         ctx.DrawImage(&j.out, None, None, how, D2D1_COMPOSITE_MODE_BOUNDED_SOURCE_COPY);
         ctx.SetTransform(&Matrix3x2::identity());
         let r = ctx.EndDraw(None, None);
@@ -500,12 +509,13 @@ impl App {
     /// a screen with HDR on.
     pub fn load_hdr(&mut self) {
         self.hdr = None;
+        let nth = WANTED.fetch_add(1, Ordering::Relaxed) + 1;
         let Some(cur) = self.cur.clone().filter(|c| c.kind == crate::media::Kind::Image && c.url.is_none()) else { return };
         if !self.s.hdr_photos || self.mode != Mode::Picture || plain_screen(self.hwnd) {
             return;
         }
         let hwnd = self.hwnd.0 as isize;
-        self.read_in_background(&cur.path, move |p| Read::Hdr(look(p, HWND(hwnd as *mut _))));
+        self.read_in_background(&cur.path, move |p| Read::Hdr(look(p, HWND(hwnd as *mut _), nth)));
     }
 
     pub fn take_hdr(&mut self, f: Option<(More, Screen)>) {
@@ -540,6 +550,8 @@ impl App {
     pub fn draw_hdr(&mut self, g: &mut crate::gfx::Gfx) -> bool {
         let on = self.mode == Mode::Picture && self.grid.is_none() && self.compare.is_none() && !g.warp;
         let bmp = self.cur_pic().and_then(|p| p.bmp.clone().filter(|_| p.opaque).map(|b| (b, p.full_w as f32, p.full_h as f32)));
+        // (large, its pixels are as clear as without HDR)
+        let how = crate::ui::interp(self.cur_pic().map_or(1.0, |p| self.scale * g.scale * p.full_w as f32 / p.w.max(1) as f32));
         let (view, back) = (self.view_matrix(), self.bg());
         let done = (|| {
             let (bmp, fw, fh) = bmp.filter(|_| on)?;
@@ -562,7 +574,7 @@ impl App {
             }
             let unit = h.screen.white / 80.0;
             let back = [back.r, back.g, back.b].map(|v| linear(v) * unit);
-            g.draw_below(&h.joined.as_ref()?.1, (fw, fh), &view, back)
+            g.draw_below(&h.joined.as_ref()?.1, (fw, fh), &view, back, how)
         })()
         .is_some();
         if !done {
@@ -633,7 +645,7 @@ mod tests {
             let read = ctx.CreateBitmap(size, None, 0, &bits(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)).unwrap();
             for s in [Screen { peak: 1000.0, white: 200.0 }, Screen { peak: 400.0, white: 200.0 }, Screen { peak: 200.0, white: 200.0 }] {
                 let j = join(ctx, &bmp, &Gain { w: 32, h: 16, px: px.clone(), how }, s).unwrap();
-                draw(ctx, &target, &j, (w as f32 * 0.8, h as f32 * 0.8), &Matrix3x2::identity(), [0.0; 3], false).unwrap();
+                draw(ctx, &target, &j, (w as f32 * 0.8, h as f32 * 0.8), &Matrix3x2::identity(), [0.0; 3], D2D1_INTERPOLATION_MODE_LINEAR).unwrap();
                 read.CopyFromBitmap(None, &target, None).unwrap();
                 let m = read.Map(D2D1_MAP_OPTIONS_READ).unwrap();
                 for (x, y) in [(3usize, 4usize), (20, 9), (44, 20), (60, 30)] {

@@ -159,8 +159,23 @@ pub fn list_tree(dir: &Path, sort: Sort) -> Option<Result<Vec<Entry>, Vec<Entry>
         Err(l) => return Some(Err(l)),
     };
     let mut todo = vec![(dir.to_path_buf(), 0)];
+    let mut broken = false;
+    // (a folder one may not read, or gone since, is left out; any other trouble is the drive's, and
+    // a part of the list must not stand for all of it)
+    let trouble = |e: &std::io::Error| !matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound);
     while let Some((d, depth)) = todo.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+        let files = match std::fs::read_dir(&d) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                broken |= trouble(&e);
+                None
+            }
+        };
+        for e in files.into_iter().flatten() {
+            let Ok(e) = e else {
+                broken = true;
+                break;
+            };
             if TREE.load(Ordering::Relaxed) != run {
                 return None;
             }
@@ -171,8 +186,13 @@ pub fn list_tree(dir: &Path, sort: Sort) -> Option<Result<Vec<Entry>, Vec<Entry>
                 continue;
             }
             let sub = e.path();
-            // (one that cannot be read is left out)
-            out.extend(list_folder(&sub, sort));
+            match list_folder_whole(&sub, sort) {
+                Ok(l) => out.extend(l),
+                Err(l) => {
+                    out.extend(l);
+                    broken |= std::fs::read_dir(&sub).err().is_none_or(|e| trouble(&e));
+                }
+            }
             if depth < 20 {
                 todo.push((sub, depth + 1));
             }
@@ -183,7 +203,9 @@ pub fn list_tree(dir: &Path, sort: Sort) -> Option<Result<Vec<Entry>, Vec<Entry>
         }
     }
     sort_entries(&mut out, sort);
-    Some(Ok(out))
+    // (the drive gone altogether: everything in it is "not found")
+    broken |= !dir.is_dir();
+    Some(if broken { Err(out) } else { Ok(out) })
 }
 
 /// One folder, or with all folders in it.

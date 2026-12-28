@@ -281,10 +281,16 @@ pub fn shrink_names(files: &[PathBuf], dir: &Path, format: u8) -> Vec<PathBuf> {
 /// Writes the smaller copy to `dest`; gives width, height and bytes.
 /// A limit in kilobytes is kept by the quality first, then by a smaller picture.
 pub fn shrink(src: &Path, dest: &Path, rot: u8, flip: bool, s: Shrink) -> Result<(u32, u32, u64), String> {
+    shrink_new(src, dest, rot, flip, s).map(|r| r.1)
+}
+
+/// The same, with the name it has: taken meanwhile (by another window), it gets the next free
+/// one, nothing is written over.
+pub fn shrink_new(src: &Path, dest: &Path, rot: u8, flip: bool, s: Shrink) -> Result<(PathBuf, (u32, u32, u64)), String> {
     let ext = util::ext_lower(dest);
     // (no picture's name until it is whole)
-    let tmp = dest.with_extension(format!("{ext}.gimbo-tmp"));
-    let r = shrink_to(src, &tmp, &ext, rot, flip, s).and_then(|r| swap_in(&tmp, dest).map(|_| r));
+    let tmp = dest.with_extension(format!("{ext}.{}.gimbo-tmp", std::process::id()));
+    let r = shrink_to(src, &tmp, &ext, rot, flip, s).and_then(|r| Ok((crate::filing::put_new(&tmp, dest)?, r)));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -635,10 +641,17 @@ mod tests {
         assert_eq!((r.0, r.1), (200, 300));
         // the limit holds, for a JPEG and for a PNG
         for (ext, f) in [("jpg", 1), ("png", 2)] {
+            let _ = std::fs::remove_file(d.join(format!("klein.{ext}")));
             let r = shrink(&src, &d.join(format!("klein.{ext}")), 0, false, s(600, 30, f)).unwrap();
             assert!(r.2 <= 30_000 && r.2 > 10_000, "{r:?}");
         }
         // no half file is left, neither of a good nor of a failed one
+        // the name is taken since it was chosen: that file stays, the copy gets the next one
+        std::fs::write(d.join("frei.jpg"), "fremd").unwrap();
+        let r = shrink_new(&src, &d.join("frei.jpg"), 0, false, s(100, 0, 1)).unwrap();
+        assert_eq!(r.0, d.join("frei (2).jpg"));
+        assert_eq!(std::fs::read(d.join("frei.jpg")).unwrap(), b"fremd");
+        assert!(!std::fs::read_dir(&d).unwrap().flatten().any(|f| f.path().extension().is_some_and(|e| e == "gimbo-tmp")));
         assert!(shrink(&d.join("fehlt.png"), &d.join("x.png"), 0, false, s(100, 0, 0)).is_err());
         assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("gimbo-tmp")));
         let _ = std::fs::remove_dir_all(&d);

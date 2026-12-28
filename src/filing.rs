@@ -304,6 +304,11 @@ fn free_name(dir: &Path, name: &Path, put: impl Fn(&Path) -> windows::core::Resu
     Err(tx("kein freier Name", "no free name").into())
 }
 
+/// A file just made gets its name, or the next free one.
+pub fn put_new(tmp: &Path, to: &Path) -> Result<PathBuf, String> {
+    free_name(to.parent().unwrap_or(to), Path::new(to.file_name().unwrap_or_default()), |to| move_raw(tmp, to))
+}
+
 fn into(f: &Path, dir: &Path, mv: bool) -> Result<PathBuf, String> {
     let name = Path::new(f.file_name().ok_or_else(|| tx("kein Dateiname", "no file name").to_string())?);
     if !dir.is_dir() {

@@ -19,20 +19,57 @@ fn marks_path() -> PathBuf {
     util::config_dir().join("sorting.txt")
 }
 
-pub type Marks = BTreeMap<PathBuf, bool>;
+/// Keep or not, and which file was meant: a camera calls its pictures IMG_0001 again on the next
+/// card, and those have nobody's mark.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Mark {
+    pub keep: bool,
+    size: u64,
+    mtime: u64,
+}
 
+impl Mark {
+    fn of(keep: bool, e: &media::Entry) -> Mark {
+        Mark { keep, size: e.size, mtime: e.mtime }
+    }
+
+    /// (a FAT drive counts in steps of two seconds, and by the clock on the wall)
+    fn fits(&self, e: &media::Entry) -> bool {
+        const S: u64 = 10_000_000;
+        let d = self.mtime.abs_diff(e.mtime);
+        self.size == e.size && (d <= 2 * S || d.abs_diff(3600 * S) <= 2 * S)
+    }
+}
+
+pub type Marks = BTreeMap<PathBuf, Mark>;
+
+/// "+size time path", or with a minus.
 fn parse_marks(text: &str) -> Marks {
     text.lines()
-        .filter_map(|l| match l.split_at_checked(1)? {
-            ("+", p) if !p.is_empty() => Some((PathBuf::from(p), true)),
-            ("-", p) if !p.is_empty() => Some((PathBuf::from(p), false)),
-            _ => None,
+        .filter_map(|l| {
+            let (k, rest) = l.split_at_checked(1)?;
+            let keep = match k {
+                "+" => true,
+                "-" => false,
+                _ => return None,
+            };
+            let mut p = rest.splitn(3, ' ');
+            let (size, mtime) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+            Some((PathBuf::from(p.next().filter(|p| !p.is_empty())?), Mark { keep, size, mtime }))
         })
         .collect()
 }
 
 fn write_marks(m: &Marks) -> String {
-    m.iter().filter_map(|(p, k)| Some(format!("{}{}\n", if *k { '+' } else { '-' }, p.to_str()?))).collect()
+    m.iter().filter_map(|(p, k)| Some(format!("{}{} {} {}\n", if k.keep { '+' } else { '-' }, k.size, k.mtime, p.to_str()?))).collect()
+}
+
+/// The counts of the frame before, and what they were made of: the list and the marks.
+#[derive(Clone, Copy, Default)]
+pub struct Counted {
+    key: (usize, usize, u32, u32),
+    keep: usize,
+    bad: usize,
 }
 
 pub fn load_marks() -> Marks {
@@ -62,9 +99,12 @@ fn merge_marks(file: Marks, known: &Marks, now: &Marks) -> Marks {
 
 impl App {
     pub fn save_marks(&mut self) {
+        self.marks_rev += 1;
         if settings::test_run() {
             return;
         }
+        // (the marks of a window that writes at the same moment would be lost)
+        let _lock = settings::lock_files();
         let Some(file) = read_marks() else { return };
         let mut all = merge_marks(file, &self.marks_known, &self.marks);
         let ok = if all.is_empty() {
@@ -80,23 +120,68 @@ impl App {
         }
     }
 
-    /// Kept, sorted out and not marked, of the files listed now.
-    pub fn cull_counts(&self) -> (usize, usize, usize) {
-        let (mut keep, mut bad) = (0, 0);
-        if !self.marks.is_empty() {
-            for e in &self.list {
-                match self.marks.get(&e.path) {
-                    Some(true) => keep += 1,
-                    Some(false) => bad += 1,
-                    None => {}
-                }
+    /// The files listed now. A mark whose file is another one since (a new one of that name) goes.
+    pub fn set_list(&mut self, list: Vec<media::Entry>) {
+        self.list = list;
+        self.list_rev += 1;
+        self.check_marks();
+    }
+
+    pub fn check_marks(&mut self) {
+        if self.marks.is_empty() {
+            return;
+        }
+        let odd: Vec<PathBuf> = self.list.iter().filter(|e| self.marks.get(&e.path).is_some_and(|m| !m.fits(e))).map(|e| e.path.clone()).collect();
+        let mut dropped = false;
+        for p in odd {
+            // (a list read before this window saved the file itself says the old: asked once more)
+            let own = self.turning.as_ref() == Some(&p) || self.saving_as.as_ref() == Some(&p);
+            if !own && std::fs::metadata(&p).is_ok() && !self.marks[&p].fits(&media::entry_for(&p)) {
+                self.marks.remove(&p);
+                dropped = true;
             }
         }
-        (keep, bad, self.list.len() - keep - bad)
+        if dropped {
+            self.save_marks();
+        }
+    }
+
+    /// This window wrote the file anew (turned, saved over): its mark stays.
+    pub fn mark_again(&mut self, p: &Path) {
+        if let Some(m) = self.marks.get_mut(p) {
+            *m = Mark::of(m.keep, &media::entry_for(p));
+            self.save_marks();
+        }
+    }
+
+    pub fn mark_of(&self, p: &Path) -> Option<bool> {
+        self.marks.get(p).map(|m| m.keep)
+    }
+
+    /// Kept, sorted out and not marked, of the files listed now. (Asked in every frame: counted
+    /// again only when the list or a mark changed.)
+    pub fn cull_counts(&self) -> (usize, usize, usize) {
+        let key = (self.list.as_ptr() as usize, self.list.len(), self.list_rev, self.marks_rev);
+        let mut c = self.counted.get();
+        if c.key != key {
+            c = Counted { key, ..Default::default() };
+            if !self.marks.is_empty() {
+                for e in &self.list {
+                    match self.mark_of(&e.path) {
+                        Some(true) => c.keep += 1,
+                        Some(false) => c.bad += 1,
+                        None => {}
+                    }
+                }
+            }
+            self.counted.set(c);
+        }
+        (c.keep, c.bad, self.list.len() - c.keep - c.bad)
     }
 
     pub fn culling(&self) -> bool {
-        self.list.len() > 1 && (self.cull_on || (!self.marks.is_empty() && self.list.iter().any(|e| self.marks.contains_key(&e.path))))
+        let (keep, bad, _) = self.cull_counts();
+        keep + bad > 0 || (self.cull_on && self.list.len() > 1)
     }
 
     /// The menu's "Sort out": shows its buttons, takes them away again, or comes to the end.
@@ -113,18 +198,19 @@ impl App {
     /// V and X: the mark, taken back by the same key; then on to the next file.
     pub fn mark(&mut self, keep: bool) {
         let Some(p) = self.target() else { return };
-        if self.key_repeat || self.in_archive(&p) || !self.list.iter().any(|e| e.path == p) {
+        if self.key_repeat || self.in_archive(&p) {
             return;
         }
+        let Some(new) = self.list.iter().find(|e| e.path == p).map(|e| Mark::of(keep, e)) else { return };
         self.cull_on = true;
         // the controls with the count come up, also without the mouse
         self.ui.last_move = util::now();
         self.arm_timer();
-        if self.marks.get(&p) == Some(&keep) {
+        if self.mark_of(&p) == Some(keep) {
             self.marks.remove(&p);
             self.osd(tx("Markierung weg", "Mark removed"), '\u{E7A7}');
         } else {
-            self.marks.insert(p, keep);
+            self.marks.insert(p, new);
             self.osd(if keep { tx("Behalten", "Kept") } else { tx("Aussortiert", "Sorted out") }, if keep { '\u{E73E}' } else { '\u{E711}' });
             if self.s.cull_next {
                 self.after_mark();
@@ -154,7 +240,7 @@ impl App {
     }
 
     pub fn finish_cull(&mut self, bad_to: Option<PathBuf>, good: u8, good_to: Option<PathBuf>) {
-        let of = |keep: bool| self.list.iter().filter(|e| self.marks.get(&e.path) == Some(&keep)).map(|e| e.path.clone()).collect::<Vec<_>>();
+        let of = |keep: bool| self.list.iter().filter(|e| self.mark_of(&e.path) == Some(keep)).map(|e| e.path.clone()).collect::<Vec<_>>();
         let (kept, bad) = (of(true), of(false));
         let all: Vec<PathBuf> = kept.iter().chain(&bad).cloned().collect();
         for d in [&bad_to, &good_to].into_iter().flatten() {
@@ -180,7 +266,9 @@ impl App {
 
     /// Whether a file sorted out would be gone for good, not in the recycle bin.
     pub fn bad_without_bin(&self) -> bool {
-        self.list.iter().any(|e| self.marks.get(&e.path) == Some(&false) && win::no_bin(&e.path))
+        // (one file of each folder tells)
+        let mut dirs = HashSet::new();
+        self.list.iter().any(|e| self.mark_of(&e.path) == Some(false) && dirs.insert(e.path.parent()) && win::no_bin(&e.path))
     }
 
     /// Count and "Done" at the top, "Keep" and "Reject" above the lower bar.
@@ -222,7 +310,7 @@ impl App {
             reg.push((b, Hit::CullDone));
         }
         // the two buttons
-        let mark = self.target().and_then(|p| self.marks.get(&p).copied());
+        let mark = self.target().and_then(|p| self.mark_of(&p));
         let labels = [(tx("Behalten", "Keep"), "V", '\u{E73E}', Hit::Keep, mark == Some(true)), (tx("Weg", "Reject"), "X", '\u{E711}', Hit::Reject, mark == Some(false))];
         let bw: Vec<f32> = labels.iter().map(|l| 40.0 + g.measure(l.0, Font::Ui) + 8.0 + g.measure(&crate::keys::shown(&self.s, l.1), Font::Ui) + 14.0).collect();
         let w = bw[0] + bw[1] + 10.0 + 24.0;
@@ -281,9 +369,9 @@ impl App {
             if let Some(c) = &cur {
                 if self.mode == Mode::Player {
                     let at = if self.play.eof || self.play.still { 0.0 } else { self.play.time };
-                    self.let_go = Some((c.clone(), at));
+                    self.let_go = Some((c.clone(), at, self.play.paused && !self.play.eof));
                 } else if self.mode == Mode::Doc {
-                    self.let_go = Some((c.clone(), 0.0));
+                    self.let_go = Some((c.clone(), 0.0, false));
                 }
             }
             self.free_current();
@@ -371,10 +459,10 @@ impl App {
             self.taken_away(&gone, false);
         }
         // let go of, but still here (it did not work, or it has another name): shown again
-        if let Some((p, at)) = let_go {
+        if let Some((p, at, paused)) = let_go {
             let now = done.iter().filter(|d| matches!(d.what, What::Rename(_) | What::Back(_))).flat_map(|d| &d.files).find(|f| f.0 == p).map(|f| f.1.clone()).unwrap_or(p);
             if let Some(i) = self.list.iter().position(|e| e.path == now).filter(|_| self.cur.as_ref().is_some_and(|c| c.path == now)) {
-                self.back_at = Some((now, at));
+                self.back_at = Some((now, at, paused));
                 self.hold_next(i);
                 self.go_to(i);
             }
@@ -466,6 +554,15 @@ impl App {
             c.path = to.to_path_buf();
             c.name = util::file_name(to);
         }
+        // (of equal files it still equals the others)
+        if let Some(gr) = &mut self.grid {
+            if let Some(s) = gr.searched.remove(from) {
+                gr.searched.insert(to.to_path_buf(), s);
+            }
+            for p in gr.dupes.iter_mut().flatten().flatten().filter(|p| *p == from) {
+                *p = to.to_path_buf();
+            }
+        }
         let chosen = self.grid_chosen().map(|p| if p == from { to.to_path_buf() } else { p });
         if let Some(e) = self.list.iter_mut().find(|e| e.path == from) {
             *e = media::Entry::new(to.to_path_buf(), e.kind, e.size, e.mtime);
@@ -531,9 +628,12 @@ impl App {
 mod tests {
     use super::*;
 
+    fn m(l: &[(&str, bool)]) -> Marks {
+        l.iter().map(|(p, k)| (PathBuf::from(p), Mark { keep: *k, size: 5, mtime: 7 })).collect()
+    }
+
     #[test]
     fn marks_of_another_window_stay() {
-        let m = |l: &[(&str, bool)]| -> Marks { l.iter().map(|(p, k)| (PathBuf::from(p), *k)).collect() };
         // known: a, b. Here b was taken back and c marked; the other window marked x and a anew
         let all = merge_marks(m(&[("a", false), ("b", true), ("x", true)]), &m(&[("a", true), ("b", true)]), &m(&[("a", true), ("c", false)]));
         assert_eq!(all, m(&[("a", false), ("c", false), ("x", true)]));
@@ -543,8 +643,17 @@ mod tests {
 
     #[test]
     fn marks_survive_the_file() {
-        let m: Marks = [(PathBuf::from(r"C:\a\+x.jpg"), true), (PathBuf::from(r"C:\a\ä 1.jpg"), false)].into_iter().collect();
+        let m = m(&[(r"C:\a\+x.jpg", true), (r"C:\a\ä 1.jpg", false)]);
         assert_eq!(parse_marks(&write_marks(&m)), m);
-        assert!(parse_marks("\n+\n-\nC:\\ohne.jpg\nä").is_empty());
+        assert!(parse_marks("\n+\n-\nC:\\ohne.jpg\nä\n+C:\\a.jpg\n-5 7 \n-5 x C:\\a").is_empty());
+    }
+
+    #[test]
+    fn a_mark_is_for_one_file_not_for_its_name() {
+        let e = |size, mtime| media::Entry::new(PathBuf::from("a"), media::Kind::Image, size, mtime);
+        let s = 10_000_000u64;
+        let m = Mark::of(false, &e(100, 50_000 * s));
+        assert!(m.fits(&e(100, 50_000 * s)) && m.fits(&e(100, 50_001 * s)) && m.fits(&e(100, 53_600 * s)));
+        assert!(!m.fits(&e(101, 50_000 * s)) && !m.fits(&e(100, 50_100 * s)) && !m.fits(&e(100, 90_000 * s)));
     }
 }

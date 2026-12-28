@@ -421,7 +421,7 @@ impl Gfx {
 
     /// A photo in full brightness, in a layer of its own under the drawing (which must stay
     /// clear where it is to be seen).
-    pub fn draw_below(&mut self, j: &crate::hdr::Joined, full: (f32, f32), view: &Matrix3x2, back: [f32; 3]) -> Option<()> {
+    pub fn draw_below(&mut self, j: &crate::hdr::Joined, full: (f32, f32), view: &Matrix3x2, back: [f32; 3], how: D2D1_INTERPOLATION_MODE) -> Option<()> {
         if self.below.is_none() {
             self.below = Some(self.make_below().map_err(|e| util::trace(&format!("HDR-Ebene geht nicht: {}", e.message()))).ok()?);
         }
@@ -449,7 +449,7 @@ impl Gfx {
                 };
                 b.target = Some(self.ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props)).ok()?);
             }
-            crate::hdr::draw(&self.ctx, b.target.as_ref()?, j, full, view, back, true).map_err(|e| util::trace(&format!("HDR-Bild geht nicht: {}", e.message()))).ok()?;
+            crate::hdr::draw(&self.ctx, b.target.as_ref()?, j, full, view, back, how).map_err(|e| util::trace(&format!("HDR-Bild geht nicht: {}", e.message()))).ok()?;
             b.swap.Present(0, DXGI_PRESENT(0)).ok().ok()?;
             if !self.below_shown {
                 b.visual.SetContent(&b.swap).ok()?;

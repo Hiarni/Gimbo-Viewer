@@ -24,7 +24,8 @@ pub enum Sheet {
     Folder { files: Vec<PathBuf>, copy: bool, sel: usize },
     /// what becomes of the files sorted out: their folder (none: recycle bin), and of those
     /// kept: 0 they stay, 1 moved, 2 copied, and where to
-    Finish { bad_to: Option<PathBuf>, good: u8, good_to: Option<PathBuf> },
+    /// `counts` as shown; `gone`: those sorted out have no recycle bin
+    Finish { bad_to: Option<PathBuf>, good: u8, good_to: Option<PathBuf>, counts: (usize, usize, usize), gone: bool },
     Sound,
     Resize(Box<Resize>),
     /// the piece between A and B as a file
@@ -81,10 +82,30 @@ impl Ui {
     }
 }
 
-/// Choices side by side, one of them chosen; their right end is at `right`. Gives the left end.
-fn segments(g: &mut Gfx, reg: &mut Reg, hv: Hit, right: f32, cy: f32, labels: &[String], sel: usize, first: u16, enabled: bool) -> f32 {
-    let ws: Vec<f32> = labels.iter().enumerate().map(|(i, l)| g.measure(l, if i == sel { Font::UiSemi } else { Font::Ui }) + 24.0).collect();
+enum Side {
+    Left(f32),
+    Right(f32),
+}
+
+/// How wide each choice is, given `room` for all: closer together where it is narrow, and only
+/// where that does not do shorter than their words.
+fn seg_widths(texts: &[f32], room: f32) -> Vec<f32> {
+    let (n, all) = (texts.len().max(1) as f32, texts.iter().sum::<f32>());
+    let pad = ((room - 6.0 - all) / n).clamp(6.0, 24.0);
+    let f = ((room - 6.0) / (all + n * pad)).clamp(0.1, 1.0);
+    texts.iter().map(|t| (t + pad) * f).collect()
+}
+
+/// Choices side by side, one of them chosen, from or up to `at` and `room` wide at most. Gives
+/// the left end.
+fn segments(g: &mut Gfx, reg: &mut Reg, hv: Hit, at: Side, room: f32, cy: f32, labels: &[String], sel: usize, first: u16, enabled: bool) -> f32 {
+    let texts: Vec<f32> = labels.iter().enumerate().map(|(i, l)| g.measure(l, if i == sel { Font::UiSemi } else { Font::Ui })).collect();
+    let ws = seg_widths(&texts, room);
     let w: f32 = ws.iter().sum::<f32>() + 6.0;
+    let right = match at {
+        Side::Right(x) => x,
+        Side::Left(x) => x + w,
+    };
     let r = rect(right - w, cy - 17.0, w, 34.0);
     let a = if enabled { 1.0 } else { 0.45 };
     g.fill_round(r, 8.0, hexa(0xFFFFFF, 0.05 * a));
@@ -201,8 +222,7 @@ impl App {
                 let what = if files.len() == 1 { util::file_name(&files[0]) } else { count(files.len(), ("Datei", "Dateien"), ("file", "files")) };
                 g.text(&what, Font::Ui, rect(x, r.top + 50.0, cw, 22.0), T2, Align::Left);
                 let labels = [tx("Verschieben", "Move").to_string(), tx("Kopieren", "Copy").to_string()];
-                let sw: f32 = labels.iter().enumerate().map(|(i, l)| g.measure(l, if i == *copy as usize { Font::UiSemi } else { Font::Ui }) + 24.0).sum::<f32>() + 6.0;
-                segments(g, reg, hv, x + sw, r.top + 100.0, &labels, *copy as usize, SEG_A, true);
+                segments(g, reg, hv, Side::Left(x), cw, r.top + 100.0, &labels, *copy as usize, SEG_A, true);
                 let mut y = r.top + 128.0;
                 if n == 0 {
                     g.text(tx("Hier stehen die zuletzt benutzten Ordner.", "The folders used last appear here."), Font::Ui, rect(x, y, cw, 40.0), T3, Align::Left);
@@ -234,9 +254,11 @@ impl App {
                 let bw = g.measure(label, Font::Ui) + 34.0;
                 button(g, reg, hv, x + bw, y, label, OTHER, false, true);
             }
-            Sheet::Finish { bad_to, good, good_to } => {
-                let (keep, bad, open) = self.cull_counts();
-                let r = self.card(g, reg, w, h, 600.0, 256.0);
+            Sheet::Finish { bad_to, good, good_to, counts, gone } => {
+                let (keep, bad, open) = *counts;
+                // (narrow: "Drop the marks" has no room beside the buttons and stands above them)
+                let narrow = w < 620.0;
+                let r = self.card(g, reg, w, h, 600.0, if narrow { 288.0 } else { 256.0 });
                 let (x, cw) = (r.left + 26.0, gfx::rw(&r) - 52.0);
                 g.text(tx("Aussortieren abschließen", "Finish sorting out"), Font::Title, rect(x, r.top + 22.0, cw, 28.0), T1, Align::Left);
                 let line = format!("{keep} {} · {bad} {} · {open} {}", tx("behalten", "kept"), tx("aussortiert", "sorted out"), tx("nicht markiert (bleiben, wie sie sind)", "not marked (stay as they are)"));
@@ -244,24 +266,29 @@ impl App {
                 let name = |p: &Option<PathBuf>, else_: &'static str| p.as_ref().map(|p| short(&util::file_name(p), 18)).unwrap_or_else(|| else_.to_string());
                 let y1 = r.top + 102.0;
                 // (no bin on that drive, or switched off: said before it is too late)
-                let gone = bad > 0 && self.bad_without_bin();
+                let gone = bad > 0 && *gone;
                 badge(g, x + 10.0, y1, 10.0, false);
-                g.text(&count(bad, ("Aussortiertes", "Aussortierte"), ("sorted out", "sorted out")), Font::Ui, rect(x + 32.0, y1 - 12.0, 180.0, 24.0), T1, Align::Left);
+                let t = count(bad, ("Aussortiertes", "Aussortierte"), ("sorted out", "sorted out"));
+                let room = |g: &mut Gfx, t: &str| cw - 32.0 - g.measure(t, Font::Ui) - 12.0;
+                let bad_room = room(g, &t);
+                g.text(&t, Font::Ui, rect(x + 32.0, y1 - 12.0, 180.0, 24.0), T1, Align::Left);
                 let labels = [if gone { tx("Löschen", "Delete") } else { tx("Papierkorb", "Recycle bin") }.to_string(), name(bad_to, tx("In Ordner …", "To a folder …"))];
-                segments(g, reg, hv, r.right - 26.0, y1, &labels, bad_to.is_some() as usize, SEG_A, bad > 0);
+                segments(g, reg, hv, Side::Right(r.right - 26.0), bad_room, y1, &labels, bad_to.is_some() as usize, SEG_A, bad > 0);
                 let gone = gone && bad_to.is_none();
                 if gone {
                     g.text(tx("Papierkorb ist hier aus: endgültig weg", "No recycle bin here: gone for good"), Font::Small, rect(x + 32.0, y1 + 9.0, 260.0, 18.0), AMP, Align::Left);
                 }
                 let y2 = y1 + 50.0;
                 badge(g, x + 10.0, y2, 10.0, true);
-                g.text(&count(keep, ("Behaltenes", "Behaltene"), ("kept", "kept")), Font::Ui, rect(x + 32.0, y2 - 12.0, 180.0, 24.0), T1, Align::Left);
+                let t = count(keep, ("Behaltenes", "Behaltene"), ("kept", "kept"));
+                let keep_room = room(g, &t);
+                g.text(&t, Font::Ui, rect(x + 32.0, y2 - 12.0, 180.0, 24.0), T1, Align::Left);
                 let labels = [
                     tx("Bleiben hier", "Stay here").to_string(),
                     if *good == 1 { name(good_to, "") } else { tx("Verschieben …", "Move …").into() },
                     if *good == 2 { name(good_to, "") } else { tx("Kopieren …", "Copy …").into() },
                 ];
-                segments(g, reg, hv, r.right - 26.0, y2, &labels, *good as usize, SEG_B, keep > 0);
+                segments(g, reg, hv, Side::Right(r.right - 26.0), keep_room, y2, &labels, *good as usize, SEG_B, keep > 0);
                 let y = r.bottom - 56.0;
                 let ok = match (bad, bad_to, *good) {
                     (n @ 1.., None, 0) if gone => if util::german() { format!("{n} endgültig löschen") } else { format!("Delete {n} for good") },
@@ -271,7 +298,7 @@ impl App {
                 let l = button(g, reg, hv, r.right - 26.0, y, &ok, OK, true, bad > 0 || (keep > 0 && *good > 0));
                 button(g, reg, hv, l - 10.0, y, tx("Weiter sortieren", "Go on sorting"), CANCEL, false, true);
                 let d = tx("Markierungen verwerfen", "Drop the marks");
-                let dr = rect(x, y, g.measure(d, Font::Ui) + 4.0, 36.0);
+                let dr = rect(x, if narrow { y - 34.0 } else { y }, g.measure(d, Font::Ui) + 4.0, 36.0);
                 g.text(d, Font::Ui, dr, if hv == hit(DISCARD) { T1 } else { T2 }, Align::Left);
                 reg.push((dr, hit(DISCARD)));
             }
@@ -290,9 +317,11 @@ impl App {
                 g.text(&line, Font::Small, rect(x, r.top + 50.0, cw, 20.0), T2, Align::Left);
                 let right = r.right - 26.0;
                 let mut y = r.top + 100.0 - up;
+                let own = z.own;
                 let mut line = |g: &mut Gfx, reg: &mut Reg, label: &str, labels: &[String], sel: usize, first: u16| {
+                    let room = cw - g.measure(label, Font::Ui) - 12.0 - if own && first == SEG_B { 88.0 } else { 0.0 };
                     g.text(label, Font::Ui, rect(x, y - 12.0, 200.0, 24.0), T1, Align::Left);
-                    let l = segments(g, reg, hv, right, y, labels, sel, first, true);
+                    let l = segments(g, reg, hv, Side::Right(right), room, y, labels, sel, first, true);
                     y += step;
                     (l, y - step)
                 };
@@ -350,13 +379,13 @@ impl App {
                 let gif = film && self.s.clip_gif;
                 g.text(tx("Als", "As"), Font::Ui, rect(x, r.top + 54.0, 120.0, 24.0), T1, Align::Left);
                 if film {
-                    segments(g, reg, hv, right, r.top + 66.0, &[tx("Video, verlustfrei", "Film, lossless").to_string(), "GIF".into()], gif as usize, SEG_A, true);
+                    segments(g, reg, hv, Side::Right(right), cw - 90.0, r.top + 66.0, &[tx("Video, verlustfrei", "Film, lossless").to_string(), "GIF".into()], gif as usize, SEG_A, true);
                 } else {
-                    segments(g, reg, hv, right, r.top + 66.0, &[tx("Ton, verlustfrei", "Sound, lossless").to_string()], 0, SEG_A, true);
+                    segments(g, reg, hv, Side::Right(right), cw - 90.0, r.top + 66.0, &[tx("Ton, verlustfrei", "Sound, lossless").to_string()], 0, SEG_A, true);
                 }
                 g.text(tx("GIF-Breite", "GIF width"), Font::Ui, rect(x, r.top + 98.0, 120.0, 24.0), T1.with_a(if gif { 1.0 } else { 0.4 }), Align::Left);
                 let labels: Vec<String> = CLIP_W.iter().map(u16::to_string).collect();
-                segments(g, reg, hv, right, r.top + 110.0, &labels, CLIP_W.iter().position(|v| *v == self.s.clip_w).unwrap_or(1), SEG_B, gif);
+                segments(g, reg, hv, Side::Right(right), cw - 90.0, r.top + 110.0, &labels, CLIP_W.iter().position(|v| *v == self.s.clip_w).unwrap_or(1), SEG_B, gif);
                 let y = r.bottom - 50.0;
                 let long = gif && b - a > crate::clip::GIF_MAX;
                 let l = button(g, reg, hv, right, y, tx("Speichern …", "Save …"), OK, true, b > a && !long);
@@ -382,8 +411,7 @@ impl App {
                 g.text(t, Font::Small, tr, if hv == hit(RESET) { T1 } else { T3 }, Align::Left);
                 reg.push((tr, hit(RESET)));
                 let labels: Vec<String> = sound::PRESETS.iter().map(|p| tx(p.0, p.1).to_string()).collect();
-                let sw: f32 = labels.iter().enumerate().map(|(i, l)| g.measure(l, if i == self.s.eq as usize { Font::UiSemi } else { Font::Ui }) + 24.0).sum::<f32>() + 6.0;
-                segments(g, reg, hv, x + sw, r.top + 66.0, &labels, self.s.eq as usize, SEG_A, true);
+                segments(g, reg, hv, Side::Left(x), cw, r.top + 66.0, &labels, self.s.eq as usize, SEG_A, true);
                 let on = self.s.eq > 0;
                 let gains = sound::gains(self.s.eq, &self.s.eq_bands).unwrap_or_default();
                 let step = cw / sound::BANDS.len() as f32;
@@ -511,7 +539,7 @@ impl App {
                 }
                 _ => {}
             },
-            Sheet::Finish { bad_to, good, good_to } => match n {
+            Sheet::Finish { bad_to, good, good_to, counts, gone } => match n {
                 CANCEL => stay = false,
                 DISCARD => {
                     stay = false;
@@ -529,6 +557,12 @@ impl App {
                         *good_to = Some(d);
                         *good = (n - SEG_B) as u8;
                     }
+                }
+                // (another window sorts as well, or a file is another one now: nothing is done that
+                // was not shown)
+                OK if self.counts_now() != *counts => {
+                    (*counts, *gone) = (self.cull_counts(), self.bad_without_bin());
+                    self.osd(tx("Die Markierungen haben sich geändert, bitte noch einmal prüfen", "The marks have changed, please check again"), '\u{E783}');
                 }
                 OK => {
                     stay = false;
@@ -759,7 +793,7 @@ impl App {
         let turned = self.grid.is_none() && self.rot % 2 == 1;
         let dims = self.pics.iter().find(|x| x.path == p && x.full_w > 0).map(|x| if turned { (x.full_h, x.full_w) } else { (x.full_w, x.full_h) });
         let all: Vec<PathBuf> = self.list.iter().filter(|e| pic(e)).map(|e| e.path.clone()).collect();
-        let kept = all.iter().filter(|p| self.marks.get(*p) == Some(&true)).cloned().collect();
+        let kept = all.iter().filter(|p| self.mark_of(p) == Some(true)).cloned().collect();
         if self.s.rs_edge < 16 {
             self.s.rs_edge = 1920;
         }
@@ -849,8 +883,12 @@ impl App {
                     s.spawn(|| {
                         co_init();
                         while let Some(i) = Some(next.fetch_add(1, Ordering::Relaxed)).filter(|i| *i < files.len()) {
-                            match edit::shrink(&files[i], &names[i], turns[i].0, turns[i].1, want) {
-                                Ok(r) => good.lock().unwrap().push((names[i].clone(), r)),
+                            util::going();
+                            if util::STOP.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            match edit::shrink_new(&files[i], &names[i], turns[i].0, turns[i].1, want) {
+                                Ok(r) => good.lock().unwrap().push(r),
                                 Err(e) => bad.lock().unwrap().push((files[i].clone(), e)),
                             }
                         }
@@ -904,7 +942,15 @@ impl App {
     }
 
     pub fn ask_finish(&mut self) {
-        self.open_sheet(Sheet::Finish { bad_to: None, good: 0, good_to: None });
+        let counts = self.counts_now();
+        self.open_sheet(Sheet::Finish { bad_to: None, good: 0, good_to: None, counts, gone: self.bad_without_bin() });
+    }
+
+    /// With what other windows marked meanwhile.
+    fn counts_now(&mut self) -> (usize, usize, usize) {
+        self.save_marks();
+        self.check_marks();
+        self.cull_counts()
     }
 
     fn rename_to(&mut self, path: &Path, name: &str) {
@@ -960,4 +1006,21 @@ fn band_y(top: f32, bot: f32, v: i8) -> f32 {
 /// Long names keep their beginning.
 fn short(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n - 1).collect::<String>()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choices_stay_within_their_room() {
+        let sum = |v: &[f32]| v.iter().sum::<f32>() + 6.0;
+        let t = [40.0, 60.0, 50.0];
+        assert_eq!(seg_widths(&t, 900.0), [64.0, 84.0, 74.0]);
+        // closer together, then shorter than their words, never outside
+        for room in [200.0, 180.0, 120.0, 60.0] {
+            assert!(sum(&seg_widths(&t, room)) <= room + 0.01, "{room}");
+        }
+        assert!(seg_widths(&t, 186.0).iter().zip(t).all(|(w, t)| *w >= t + 6.0));
+    }
 }

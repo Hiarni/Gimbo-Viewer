@@ -114,6 +114,25 @@ pub fn going() {
     GOING.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Work in one call that says nothing of how far it is: `on` is asked every half second whether it
+/// got any further.
+pub fn watched<T>(mut on: impl FnMut() -> bool + Send, work: impl FnOnce() -> T) -> T {
+    std::thread::scope(|s| {
+        // (dropped when the work is done, also when it fails: that ends the watching at once)
+        let (_done, end) = std::sync::mpsc::channel::<()>();
+        s.spawn(move || {
+            while end.recv_timeout(std::time::Duration::from_millis(500)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                if on() {
+                    going();
+                }
+            }
+        });
+        let r = work();
+        drop(_done);
+        r
+    })
+}
+
 /// The program ends and does not wait any longer: long work stops and cleans up.
 pub static STOP: AtomicBool = AtomicBool::new(false);
 

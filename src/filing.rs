@@ -110,14 +110,11 @@ pub fn work(jobs: Vec<Job>, bin: impl Fn(&[PathBuf])) -> Vec<Done> {
             let mut bins = Bins::default();
             let stopped = || util::STOP.load(Ordering::Relaxed);
             if d.what == What::Bin {
-                // (some at a time: each batch done is a sign that it goes on)
-                for some in j.files.chunks(200) {
-                    if stopped() {
-                        break;
-                    }
-                    util::going();
-                    bin(some);
-                }
+                // (all at once: Windows asks once. It takes them in turn, so it goes on as long as
+                // the next ones are gone)
+                let mut left = j.files.iter().peekable();
+                let on = || std::iter::from_fn(|| left.next_if(|f| gone(f))).take(1000).count() > 0;
+                util::watched(on, || bin(&j.files));
                 for f in j.files {
                     // (asked for each: Windows says only "all of it" or "not all of it")
                     if !gone(&f) {
@@ -618,16 +615,21 @@ mod tests {
     }
 
     #[test]
-    fn many_go_to_the_bin_in_batches() {
+    fn many_go_to_the_bin_at_once_and_it_goes_on() {
         let d = util::test_dir("filing-many");
         let _ = std::fs::remove_dir_all(&d);
         let files: Vec<PathBuf> = (0..450).map(|i| put(&d.join(format!("{i}.txt")), "x")).collect();
-        let sizes = std::cell::RefCell::new(Vec::new());
+        let (calls, signs) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
         let r = work(vec![Job { what: What::Bin, files }], |f| {
-            sizes.borrow_mut().push(f.len());
+            calls.set(calls.get() + 1);
+            let before = util::GOING.load(Ordering::Relaxed);
             f.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            signs.set(util::GOING.load(Ordering::Relaxed) - before);
         });
-        assert_eq!(*sizes.borrow(), [200, 200, 50]);
+        // (one call, so Windows asks once)
+        assert_eq!(calls.get(), 1);
+        assert!(signs.get() > 0);
         assert_eq!((r[0].files.len(), r[0].failed.len()), (450, 0));
         let _ = std::fs::remove_dir_all(&d);
     }

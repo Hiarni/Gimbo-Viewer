@@ -293,7 +293,13 @@ fn dump(src: &Path, dest: &Path, c: &Cut) -> Result<(), String> {
             return Err(tx("Die Datei lässt sich nicht ganz lesen", "The file cannot be read to the end").to_string());
         }
         let (a, b) = (format!("{:.3}", c.from), format!("{:.3}", c.to));
-        let ok = m.command_wait(&["dump-cache", &a, &b, &dest.to_string_lossy()]);
+        // (written in one go, on a slow drive for minutes: it goes on as long as the file grows)
+        let mut size = 0;
+        let grows = || {
+            let now = std::fs::metadata(dest).map_or(0, |m| m.len());
+            std::mem::replace(&mut size, now) != now
+        };
+        let ok = util::watched(grows, || m.command_wait(&["dump-cache", &a, &b, &dest.to_string_lossy()]));
         if ok && std::fs::metadata(dest).is_ok_and(|m| m.len() > 1000) { Ok(()) } else { Err(tx("Dieses Format lässt sich nicht schneiden", "This format cannot be cut").to_string()) }
     })();
     let _ = std::fs::remove_dir_all(&dir);

@@ -243,7 +243,7 @@ impl App {
             self.entry_again(&p);
             self.pics.retain(|x| x.path != p);
             self.thumb_cache.retain(|(x, _), _| *x != p);
-            if self.mode == Mode::Picture && self.cur.as_ref().is_some_and(|c| c.path == p) {
+            if matches!(self.mode, Mode::Picture | Mode::Svg) && self.cur.as_ref().is_some_and(|c| c.path == p) {
                 self.reload_current();
             }
             self.osd(tx("Die Datei wurde inzwischen geändert: bitte noch einmal ansehen", "The file has changed meanwhile: please look again"), '\u{E783}');

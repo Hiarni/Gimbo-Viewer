@@ -64,6 +64,24 @@ fn write_marks(m: &Marks) -> String {
     m.iter().filter_map(|(p, k)| Some(format!("{}{} {} {}\n", if k.keep { '+' } else { '-' }, k.size, k.mtime, p.to_str()?))).collect()
 }
 
+/// Of what is to be done, only the files that were marked: asked right before it is done, for a
+/// list nobody watches (files dropped together) does not tell when another file took the name.
+fn still_meant(jobs: &mut Vec<Job>, marks: &Marks) -> Vec<(PathBuf, String)> {
+    let mut odd: Vec<(PathBuf, String)> = Vec::new();
+    for j in jobs.iter_mut() {
+        j.files.retain(|f| {
+            // (one that is gone is for the work itself to tell)
+            let ok = std::fs::metadata(f).is_err() || marks.get(f).is_none_or(|m| m.fits(&media::entry_for(f)));
+            if !ok {
+                odd.push((f.clone(), tx("ist jetzt eine andere Datei", "is another file now").into()));
+            }
+            ok
+        });
+    }
+    jobs.retain(|j| !j.files.is_empty());
+    odd
+}
+
 /// The counts of the frame before, and what they were made of: the list and the marks.
 #[derive(Clone, Copy, Default)]
 pub struct Counted {
@@ -92,7 +110,8 @@ fn read_marks() -> Option<Marks> {
 /// (another window sorts too).
 fn merge_marks(file: Marks, known: &Marks, now: &Marks) -> Marks {
     let mut all = file;
-    all.retain(|p, _| now.contains_key(p) || !known.contains_key(p));
+    // (taken back here goes; marked anew by the other since, it stays)
+    all.retain(|p, k| now.contains_key(p) || known.get(p) != Some(k));
     all.extend(now.iter().filter(|(p, k)| known.get(*p) != Some(*k)).map(|(p, k)| (p.clone(), *k)));
     all
 }
@@ -382,9 +401,13 @@ impl App {
         if n > 20 {
             self.osd_text(format!("{n} {}", tx("Dateien …", "files …")), '\u{E8DE}');
         }
+        let marks = if cull { self.marks.clone() } else { Marks::new() };
         self.read_in_background(Path::new(""), move |_| {
+            let mut jobs = jobs;
+            let odd = still_meant(&mut jobs, &marks);
             let bin = |files: &[PathBuf]| win::recycle_all(windows::Win32::Foundation::HWND(hwnd as *mut _), files);
-            let done = filing::work(jobs, bin);
+            let mut done = filing::work(jobs, bin);
+            done.extend(Done::none(odd));
             // (asked here: on a network drive each takes its time)
             let came = done.iter().filter(|d| matches!(d.what, What::Back(_) | What::Restore(_))).flat_map(|d| &d.files).map(|f| media::entry_for(&f.1)).collect();
             Read::Filed(done, cull, came)
@@ -443,7 +466,13 @@ impl App {
             }
         }
         if cull {
-            // (those it did not work for stay marked)
+            // (those it did not work for stay marked, but for one that is another file now)
+            let failed: Vec<PathBuf> = done.iter().flat_map(|d| &d.failed).map(|f| f.0.clone()).collect();
+            for p in failed {
+                if std::fs::metadata(&p).is_ok() && self.marks.get(&p).is_some_and(|m| !m.fits(&media::entry_for(&p))) {
+                    self.marks.remove(&p);
+                }
+            }
             for (from, _) in done.iter().flat_map(|d| &d.files) {
                 self.marks.remove(from);
             }
@@ -639,6 +668,30 @@ mod tests {
         assert_eq!(all, m(&[("a", false), ("c", false), ("x", true)]));
         // read at the start, taken back as the first thing
         assert!(merge_marks(m(&[("a", false)]), &m(&[("a", false)]), &m(&[])).is_empty());
+    }
+
+    #[test]
+    fn a_mark_renewed_by_the_other_window_stays() {
+        // the other window turned the picture and wrote its mark anew; here the old one was dropped
+        let mut file = m(&[("a", true)]);
+        file.get_mut(Path::new("a")).unwrap().size = 6;
+        assert_eq!(merge_marks(file.clone(), &m(&[("a", true)]), &m(&[])), file);
+    }
+
+    #[test]
+    fn another_file_of_the_name_is_not_done_away_with() {
+        let d = util::test_dir("cull-meant");
+        std::fs::create_dir_all(&d).unwrap();
+        let (a, b, c) = (d.join("a.jpg"), d.join("b.jpg"), d.join("fort.jpg"));
+        std::fs::write(&a, "eins").unwrap();
+        std::fs::write(&b, "zwei").unwrap();
+        let marks: Marks = [&a, &b, &c].map(|p| (p.clone(), Mark::of(false, &media::entry_for(p)))).into();
+        std::fs::write(&b, "eine andere").unwrap();
+        let mut jobs = vec![Job { what: What::Copy(d.clone()), files: vec![b.clone()] }, Job { what: What::Bin, files: vec![a.clone(), b.clone(), c.clone()] }];
+        let odd = still_meant(&mut jobs, &marks);
+        assert_eq!((jobs.len(), &jobs[0].files), (1, &vec![a.clone(), c]));
+        assert!(odd.len() == 2 && odd.iter().all(|o| o.0 == b));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

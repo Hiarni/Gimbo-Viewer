@@ -42,6 +42,13 @@ pub struct Done {
     pub again: Undo,
 }
 
+impl Done {
+    /// Files nothing was done with, and why.
+    pub fn none(failed: Vec<(PathBuf, String)>) -> Option<Done> {
+        (!failed.is_empty()).then(|| Done { what: What::Copy(PathBuf::new()), files: Vec::new(), failed, lost: Vec::new(), since: 0, again: Undo::default() })
+    }
+}
+
 /// Now, as Windows notes the time of a deletion; a moment earlier, to be sure.
 pub fn since_now() -> u64 {
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -213,8 +220,9 @@ fn move_over(from: &Path, to: &Path, stop: &AtomicBool) -> windows::core::Result
         set_read_only(from, false);
     }
     let r = tries(|| std::fs::remove_file(from).map_err(windows::core::Error::from));
-    // (it stays where it was: then not in two places; gone some other way, the copy is all there is)
-    if r.is_err() && !gone(from) {
+    // (it stays where it was: then not in two places. Only when it is certainly there: a server that
+    // deleted it and then does not answer leaves the copy as all there is)
+    if r.is_err() && std::fs::symlink_metadata(from).is_ok() {
         if protected {
             set_read_only(from, true);
         }
@@ -264,13 +272,23 @@ fn written(p: &Path) -> windows::core::Result<()> {
     if protected {
         set_read_only(p, false);
     }
-    let r = std::fs::OpenOptions::new().write(true).open(p).map(|f| f.sync_all());
+    let mut r = std::fs::OpenOptions::new().write(true).open(p).map(|f| f.sync_all());
+    // (a virus scanner looks at a new file for a moment)
+    for _ in 0..15 {
+        if !matches!(&r, Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        r = std::fs::OpenOptions::new().write(true).open(p).map(|f| f.sync_all());
+    }
     if protected {
         set_read_only(p, true);
     }
     match r {
         // (some network drives know no such thing: invalid function, not supported)
         Ok(Err(e)) if !matches!(e.raw_os_error(), Some(1 | 50 | 120)) => Err(e.into()),
+        // (a share where one may put files but not change them)
+        Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => Err(e.into()),
         _ => Ok(()),
     }
 }

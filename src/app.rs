@@ -329,6 +329,31 @@ fn drop_dupe(groups: &mut Vec<Vec<PathBuf>>, path: &Path) {
     groups.retain(|g| g.len() > 1);
 }
 
+#[derive(PartialEq, Debug)]
+enum Wait {
+    On,
+    /// what is being written is told to stop and clean up
+    Stop,
+    End,
+}
+
+/// The program ends, and for `idle` seconds nothing got any further. `long`: it can be broken off;
+/// `rush`: Windows shuts down.
+fn patience(idle: f64, long: bool, rush: bool, stopped: bool) -> Wait {
+    let most = match (rush && long, stopped) {
+        (true, _) => 2.0,
+        (_, true) => 5.0,
+        _ => 120.0,
+    };
+    if idle <= most {
+        Wait::On
+    } else if long && !stopped {
+        Wait::Stop
+    } else {
+        Wait::End
+    }
+}
+
 /// The tile to choose once the one of `sel` is gone: the next that is still shown, else the one
 /// before it. `order`: list indices in the order of the tiles.
 fn next_tile(order: &[usize], sel: usize, shown: impl Fn(usize) -> bool) -> Option<usize> {
@@ -1620,20 +1645,20 @@ impl App {
         use std::sync::atomic::Ordering;
         self.closing = true;
         let (mut from, mut seen) = (util::now(), util::GOING.load(Ordering::Relaxed));
-        let mut wait: f64 = 120.0;
         while self.busy_writing() {
             let on = util::GOING.load(Ordering::Relaxed);
             if on != seen && !rush {
                 (from, seen) = (util::now(), on);
             }
+            // (a turn or "Save as" cannot be broken off)
             let long = self.turning.is_none() && self.saving_as.is_none();
-            if util::now() - from > if rush && long { wait.min(2.0) } else { wait } {
-                // (given up: what there is of it goes)
-                if !long || util::STOP.swap(true, Ordering::Relaxed) {
-                    break;
+            match patience(util::now() - from, long, rush, util::STOP.load(Ordering::Relaxed)) {
+                Wait::On => {}
+                Wait::Stop => {
+                    util::STOP.store(true, Ordering::Relaxed);
+                    from = util::now();
                 }
-                (from, wait) = (util::now(), 5.0);
-                continue;
+                Wait::End => break,
             }
             match self.read_rx.recv_timeout(std::time::Duration::from_millis(500)) {
                 // the rest as usual: a text or a copy that arrives meanwhile is not lost
@@ -1703,7 +1728,7 @@ impl App {
                         self.osd(tx("Drucken hat nicht geklappt", "Printing did not work"), '\u{E783}');
                     }
                 }
-                Read::SavedAs(dest, r) => self.saved_as(dest, r, is_cur),
+                Read::SavedAs(dest, r) => self.saved_as(&path, dest, r, is_cur),
                 // (something else was opened meanwhile: that stays)
                 Read::Reached(c) if self.reaching.as_ref() == Some(&path) => {
                     self.reaching = None;
@@ -4925,7 +4950,8 @@ impl App {
                 }
             }
             Event::VideoReconfig => self.update_video_visibility(),
-            Event::AudioReconfig => {}
+            // (another device: its filter is made anew)
+            Event::AudioReconfig => self.settle_af(),
             Event::PlaybackRestart => {
                 // (a loop jumps back on its own)
                 self.settle_af();
@@ -5860,7 +5886,7 @@ impl App {
     }
 
     /// `shown`: the saved picture is still the one on screen (else its crop is a new one).
-    fn saved_as(&mut self, dest: PathBuf, r: Result<(), String>, shown: bool) {
+    fn saved_as(&mut self, from: &Path, dest: PathBuf, r: Result<(), String>, shown: bool) {
         self.saving_as = None;
         match r {
             Ok(()) => {
@@ -5870,7 +5896,12 @@ impl App {
                 }
                 // written over a file of the folder: what is held of it is old now; the one on
                 // screen is read again (without folder watching nobody else would)
-                self.mark_again(&dest);
+                if from.to_string_lossy().eq_ignore_ascii_case(&dest.to_string_lossy()) {
+                    self.mark_again(&dest);
+                } else if self.marks.remove(&dest).is_some() {
+                    // (another picture has that name now: the mark was not for it)
+                    self.save_marks();
+                }
                 self.pics.retain(|p| p.path != dest);
                 self.thumb_cache.retain(|(p, _), _| *p != dest);
                 if self.cur.as_ref().is_some_and(|c| c.url.is_none() && c.path.to_string_lossy().eq_ignore_ascii_case(&dest.to_string_lossy())) {
@@ -7577,6 +7608,21 @@ mod grid_tests {
 mod path_tests {
     use super::keep_drive;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn the_end_waits_for_work_that_goes_on() {
+        use super::{Wait, patience};
+        // on its way: waited for, however long it takes in all
+        assert_eq!(patience(0.0, true, false, false), Wait::On);
+        assert_eq!(patience(119.0, true, false, false), Wait::On);
+        // stuck: told to stop, then a moment to clean up
+        assert_eq!(patience(121.0, true, false, false), Wait::Stop);
+        assert_eq!((patience(4.0, true, false, true), patience(6.0, true, false, true)), (Wait::On, Wait::End));
+        // Windows shuts down
+        assert_eq!((patience(3.0, true, true, false), patience(3.0, true, true, true)), (Wait::Stop, Wait::End));
+        // a turn cannot be stopped
+        assert_eq!((patience(60.0, false, true, false), patience(121.0, false, false, false)), (Wait::On, Wait::End));
+    }
 
     #[test]
     fn a_network_drive_keeps_its_letter() {

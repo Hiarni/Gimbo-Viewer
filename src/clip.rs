@@ -17,7 +17,10 @@ use crate::win;
 /// it at once, in memory).
 pub const GIF_MAX: f64 = 60.0;
 
+/// Asked in every loop here: as long as one goes round, the program ending waits (each has an end of
+/// its own when the player hangs).
 fn stopped() -> Result<(), String> {
+    util::going();
     if util::STOP.load(std::sync::atomic::Ordering::Relaxed) { Err(tx("Abgebrochen", "Stopped").to_string()) } else { Ok(()) }
 }
 

@@ -107,11 +107,11 @@ fn read_marks() -> Option<Marks> {
 }
 
 /// What this window changed since it last knew the file, on top of what the file says now
-/// (another window sorts too).
-fn merge_marks(file: Marks, known: &Marks, now: &Marks) -> Marks {
+/// (another window sorts too). `stale`: dropped here as the file is another one now.
+fn merge_marks(file: Marks, known: &Marks, now: &Marks, stale: &HashSet<PathBuf>) -> Marks {
     let mut all = file;
-    // (taken back here goes; marked anew by the other since, it stays)
-    all.retain(|p, k| now.contains_key(p) || known.get(p) != Some(k));
+    // (taken back here goes; only dropped as stale and marked anew by the other since, it stays)
+    all.retain(|p, k| now.contains_key(p) || known.get(p).is_none_or(|o| o != k && stale.contains(p)));
     all.extend(now.iter().filter(|(p, k)| known.get(*p) != Some(*k)).map(|(p, k)| (p.clone(), *k)));
     all
 }
@@ -125,7 +125,7 @@ impl App {
         // (the marks of a window that writes at the same moment would be lost)
         let _lock = settings::lock_files();
         let Some(file) = read_marks() else { return };
-        let mut all = merge_marks(file, &self.marks_known, &self.marks);
+        let mut all = merge_marks(file, &self.marks_known, &self.marks, &self.marks_stale);
         let ok = if all.is_empty() {
             std::fs::remove_file(marks_path()).is_ok() || !marks_path().exists()
         } else {
@@ -136,6 +136,7 @@ impl App {
             all.extend(self.marks.iter().filter(|(p, _)| p.to_str().is_none()).map(|(p, k)| (p.clone(), *k)));
             self.marks_known = all.clone();
             self.marks = all;
+            self.marks_stale.clear();
         }
     }
 
@@ -166,6 +167,7 @@ impl App {
             let own = self.turning.as_ref() == Some(&e.path) || self.saving_as.as_ref() == Some(&e.path);
             if !own && self.marks.get(&e.path).is_some_and(|m| !m.fits(e)) {
                 self.marks.remove(&e.path);
+                self.marks_stale.insert(e.path.clone());
             }
         }
         if self.marks.len() != before {
@@ -256,6 +258,7 @@ impl App {
         self.arm_timer();
         if self.mark_of(&p) == Some(keep) {
             self.marks.remove(&p);
+            self.marks_stale.remove(&p);
             self.osd(tx("Markierung weg", "Mark removed"), '\u{E7A7}');
         } else {
             self.marks.insert(p, new);
@@ -498,6 +501,7 @@ impl App {
             // (those it did not work for stay marked, but for one that is another file now)
             for (p, _) in done.iter().filter(|d| d.is_none()).flat_map(|d| &d.failed) {
                 self.marks.remove(p);
+                self.marks_stale.insert(p.clone());
             }
             for (from, _) in done.iter().flat_map(|d| &d.files) {
                 self.marks.remove(from);
@@ -694,11 +698,12 @@ mod tests {
 
     #[test]
     fn marks_of_another_window_stay() {
+        let none = HashSet::new();
         // known: a, b. Here b was taken back and c marked; the other window marked x and a anew
-        let all = merge_marks(m(&[("a", false), ("b", true), ("x", true)]), &m(&[("a", true), ("b", true)]), &m(&[("a", true), ("c", false)]));
+        let all = merge_marks(m(&[("a", false), ("b", true), ("x", true)]), &m(&[("a", true), ("b", true)]), &m(&[("a", true), ("c", false)]), &none);
         assert_eq!(all, m(&[("a", false), ("c", false), ("x", true)]));
         // read at the start, taken back as the first thing
-        assert!(merge_marks(m(&[("a", false)]), &m(&[("a", false)]), &m(&[])).is_empty());
+        assert!(merge_marks(m(&[("a", false)]), &m(&[("a", false)]), &m(&[]), &none).is_empty());
     }
 
     #[test]
@@ -706,7 +711,10 @@ mod tests {
         // the other window turned the picture and wrote its mark anew; here the old one was dropped
         let mut file = m(&[("a", true)]);
         file.get_mut(Path::new("a")).unwrap().size = 6;
-        assert_eq!(merge_marks(file.clone(), &m(&[("a", true)]), &m(&[])), file);
+        let stale = HashSet::from([PathBuf::from("a")]);
+        assert_eq!(merge_marks(file.clone(), &m(&[("a", true)]), &m(&[]), &stale), file);
+        // taken back by hand here, it is gone, also when the other renewed it
+        assert!(merge_marks(file, &m(&[("a", true)]), &m(&[]), &HashSet::new()).is_empty());
     }
 
     #[test]

@@ -11,9 +11,23 @@ use crate::util;
 pub struct Lyrics {
     pub lines: Vec<(f64, String)>,
     pub timed: bool,
+    /// The same with hundredths in place of seconds, where the text leaves it open ([00:12:30]):
+    /// the length of the song tells, see `settle`.
+    other: Option<Vec<(f64, String)>>,
 }
 
 impl Lyrics {
+    /// The song is `length` seconds long: lines far behind its end were read wrong.
+    fn settle(&mut self, length: f64) {
+        let ends = |l: &[(f64, String)]| l.last().is_none_or(|l| l.0 <= length + 5.0);
+        if let Some(o) = self.other.take_if(|_| length > 0.0)
+            && !ends(&self.lines)
+            && ends(&o)
+        {
+            self.lines = o;
+        }
+    }
+
     /// The line sung at `t` (none: before the first).
     pub fn at(&self, t: f64) -> Option<usize> {
         if !self.timed {
@@ -54,12 +68,22 @@ const MOST: usize = 1 << 20;
 
 /// An .lrc text, or a plain one.
 pub fn parse(text: &str) -> Option<Lyrics> {
+    // Some programs put a colon before the hundredths ([03:12:45]), an audiobook has hours there
+    // ([01:02:03]): no minute has 60 seconds, so one time beyond that tells for the whole text.
+    let third = || text.split(['[', '<']).filter_map(|t| t.split([']', '>']).next()?.rsplit_once(':')).filter(|(a, x)| a.contains(':') && x.len() == 2).filter_map(|(_, x)| x.parse::<u8>().ok());
+    let small = third().any(|x| x > 59);
+    let mut l = read(text, small)?;
+    if l.timed && !small && third().next().is_some() {
+        l.other = read(text, true).map(|o| o.lines).filter(|o| o.len() == l.lines.len());
+    }
+    Some(l)
+}
+
+/// `small`: see `time`.
+fn read(text: &str, small: bool) -> Option<Lyrics> {
     let mut timed: Vec<(f64, String)> = Vec::new();
     let mut plain: Vec<String> = Vec::new();
     let mut offset = 0.0;
-    // Some programs put a colon before the hundredths ([03:12:45]), an audiobook has hours there
-    // ([01:02:03]): no minute has 60 seconds, so one time beyond that tells for the whole text.
-    let small = text.split(['[', '<']).filter_map(|t| t.split([']', '>']).next()?.rsplit_once(':')).any(|(a, x)| a.contains(':') && x.len() == 2 && x.parse::<u8>().is_ok_and(|x| x > 59));
     for line in text.trim_start_matches('\u{FEFF}').lines() {
         // (a file made to hold up the window: one line of a million brackets)
         let mut rest = line.char_indices().nth(4000).map_or(line, |(i, _)| &line[..i]).trim();
@@ -113,13 +137,13 @@ pub fn parse(text: &str) -> Option<Lyrics> {
             l.0 = (l.0 - offset).max(0.0);
         }
         timed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        return Some(Lyrics { lines: timed, timed: true });
+        return Some(Lyrics { lines: timed, timed: true, other: None });
     }
     while plain.last().is_some_and(String::is_empty) {
         plain.pop();
     }
     let from = plain.iter().position(|l| !l.is_empty())?;
-    Some(Lyrics { lines: plain.drain(from..).map(|l| (0.0, l)).collect(), timed: false })
+    Some(Lyrics { lines: plain.drain(from..).map(|l| (0.0, l)).collect(), timed: false, other: None })
 }
 
 /// The .lrc file of a song: same name beside it.
@@ -187,7 +211,8 @@ impl App {
 
     /// The text beside the cover; whether it still glides.
     pub fn draw_lyrics(&mut self, g: &mut Gfx, reg: &mut Reg, area: Rect) -> bool {
-        let Some(l) = &self.lyrics else { return false };
+        let Some(l) = &mut self.lyrics else { return false };
+        l.settle(self.play.duration);
         // (in steps: pulling at the window's edge would lay out thousands of lines for each pixel)
         let w = (gfx::rw(&area) / 16.0).floor() * 16.0;
         let now = l.at(self.play.time);
@@ -271,6 +296,26 @@ mod tests {
         let at = |t: &str| parse(t).unwrap().lines.iter().map(|l| (l.0 * 100.0).round()).collect::<Vec<_>>();
         assert_eq!(at("[00:12:45]a\n[00:15:80]b"), [1245.0, 1580.0]);
         assert_eq!(at("[00:59:58]a\n[01:02:03]b"), [359_800.0, 372_300.0]);
+    }
+
+    #[test]
+    fn the_length_of_the_song_tells_hundredths_from_hours() {
+        let at = |t: &str, length: f64| {
+            let mut l = parse(t).unwrap();
+            l.settle(length);
+            l.lines.iter().map(|l| (l.0 * 100.0).round()).collect::<Vec<_>>()
+        };
+        // no third part beyond 59: a song of three minutes has no line at twelve
+        assert_eq!(at("[00:12:00]a\n[02:50:30]b", 180.0), [1200.0, 17_030.0]);
+        assert_eq!(at("[00:12:00]a\n[01:02:03]b", 4000.0), [72_000.0, 372_300.0]);
+        // the length is not known yet: later
+        let mut l = parse("[00:12:00]a").unwrap();
+        l.settle(0.0);
+        assert_eq!(l.lines[0].0, 720.0);
+        l.settle(180.0);
+        assert_eq!(l.lines[0].0, 12.0);
+        // plain times are never touched
+        assert_eq!(at("[05:00.00]a", 180.0), [30_000.0]);
     }
 
     #[test]

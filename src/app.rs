@@ -944,6 +944,8 @@ pub struct App {
     pub marks: crate::cull::Marks,
     /// as the file had them when this window last read or wrote it
     pub marks_known: crate::cull::Marks,
+    /// dropped since then because the file is another one (not taken back by hand)
+    pub marks_stale: std::collections::HashSet<PathBuf>,
     /// the files the sorting out under way is about
     pub culled: Vec<PathBuf>,
     pub cull_on: bool,
@@ -1459,6 +1461,7 @@ impl App {
             read_rx,
             svg_data: None,
             marks_known: marks.clone(),
+            marks_stale: Default::default(),
             marks,
             undo_tried: false,
             culled: Vec::new(),

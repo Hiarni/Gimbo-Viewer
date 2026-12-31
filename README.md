@@ -29,7 +29,7 @@ Fenster in unter 0,1 Sekunden · über 200 Dateitypen · auch PDF, Comics, Offic
 2. Eine Datei oder einen Ordner ins Fenster ziehen, **Öffnen …** wählen oder mit **Strg+V** einen Link einfügen.
 3. Mit den Pfeiltasten blättern, **G** zeigt alle Dateien als Kacheln, **F11** das Vollbild, ein **Rechtsklick** alles Weitere.
 
-> **Standardprogramm:** Das Setup trägt Gimbo Viewer unter *Öffnen mit* und in den *Standard-Apps* von Windows ein.
+> **Standardprogramm:** Das Setup trägt Gimbo Viewer unter *Öffnen mit* und in den *Standard-Apps* von Windows ein. Als Typ zeigt der Explorer weiter das Dateiformat, etwa „JPG-Datei“.
 > SmartScreen-Warnung: *Weitere Informationen* → *Trotzdem ausführen*.
 
 ## Funktionen

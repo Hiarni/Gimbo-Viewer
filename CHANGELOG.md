@@ -12,6 +12,10 @@
 
 </div>
 
+## 1.7.1
+
+- Im Explorer steht als Typ das Dateiformat, etwa „JPG-Datei“ oder „MP4-Datei“, statt „Bild (Gimbo Viewer)“
+
 ## 1.7.0
 
 - Aussortieren: V behält, X legt weg, am Ende geht alles auf einmal in den Papierkorb oder in einen Ordner

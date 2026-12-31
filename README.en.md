@@ -29,7 +29,7 @@ Window in under 0.1 seconds · over 200 file types · PDF, comics, Office and 3D
 2. Drag a file or folder into the window, choose **Open …** or paste a link with **Ctrl+V**.
 3. Page with the arrow keys, **G** shows all files as tiles, **F11** goes full screen, a **right click** has everything else.
 
-> **Default app:** the setup adds Gimbo Viewer to *Open with* and to the *Default apps* of Windows.
+> **Default app:** the setup adds Gimbo Viewer to *Open with* and to the *Default apps* of Windows. Explorer still shows the file format as the type, such as "JPG File".
 > SmartScreen warning: *More info* → *Run anyway*.
 
 ## Features

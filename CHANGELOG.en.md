@@ -12,6 +12,10 @@
 
 </div>
 
+## 1.7.1
+
+- Explorer shows the file format as the type, such as "JPG File" or "MP4 File", instead of "Picture (Gimbo Viewer)"
+
 ## 1.7.0
 
 - Sorting out: V keeps, X puts away, at the end everything goes to the recycle bin or into a folder at once

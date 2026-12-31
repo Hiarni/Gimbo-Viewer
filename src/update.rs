@@ -639,30 +639,69 @@ fn swap_files(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The setup's entry in "Apps" shows the new version too.
-fn set_display_version(v: &str) {
+/// A text value below HKEY_CURRENT_USER ("" is the key's own one).
+fn reg_text(key: &str, name: &str) -> Option<String> {
     use windows::Win32::System::Registry::*;
-    let key = util::wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B7E-3D4A-4E8B-9C2F-6A7B8C9D0E1F}_is1");
-    let name = util::wide("DisplayVersion");
+    let (key, name) = (util::wide(key), util::wide(name));
+    let mut buf = [0u16; 1024];
+    let mut len = (buf.len() * 2) as u32;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, windows::core::PCWSTR(key.as_ptr()), windows::core::PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)) }
+        .is_ok()
+        .then(|| String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1).min(buf.len())]))
+}
+
+/// Changes a text value of a key that is there already.
+fn set_reg_text(key: &str, name: &str, v: &str) -> bool {
+    use windows::Win32::System::Registry::*;
+    let (key, name) = (util::wide(key), util::wide(name));
     let val: Vec<u8> = util::wide(v).iter().flat_map(|c| c.to_le_bytes()).collect();
     unsafe {
-        // only the copy the setup put there: a portable one elsewhere leaves the entry alone
-        let loc = util::wide("InstallLocation");
-        let mut buf = [0u16; 1024];
-        let mut len = (buf.len() * 2) as u32;
-        if !RegGetValueW(HKEY_CURRENT_USER, windows::core::PCWSTR(key.as_ptr()), windows::core::PCWSTR(loc.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).is_ok() {
-            return;
-        }
-        let at = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1).min(buf.len())]);
-        if !same_dir(&at, &util::exe_dir().to_string_lossy()) {
-            return;
-        }
         let mut hk = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, windows::core::PCWSTR(key.as_ptr()), Some(0), KEY_SET_VALUE, &mut hk).is_ok() {
-            let _ = RegSetValueExW(hk, windows::core::PCWSTR(name.as_ptr()), Some(0), REG_SZ, Some(&val));
-            let _ = RegCloseKey(hk);
+        if !RegOpenKeyExW(HKEY_CURRENT_USER, windows::core::PCWSTR(key.as_ptr()), Some(0), KEY_SET_VALUE, &mut hk).is_ok() {
+            return false;
+        }
+        let ok = RegSetValueExW(hk, windows::core::PCWSTR(name.as_ptr()), Some(0), REG_SZ, Some(&val)).is_ok();
+        let _ = RegCloseKey(hk);
+        ok
+    }
+}
+
+/// The setup's entry in "Apps" shows the new version too.
+fn set_display_version(v: &str) {
+    let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B7E-3D4A-4E8B-9C2F-6A7B8C9D0E1F}_is1";
+    // only the copy the setup put there: a portable one elsewhere leaves the entry alone
+    if reg_text(key, "InstallLocation").is_some_and(|at| same_dir(&at, &util::exe_dir().to_string_lossy())) {
+        set_reg_text(key, "DisplayVersion", v);
+    }
+}
+
+/// Up to 1.7.0 the setup called every picture "Bild (Gimbo Viewer)" in Explorer. Without a text of
+/// its own Windows names the format ("JPG-Datei"). The setup leaves it empty now; an update in the
+/// app runs no setup, so it is done here. True: something was changed.
+fn types_by_format(classes: &str, dir: &Path) -> bool {
+    const OLD: &[(&str, &str, &str)] = &[
+        ("Image", "Bild", "Picture"),
+        ("Video", "Video", "Video"),
+        ("Audio", "Musik", "Music"),
+        ("Comic", "Comic", "Comic"),
+        ("Model", "3D-Modell", "3D model"),
+        ("Pdf", "PDF", "PDF"),
+    ];
+    let mut changed = false;
+    for (id, de, en) in OLD {
+        let key = format!(r"{classes}\GimboViewer.{id}");
+        // only the setup's own text, and only by the copy it belongs to
+        let ours = reg_text(&key, "").is_some_and(|t| t.strip_suffix(" (Gimbo Viewer)").is_some_and(|t| t == *de || t == *en));
+        let here = || {
+            let cmd = reg_text(&format!(r"{key}\shell\open\command"), "")?;
+            let exe = cmd.strip_prefix('"')?.split('"').next()?.to_string();
+            Some(same_dir(&Path::new(&exe).parent()?.to_string_lossy(), &dir.to_string_lossy()))
+        };
+        if ours && here() == Some(true) {
+            changed |= set_reg_text(&key, "", "");
         }
     }
+    changed
 }
 
 fn same_dir(a: &str, b: &str) -> bool {
@@ -684,6 +723,10 @@ pub fn cleanup(me: HWND) {
             }
         }
         drop(free);
+        if types_by_format(r"Software\Classes", &util::exe_dir()) {
+            use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+            unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+        }
         // another window may have an update loaded or be loading one: it is its to keep
         if !crate::win::other_running(HWND(me as *mut _)) {
             // (this window's own folder stays: it may have begun loading already)
@@ -855,6 +898,46 @@ mod tests {
     fn install_folder_compares_loosely() {
         assert!(same_dir("C:\\Users\\a\\AppData\\Local\\Programs\\Gimbo Viewer\\", "c:\\users\\A\\AppData\\Local\\Programs\\Gimbo Viewer"));
         assert!(!same_dir("C:\\Users\\a\\AppData\\Local\\Programs\\Gimbo Viewer\\", "E:\\Tools"));
+    }
+
+    #[test]
+    fn explorer_names_the_format_after_an_update() {
+        use windows::Win32::System::Registry::*;
+        let root = format!(r"Software\GimboViewer-Test-{}", std::process::id());
+        let make = |id: &str, text: &str, exe: &str| {
+            for (k, v) in [(format!(r"{root}\{id}"), text.to_string()), (format!(r"{root}\{id}\shell\open\command"), format!("\"{exe}\" \"%1\""))] {
+                let mut hk = HKEY::default();
+                let w = util::wide(&k);
+                unsafe {
+                    assert!(RegCreateKeyW(HKEY_CURRENT_USER, windows::core::PCWSTR(w.as_ptr()), &mut hk).is_ok());
+                    let _ = RegCloseKey(hk);
+                }
+                assert!(set_reg_text(&k, "", &v));
+            }
+        };
+        make("GimboViewer.Image", "Bild (Gimbo Viewer)", r"C:\Gimbo\GimboViewer.exe");
+        make("GimboViewer.Audio", "Music (Gimbo Viewer)", r"C:\Gimbo\GimboViewer.exe");
+        make("GimboViewer.Video", "Meine Filme", r"C:\Gimbo\GimboViewer.exe"); // named by hand
+        make("GimboViewer.Pdf", "PDF (Gimbo Viewer)", r"D:\Andere\GimboViewer.exe"); // another copy's
+        let first = types_by_format(&root, Path::new(r"c:\gimbo"));
+        let again = types_by_format(&root, Path::new(r"c:\gimbo"));
+        let text = |id: &str| reg_text(&format!(r"{root}\GimboViewer.{id}"), "");
+        let got = [text("Image"), text("Audio"), text("Video"), text("Pdf"), text("Model")];
+        let w = util::wide(&root);
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, windows::core::PCWSTR(w.as_ptr()));
+        }
+        assert!(first && !again);
+        assert_eq!(got, [Some("".into()), Some("".into()), Some("Meine Filme".into()), Some("PDF (Gimbo Viewer)".into()), None]);
+    }
+
+    #[test]
+    fn setup_gives_no_type_a_text_of_its_own() {
+        let iss = include_str!("../installer/GimboViewer.iss");
+        for id in ["Image", "Video", "Audio", "Comic", "Model", "Pdf"] {
+            let l = iss.lines().find(|l| l.contains(&format!("Classes\\GimboViewer.{id}\";"))).expect(id);
+            assert!(l.contains("ValueName: \"\"; ValueData: \"\";"), "{l}");
+        }
     }
 
     #[test]

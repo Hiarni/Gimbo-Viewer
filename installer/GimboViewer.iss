@@ -71,18 +71,6 @@ de.OpenWith=Im Explorer unter „Öffnen mit“ und in den Windows-Standard-Apps
 en.OpenWith=Offer in Explorer's "Open with" and in Windows' default apps
 de.DefaultApps=Gimbo Viewer als Standard-App festlegen (öffnet die Windows-Einstellungen)
 en.DefaultApps=Make Gimbo Viewer the default app (opens Windows Settings)
-de.TypeImage=Bild (Gimbo Viewer)
-de.TypeVideo=Video (Gimbo Viewer)
-de.TypeAudio=Musik (Gimbo Viewer)
-de.TypeComic=Comic (Gimbo Viewer)
-de.TypeModel=3D-Modell (Gimbo Viewer)
-de.TypePdf=PDF (Gimbo Viewer)
-en.TypeImage=Picture (Gimbo Viewer)
-en.TypeVideo=Video (Gimbo Viewer)
-en.TypeAudio=Music (Gimbo Viewer)
-en.TypeComic=Comic (Gimbo Viewer)
-en.TypeModel=3D model (Gimbo Viewer)
-en.TypePdf=PDF (Gimbo Viewer)
 
 [Tasks]
 Name: "openwith"; Description: "{cm:OpenWith}"
@@ -110,8 +98,9 @@ Root: HKCU; Subkey: "{#CapKey}"; ValueType: string; ValueName: "ApplicationName"
 Root: HKCU; Subkey: "{#CapKey}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Bilder, Videos, Musik und mehr · Pictures, videos, music and more"; Tasks: openwith
 Root: HKCU; Subkey: "{#CapKey}"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#AppExe},0"; Tasks: openwith
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "{#CapKey}"; Flags: uninsdeletevalue; Tasks: openwith
+; no text of their own: Explorer then names the format ("JPG-Datei", "MP4 File")
 ; Bild
-Root: HKCU; Subkey: "Software\Classes\GimboViewer.Image"; ValueType: string; ValueName: ""; ValueData: "{cm:TypeImage}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\GimboViewer.Image"; ValueType: string; ValueName: ""; ValueData: ""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Image\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Image\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\.jpg\OpenWithProgids"; ValueType: string; ValueName: "GimboViewer.Image"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
@@ -334,7 +323,7 @@ Root: HKCU; Subkey: "Software\Classes\.svgz\OpenWithProgids"; ValueType: string;
 Root: HKCU; Subkey: "{#CapKey}\FileAssociations"; ValueType: string; ValueName: ".svgz"; ValueData: "GimboViewer.Image"; Tasks: openwith
 Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".svgz"; ValueData: ""; Tasks: openwith
 ; Video
-Root: HKCU; Subkey: "Software\Classes\GimboViewer.Video"; ValueType: string; ValueName: ""; ValueData: "{cm:TypeVideo}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\GimboViewer.Video"; ValueType: string; ValueName: ""; ValueData: ""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Video\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Video\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\.mkv\OpenWithProgids"; ValueType: string; ValueName: "GimboViewer.Video"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
@@ -497,7 +486,7 @@ Root: HKCU; Subkey: "Software\Classes\.xspf\OpenWithProgids"; ValueType: string;
 Root: HKCU; Subkey: "{#CapKey}\FileAssociations"; ValueType: string; ValueName: ".xspf"; ValueData: "GimboViewer.Video"; Tasks: openwith
 Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".xspf"; ValueData: ""; Tasks: openwith
 ; Musik
-Root: HKCU; Subkey: "Software\Classes\GimboViewer.Audio"; ValueType: string; ValueName: ""; ValueData: "{cm:TypeAudio}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\GimboViewer.Audio"; ValueType: string; ValueName: ""; ValueData: ""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Audio\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Audio\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\.mp3\OpenWithProgids"; ValueType: string; ValueName: "GimboViewer.Audio"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
@@ -639,7 +628,7 @@ Root: HKCU; Subkey: "Software\Classes\.weba\OpenWithProgids"; ValueType: string;
 Root: HKCU; Subkey: "{#CapKey}\FileAssociations"; ValueType: string; ValueName: ".weba"; ValueData: "GimboViewer.Audio"; Tasks: openwith
 Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".weba"; ValueData: ""; Tasks: openwith
 ; Comic
-Root: HKCU; Subkey: "Software\Classes\GimboViewer.Comic"; ValueType: string; ValueName: ""; ValueData: "{cm:TypeComic}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\GimboViewer.Comic"; ValueType: string; ValueName: ""; ValueData: ""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Comic\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Comic\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\.cbz\OpenWithProgids"; ValueType: string; ValueName: "GimboViewer.Comic"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
@@ -658,7 +647,7 @@ Root: HKCU; Subkey: "Software\Classes\.epub\OpenWithProgids"; ValueType: string;
 Root: HKCU; Subkey: "{#CapKey}\FileAssociations"; ValueType: string; ValueName: ".epub"; ValueData: "GimboViewer.Comic"; Tasks: openwith
 Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".epub"; ValueData: ""; Tasks: openwith
 ; 3D-Modell
-Root: HKCU; Subkey: "Software\Classes\GimboViewer.Model"; ValueType: string; ValueName: ""; ValueData: "{cm:TypeModel}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\GimboViewer.Model"; ValueType: string; ValueName: ""; ValueData: ""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Model\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Model\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\.stl\OpenWithProgids"; ValueType: string; ValueName: "GimboViewer.Model"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
@@ -677,7 +666,7 @@ Root: HKCU; Subkey: "Software\Classes\.glb\OpenWithProgids"; ValueType: string; 
 Root: HKCU; Subkey: "{#CapKey}\FileAssociations"; ValueType: string; ValueName: ".glb"; ValueData: "GimboViewer.Model"; Tasks: openwith
 Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".glb"; ValueData: ""; Tasks: openwith
 ; PDF
-Root: HKCU; Subkey: "Software\Classes\GimboViewer.Pdf"; ValueType: string; ValueName: ""; ValueData: "{cm:TypePdf}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\GimboViewer.Pdf"; ValueType: string; ValueName: ""; ValueData: ""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Pdf\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
 Root: HKCU; Subkey: "Software\Classes\GimboViewer.Pdf\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "GimboViewer.Pdf"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith

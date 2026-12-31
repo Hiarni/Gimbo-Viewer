@@ -17,7 +17,7 @@ Fenster in unter 0,1 Sekunden · über 200 Dateitypen · auch PDF, Comics, Offic
 
 [**Herunterladen**](../../releases/latest) · [**Alle Versionen**](../../releases) · [**Änderungen**](CHANGELOG.md)
 
-<sub>Windows 10/11 (64 Bit) · Setup oder portable ZIP · keine Adminrechte · Deutsch und Englisch</sub>
+<sub>Windows 10 ab 1809 oder 11 (64 Bit) · Setup oder portable ZIP · keine Adminrechte · Deutsch und Englisch</sub>
 
 </div>
 
@@ -36,22 +36,31 @@ Fenster in unter 0,1 Sekunden · über 200 Dateitypen · auch PDF, Comics, Offic
 
 | Bereich | Was es tut |
 |---|---|
-| **Bilder** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW und mehr; Zoom am Mauszeiger, Lupe mit Pixelfarbe, richtige Farben mit Farbprofil, HDR-Fotos auf HDR-Bildschirmen |
-| **Bearbeiten** | Drehung verlustfrei speichern, zuschneiden, Größe ändern (auch alle im Ordner, auf Wunsch ohne Aufnahmedaten und Ort), Format wechseln, drucken, als Hintergrundbild setzen |
-| **Aufräumen** | Aussortieren mit V (behalten) und X (weg), umbenennen, in Ordner verschieben oder kopieren, gleiche Dateien finden, Dateiaktionen rückgängig machen |
+| **Bilder** | JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, PSD, EXR, RAW und mehr; Zoom am Mauszeiger, Lupe mit Pixelfarbe, richtige Farben mit Farbprofil |
+| **HDR-Fotos** | Leuchten auf HDR-Bildschirmen in voller Helligkeit: JPEG mit Gain-Map, HDR-AVIF, HDR-HEIC und JPEG XR |
+| **Bearbeiten** | Drehung verlustfrei speichern, zuschneiden, Format wechseln, als Hintergrundbild setzen |
+| **Größe ändern** | Ein Bild oder alle im Ordner, auf Wunsch mit höchster Dateigröße und ohne Aufnahmedaten und Ort |
+| **Drucken** | Bilder und PDFs mit **Strg+P**, passend auf das Blatt gedreht |
+| **Aussortieren** | **V** behält, **X** legt weg; am Ende geht alles auf einmal in den Papierkorb oder in einen Ordner. Die Marken bleiben, auch wenn du erst morgen weitermachst |
+| **Dateien** | Umbenennen, in zuletzt benutzte Ordner verschieben oder kopieren, gleiche Dateien finden; **Strg+Z** macht Dateiaktionen rückgängig |
 | **Fotos** | Live- und Bewegungsfotos von iPhone, Pixel und Galaxy, Aufnahmeort auf der Karte, zwei Bilder gekoppelt vergleichen, Diashow, Text im Bild kopieren |
 | **Video** | Fast jedes Format mit Hardware-Dekodierung und HDR, Vorschaubild über der Suchleiste, Kapitel, Tempo, Einzelbilder, A–B-Schleife, Bild in Bild, Schlaf-Timer; DVD und Blu-ray als Ordner oder Abbild |
-| **Untertitel und Ton** | Spuren wählen und verschieben, zwei Untertitel zugleich, Größe und Lage; Equalizer mit zehn Reglern und fertigen Einstellungen, Lautstärke bis 200 % oder angeglichen |
-| **Ausschnitte** | Das Stück zwischen A und B ohne Verlust oder als GIF speichern, einzelne Videobilder speichern oder kopieren |
-| **Musik** | Cover, Titel, Künstler und Album, mitlaufende Liedtexte aus `.lrc`-Dateien und Tags (ein Klick springt zur Zeile), Wiedergabelisten |
-| **Dokumente** | PDF, Text und Quelltext, Schriften, Office und XPS; Text markieren und kopieren, auch in eingescannten PDFs |
+| **Untertitel** | Größer, kleiner oder höher setzen, zeitlich verschieben, zwei zugleich zeigen; eine Untertiteldatei neben dem Video lädt von selbst oder lässt sich hineinziehen |
+| **Ton** | Tonspur wählen und zeitlich verschieben, Lautstärke bis 200 % oder auf Wunsch angeglichen |
+| **Equalizer** | Zehn Regler und fertige Einstellungen für Stimmen, Bass und Höhen (**E**) |
+| **Ausschnitte** | Das Stück zwischen A und B als Video oder Musik ohne Verlust oder als GIF speichern; einzelne Videobilder speichern oder kopieren |
+| **Musik** | Cover, Titel, Künstler und Album, Wiedergabelisten, der nächste Titel folgt von selbst |
+| **Liedtexte** | Laufen mit, aus `.lrc`-Dateien und Tags; ein Klick auf eine Zeile springt dorthin (**Y**) |
+| **Dokumente** | PDF, Text und Quelltext, Schriften, Office, XPS und Mails; Text markieren und kopieren, auch in eingescannten PDFs |
 | **Archive und Comics** | ZIP, 7z, RAR, TAR, CBZ, CBR und EPUB wie einen Ordner durchblättern |
 | **3D-Modelle** | STL, OBJ, PLY, glTF und GLB drehen, verschieben, zoomen |
-| **Übersicht** | Alle Dateien als Kacheln nach Monat, auf Wunsch mit Unterordnern, Suche nach Namen; dazu der Filmstreifen unten im Fenster |
-| **Info-Leiste** | Größe, Farbprofil, Kamera, Histogramm; auf Wunsch jede Spur, alle Tags und die Prüfsumme; fest oder nur am rechten Rand |
+| **Blättern** | Nach Name, Datum oder Größe, mit Filmstreifen unten im Fenster; neue Dateien im Ordner erscheinen von selbst |
+| **Übersicht** | Alle Dateien als Kacheln nach Monat, auf Wunsch mit Unterordnern, Suche nach Namen mit **Strg+F** |
+| **Info-Leiste** | Größe, Farbprofil, Kamera, Histogramm; auf Wunsch jede Spur, alle Tags und die Prüfsumme, ein Klick kopiert den Wert; fest oder nur am rechten Rand |
 | **Weitermachen** | Videos und Lieder setzen dort fort, wo du aufgehört hast; der Verlauf lässt sich löschen oder abschalten |
-| **Windows** | Medientasten und Mediensteuerung, Knöpfe und Fortschritt in der Taskleiste, Snap-Layouts, immer im Vordergrund, mehrere Fenster |
-| **Einstellungen** | Jede Aktion auf eigene Tasten legen oder abschalten, Maus frei belegen, Startgröße des Fensters, Oberfläche von 100 bis 175 % |
+| **Medientasten** | Tastatur, Kopfhörer und die Mediensteuerung von Windows bedienen den Viewer, mit Titel und Cover |
+| **Fenster** | Knöpfe und Fortschritt in der Taskleiste, Snap-Layouts, immer im Vordergrund, mehrere Fenster, eigene Startgröße |
+| **Einstellungen** | Viele Funktionen einzeln abschaltbar, jede Aktion auf eigene Tasten legen, Maus frei belegen, Oberfläche von 100 bis 175 %; mit Suche |
 | **Updates** | Nur mit Gimbo-Signatur; automatisch beim Schließen, als Hinweis oder aus; auch in der portablen Fassung |
 | **Links** | Direkte Video- und Audio-Links; Seiten wie YouTube mit [yt-dlp](https://github.com/yt-dlp/yt-dlp) im PATH |
 
@@ -126,7 +135,9 @@ Alle Tasten lassen sich im Reiter **Tasten & Maus** ändern; jeder Knopf nennt b
 
 - **Prozessor:** Videos, Musik, animierte Bilder und einige Bildformate wie PSD und EXR brauchen AVX2 (Intel ab etwa 2013, AMD ab etwa 2015); gängige Fotos, Dokumente und 3D-Modelle laufen auch ohne.
 - **Formate:** Bilder laufen über die Codecs von Windows; fehlt einer, etwa für HEIC, übernimmt FFmpeg. Bei RAW hilft die eingebettete Vorschau. EPS/AI, MIDI und DICOM gehen nicht.
-- **HDR-Fotos:** JPEG mit Gain-Map, HDR-AVIF, HDR-HEIC und JPEG XR. HEIC vom iPhone erscheint ohne den HDR-Anteil, Windows gibt ihn nicht heraus.
+- **HDR-Fotos:** HEIC vom iPhone erscheint ohne den HDR-Anteil, Windows gibt ihn nicht heraus.
+- **Archive:** 7z und RAR (auch CB7 und CBR) entpackt Windows erst ab Windows 11, ZIP und TAR auch unter Windows 10; höchstens 4 GB entpackt.
+- **PDF und 3D:** PDFs mit Kennwort und gepackte glTF-Modelle (Draco, meshopt) öffnen nicht.
 - **Ausschnitte ohne Verlust** beginnen am Schlüsselbild vor A und können dadurch etwas länger werden.
 - **Papierkorb:** Gibt es auf einem Laufwerk keinen (USB-Stick, Netzlaufwerk), löscht Windows endgültig; der Viewer sagt das und fragt vorher.
 - **Office** braucht Office oder einen anderen Vorschau-Handler in Windows, sonst bleibt die Fläche leer.
@@ -154,6 +165,40 @@ Alle Tasten lassen sich im Reiter **Tasten & Maus** ändern; jeder Knopf nennt b
 <td><img src="docs/screenshots/einstellungen.png" alt="Einstellungen"><br><sub><b>Einstellungen</b></sub></td>
 </tr>
 </table>
+
+<details>
+<summary><b>Weitere Ansichten zeigen</b></summary>
+
+<br>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/klang.png" alt="Klang mit zehn Reglern"><br><sub><b>Equalizer</b></sub></td>
+<td width="50%"><img src="docs/screenshots/untertitel.png" alt="Menü für Untertitel mit Versatz, Größe und Position"><br><sub><b>Untertitel</b></sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/ausschnitt.png" alt="Stück zwischen A und B speichern"><br><sub><b>Ausschnitt speichern</b></sub></td>
+<td><img src="docs/screenshots/groesse.png" alt="Größe ändern mit Länge, Dateigröße und Format"><br><sub><b>Größe ändern</b></sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/umbenennen.png" alt="Datei umbenennen"><br><sub><b>Umbenennen</b></sub></td>
+<td><img src="docs/screenshots/ordner.png" alt="In einen zuletzt benutzten Ordner verschieben oder kopieren"><br><sub><b>In Ordner ablegen</b></sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/suche.png" alt="Suche in der Übersicht mit Unterordnern"><br><sub><b>Suche mit Unterordnern</b></sub></td>
+<td><img src="docs/screenshots/vergleichen.png" alt="Zwei Bilder nebeneinander"><br><sub><b>Vergleichen</b></sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/pdf.png" alt="PDF mit markiertem Text"><br><sub><b>PDF mit markiertem Text</b></sub></td>
+<td><img src="docs/screenshots/menue.png" alt="Rechtsklick-Menü mit Drucken und allen Aktionen"><br><sub><b>Rechtsklick-Menü, oben auch Drucken</b></sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/start.png" alt="Startseite mit zuletzt geöffneten Dateien"><br><sub><b>Startseite</b></sub></td>
+<td><img src="docs/screenshots/tasten.png" alt="Einstellungen für Tasten und Maus"><br><sub><b>Tasten &amp; Maus</b></sub></td>
+</tr>
+</table>
+
+</details>
 
 <p align="center"><img src="docs/banner.png" width="760" alt="Gimbo Viewer"></p>
 
